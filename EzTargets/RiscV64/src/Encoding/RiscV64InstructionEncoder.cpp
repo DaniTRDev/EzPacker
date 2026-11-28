@@ -139,9 +139,11 @@ bool InstructionEncoder::encode(const EncodingDesc &desc,
 
     uint8_t rd = 0;
     uint8_t rs1 = 0;
-    uint8_t rs2 = 0;
+    uint8_t rs2 = desc.m_fixedRs2;
     uint8_t rs3 = 0;
     int64_t imm = 0;
+    bool hasImm = false;
+    EncSlotKind immKind = EncSlotKind::None;
     bool hasReloc = false;
 
     for (uint8_t i = 0; i < desc.m_operandCount; ++i)
@@ -163,6 +165,8 @@ bool InstructionEncoder::encode(const EncodingDesc &desc,
                 {
                     rs1 = op.m_mem.m_base & 0x1F;
                     imm = op.m_mem.m_disp;
+                    hasImm = true;
+                    immKind = EncSlotKind::Imm12Signed;
                     if (op.m_mem.m_needsReloc)
                         hasReloc = true;
                 }
@@ -177,11 +181,17 @@ bool InstructionEncoder::encode(const EncodingDesc &desc,
             case EncSlotKind::Rs3:
                 rs3 = op.m_reg & 0x1F;
                 break;
+            case EncSlotKind::Uimm5:
+                rs1 = static_cast<uint8_t>(op.m_imm & 0x1F);
+                break;
             case EncSlotKind::Imm12Signed:
             case EncSlotKind::Imm12Store:
             case EncSlotKind::Shamt5:
             case EncSlotKind::Shamt6:
+            case EncSlotKind::Vtypei:
             case EncSlotKind::Csr:
+                hasImm = true;
+                immKind = binding.m_slot;
                 if (op.m_kind == ResolvedOperand::Kind::Memory)
                 {
                     imm = op.m_mem.m_disp;
@@ -226,16 +236,42 @@ bool InstructionEncoder::encode(const EncodingDesc &desc,
         }
         case EncForm::IType:
         {
-            uint32_t imm12 = static_cast<uint32_t>(imm) & 0xFFF;
+            uint32_t imm12 = 0;
+            if (immKind == EncSlotKind::Shamt5)
+            {
+                imm12 = ((static_cast<uint32_t>(desc.m_funct7) & 0x7Fu) << 5) |
+                        (static_cast<uint32_t>(imm) & 0x1Fu);
+            }
+            else if (immKind == EncSlotKind::Shamt6)
+            {
+                imm12 = ((static_cast<uint32_t>(desc.m_funct7) & 0x7Eu) << 5) |
+                        (static_cast<uint32_t>(imm) & 0x3Fu);
+            }
+            else if (immKind == EncSlotKind::Vtypei)
+            {
+                if (desc.m_funct7 == 0x60)
+                {
+                    imm12 = 0xC00u | (static_cast<uint32_t>(imm) & 0x3FFu);
+                }
+                else
+                {
+                    imm12 = static_cast<uint32_t>(imm) & 0x7FFu;
+                }
+            }
+            else if (!hasImm)
+            {
+                imm12 = ((static_cast<uint32_t>(desc.m_funct7) & 0x7Fu) << 5) |
+                        (static_cast<uint32_t>(desc.m_fixedRs2) & 0x1Fu);
+            }
+            else
+            {
+                imm12 = static_cast<uint32_t>(imm) & 0xFFFu;
+            }
             word = (imm12 << 20) |
                    ((static_cast<uint32_t>(rs1) & 0x1F) << 15) |
                    ((static_cast<uint32_t>(desc.m_funct3) & 0x7) << 12) |
                    ((static_cast<uint32_t>(rd) & 0x1F) << 7) |
                    (static_cast<uint32_t>(desc.m_opcode) & 0x7F);
-            if (desc.m_funct7 != 0)
-            {
-                word |= ((static_cast<uint32_t>(desc.m_funct7) & 0x7F) << 25);
-            }
             break;
         }
         case EncForm::SType:

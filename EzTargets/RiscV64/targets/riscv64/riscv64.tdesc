@@ -158,6 +158,22 @@ target RiscV64 {
             default: false;
             description: "Standard Extension for Compressed Instructions";
         };
+        zba {
+            default: false;
+            description: "Standard Extension for Address Generation";
+        };
+        zbb {
+            default: false;
+            description: "Standard Extension for Basic Bit-Manipulation";
+        };
+        zbc {
+            default: false;
+            description: "Standard Extension for Carry-less Multiplication";
+        };
+        zbs {
+            default: false;
+            description: "Standard Extension for Single-bit Instructions";
+        };
     }
 
     libcalls {

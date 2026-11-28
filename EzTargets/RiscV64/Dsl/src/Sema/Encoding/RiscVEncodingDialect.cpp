@@ -97,6 +97,27 @@ bool decodeRiscVEncoding(const AstEnc::EncodingDecl &encoding, RiscVEncodingSpec
                 ok = false;
             }
         }
+        else if (key == "rs2_fixed")
+        {
+            if (const auto *val = std::get_if<int64_t>(&directive.m_value))
+            {
+                if (*val < 0 || *val > 31)
+                {
+                    reportDecodeError(diag, "directive 'rs2_fixed' expects an integer in [0, 31]", directive.m_key);
+                    ok = false;
+                }
+                else
+                {
+                    out.m_fixedRs2 = static_cast<uint8_t>(*val & 0x1F);
+                    out.m_hasFixedRs2 = true;
+                }
+            }
+            else
+            {
+                reportDecodeError(diag, "directive 'rs2_fixed' expects an integer in [0, 31]", directive.m_key);
+                ok = false;
+            }
+        }
         else if (key == "funct2")
         {
             if (const auto *val = std::get_if<int64_t>(&directive.m_value))

@@ -448,3 +448,89 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64RegisterMoveFloatAndVector)
     EXPECT_EQ((wordF64 >> 15) & 0x1F, 11u);
     EXPECT_EQ((wordF64 >> 25) & 0x7F, 0x11u);
 }
+
+// Verifies encoding of all Zba, Zbb, Zbc, Zbs Bitmanip instructions against llvm-objdump-17 reference words.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64EncodeBitmanip)
+{
+    ResolvedOperand r10{};
+    r10.m_kind = ResolvedOperand::Kind::Register;
+    r10.m_reg = 10; // a0
+
+    ResolvedOperand r11{};
+    r11.m_kind = ResolvedOperand::Kind::Register;
+    r11.m_reg = 11; // a1
+
+    ResolvedOperand r12{};
+    r12.m_kind = ResolvedOperand::Kind::Register;
+    r12.m_reg = 12; // a2
+
+    ResolvedOperand sh37{};
+    sh37.m_kind = ResolvedOperand::Kind::Immediate;
+    sh37.m_imm = 37;
+
+    ResolvedOperand sh13{};
+    sh13.m_kind = ResolvedOperand::Kind::Immediate;
+    sh13.m_imm = 13;
+
+    auto check = [&](const char *name, const std::vector<ResolvedOperand> &ops, uint32_t expectedWord)
+    {
+        const EncodingDesc *desc = findEncodingDesc(name);
+        ASSERT_NE(desc, nullptr) << name;
+        std::vector<uint8_t> out;
+        EzCodeEmitter::EncodeResult res;
+        ASSERT_TRUE(InstructionEncoder::encode(*desc, ops, out, res)) << name;
+        ASSERT_EQ(out.size(), 4u) << name;
+        EXPECT_EQ(readWord(out, 0), expectedWord) << name;
+    };
+
+    // Zba
+    check("SH1ADD", { r10, r11, r12 }, 0x20C5A533u);
+    check("SH2ADD", { r10, r11, r12 }, 0x20C5C533u);
+    check("SH3ADD", { r10, r11, r12 }, 0x20C5E533u);
+    check("ADD_UW", { r10, r11, r12 }, 0x08C5853Bu);
+    check("SH1ADD_UW", { r10, r11, r12 }, 0x20C5A53Bu);
+    check("SH2ADD_UW", { r10, r11, r12 }, 0x20C5C53Bu);
+    check("SH3ADD_UW", { r10, r11, r12 }, 0x20C5E53Bu);
+    check("SLLI_UW", { r10, r11, sh37 }, 0x0A55951Bu);
+
+    // Zbb
+    check("ANDN", { r10, r11, r12 }, 0x40C5F533u);
+    check("ORN", { r10, r11, r12 }, 0x40C5E533u);
+    check("XNOR", { r10, r11, r12 }, 0x40C5C533u);
+    check("CLZ", { r10, r11 }, 0x60059513u);
+    check("CTZ", { r10, r11 }, 0x60159513u);
+    check("CPOP", { r10, r11 }, 0x60259513u);
+    check("CLZW", { r10, r11 }, 0x6005951Bu);
+    check("CTZW", { r10, r11 }, 0x6015951Bu);
+    check("CPOPW", { r10, r11 }, 0x6025951Bu);
+    check("MAX", { r10, r11, r12 }, 0x0AC5E533u);
+    check("MAXU", { r10, r11, r12 }, 0x0AC5F533u);
+    check("MIN", { r10, r11, r12 }, 0x0AC5C533u);
+    check("MINU", { r10, r11, r12 }, 0x0AC5D533u);
+    check("SEXT_B", { r10, r11 }, 0x60459513u);
+    check("SEXT_H", { r10, r11 }, 0x60559513u);
+    check("ZEXT_H", { r10, r11 }, 0x0805C53Bu);
+    check("ROL", { r10, r11, r12 }, 0x60C59533u);
+    check("ROR", { r10, r11, r12 }, 0x60C5D533u);
+    check("RORI", { r10, r11, sh37 }, 0x6255D513u);
+    check("ROLW", { r10, r11, r12 }, 0x60C5953Bu);
+    check("RORW", { r10, r11, r12 }, 0x60C5D53Bu);
+    check("RORIW", { r10, r11, sh13 }, 0x60D5D51Bu);
+    check("ORC_B", { r10, r11 }, 0x2875D513u);
+    check("REV8", { r10, r11 }, 0x6B85D513u);
+
+    // Zbc
+    check("CLMUL", { r10, r11, r12 }, 0x0AC59533u);
+    check("CLMULH", { r10, r11, r12 }, 0x0AC5B533u);
+    check("CLMULR", { r10, r11, r12 }, 0x0AC5A533u);
+
+    // Zbs
+    check("BCLR", { r10, r11, r12 }, 0x48C59533u);
+    check("BCLRI", { r10, r11, sh37 }, 0x4A559513u);
+    check("BEXT", { r10, r11, r12 }, 0x48C5D533u);
+    check("BEXTI", { r10, r11, sh37 }, 0x4A55D513u);
+    check("BINV", { r10, r11, r12 }, 0x68C59533u);
+    check("BINVI", { r10, r11, sh37 }, 0x6A559513u);
+    check("BSET", { r10, r11, r12 }, 0x28C59533u);
+    check("BSETI", { r10, r11, sh37 }, 0x2A559513u);
+}

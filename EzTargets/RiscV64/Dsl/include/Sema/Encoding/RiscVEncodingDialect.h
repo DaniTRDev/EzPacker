@@ -34,6 +34,8 @@ struct RiscVEncodingSpec
     uint8_t m_funct3{ 0 };
     bool m_hasFunct7{ false };
     uint8_t m_funct7{ 0 };
+    bool m_hasFixedRs2{ false };
+    uint8_t m_fixedRs2{ 0 };
     std::vector<RiscVOperandBindingSpec> m_operands;
     std::optional<uint8_t> m_funct2;
     bool m_aq{ false };

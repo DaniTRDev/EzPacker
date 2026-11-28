@@ -14,6 +14,7 @@
 #include "Function/MirFunctionBuilder.h"
 #include "Function/MirFunctionRegisterInfo.h"
 #include "Function/CallingConvDesc.h"
+#include <bit>
 
 namespace EzTargets::RiscV64
 {
@@ -28,6 +29,12 @@ bool RiscV64TargetInstructionSelector::select(MirBuilderContext *ctx, MirInstruc
     if (!ctx || !inst)
     {
         return false;
+    }
+
+    // 0. Try Bitmanip (Zba/Zbb/Zbs) combined/extension-gated patterns first
+    if (trySelectBitmanip(ctx, inst))
+    {
+        return true;
     }
 
     // 1. Try base generated instruction selector first
@@ -52,6 +59,12 @@ bool RiscV64TargetInstructionSelector::select(MirBuilderContext *ctx, MirInstruc
             return selectPOP_REGS(ctx, inst);
         case MirInstructionOpCode::TRUNC:
             return selectTRUNC(ctx, inst);
+        case MirInstructionOpCode::ZEXT:
+            return selectZEXT(ctx, inst);
+        case MirInstructionOpCode::SEXT:
+            return selectSEXT(ctx, inst);
+        case MirInstructionOpCode::SELECT:
+            return selectSELECT(ctx, inst);
         case MirInstructionOpCode::CALL:
             return selectCALL(ctx, inst);
         case MirInstructionOpCode::LOAD:
@@ -1290,6 +1303,773 @@ bool RiscV64TargetInstructionSelector::selectTRUNC(MirBuilderContext *ctx, MirIn
                    { dst, src, imm0 });
     inst->eraseFromOwner();
     return true;
+}
+
+namespace
+{
+
+MirFunctionRegisterInfo *getRegInfo(MirInstruction *inst)
+{
+    MirBlock *block = inst ? inst->getOwner() : nullptr;
+    MirFunction *func = block ? block->getOwner() : nullptr;
+    return func ? func->getRegisterInfo() : nullptr;
+}
+
+bool isTargetOp(const MirInstruction *inst, riscv64TargetInst::OpCode op)
+{
+    return inst && inst->getTargetDesc() &&
+           inst->getTargetDesc()->getId() == static_cast<size_t>(op);
+}
+
+MirInstruction *getUniqueProducer(MirFunctionRegisterInfo *regInfo, MirOperand *op, bool &isOneUse)
+{
+    isOneUse = false;
+    if (!regInfo || !op || op->getType() != MirOperandType::Register)
+        return nullptr;
+    auto *reg = op->get<MirRegister>();
+    if (!reg)
+        return nullptr;
+    MirInstruction *def = regInfo->getDef(static_cast<MirId>(reg->getRegId()));
+    if (!def)
+        return nullptr;
+    isOneUse = regInfo->hasOneUse(static_cast<MirId>(reg->getRegId()));
+    return def;
+}
+
+bool getConstInt(MirFunctionRegisterInfo *regInfo, MirOperand *op, int64_t &outVal)
+{
+    if (!op)
+        return false;
+    if (op->getType() == MirOperandType::Integer)
+    {
+        if (auto *imm = op->get<MirInteger>())
+        {
+            outVal = imm->getValue().getI64();
+            return true;
+        }
+        return false;
+    }
+    if (regInfo && op->getType() == MirOperandType::Register)
+    {
+        if (auto *reg = op->get<MirRegister>())
+        {
+            MirInstruction *def = regInfo->getDef(static_cast<MirId>(reg->getRegId()));
+            if (isTargetOp(def, riscv64TargetInst::ADDI64ri) && def->getOperandCount() >= 3)
+            {
+                auto *rs1 = def->getOperand(1)->get<MirRegister>();
+                auto *imm = def->getOperand(2)->get<MirInteger>();
+                if (rs1 && rs1->isPhysical() && rs1->getRegId() == 0 && imm)
+                {
+                    outVal = imm->getValue().getI64();
+                    return true;
+                }
+            }
+            else if (def && !def->getTargetDesc() && def->getOpCode() == MirInstructionOpCode::MOV &&
+                     def->getOperandCount() >= 2)
+            {
+                if (auto *imm = def->getOperand(1)->get<MirInteger>())
+                {
+                    outVal = imm->getValue().getI64();
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool matchShiftLeftImm(MirFunctionRegisterInfo *regInfo,
+                       MirInstruction *prod,
+                       MirOperand *&outBase,
+                       int64_t &outShamt)
+{
+    if (!prod || prod->getOperandCount() < 3)
+        return false;
+    if ((!prod->getTargetDesc() && prod->getOpCode() == MirInstructionOpCode::SHL) ||
+        isTargetOp(prod, riscv64TargetInst::SLLI64ri) ||
+        isTargetOp(prod, riscv64TargetInst::SLLI32ri))
+    {
+        if (getConstInt(regInfo, prod->getOperand(2), outShamt))
+        {
+            outBase = prod->getOperand(1);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matchShiftRightUnsignedImm(MirFunctionRegisterInfo *regInfo,
+                                MirInstruction *prod,
+                                MirOperand *&outBase,
+                                int64_t &outShamt)
+{
+    if (!prod || prod->getOperandCount() < 3)
+        return false;
+    if ((!prod->getTargetDesc() && prod->getOpCode() == MirInstructionOpCode::SHR) ||
+        isTargetOp(prod, riscv64TargetInst::SRLI64ri) ||
+        isTargetOp(prod, riscv64TargetInst::SRLI32ri))
+    {
+        if (getConstInt(regInfo, prod->getOperand(2), outShamt))
+        {
+            outBase = prod->getOperand(1);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matchShiftRightUnsignedReg(MirInstruction *prod, MirOperand *&outBase, MirOperand *&outAmt)
+{
+    if (!prod || prod->getOperandCount() < 3)
+        return false;
+    if ((!prod->getTargetDesc() && prod->getOpCode() == MirInstructionOpCode::SHR) ||
+        isTargetOp(prod, riscv64TargetInst::SRL64rr) ||
+        isTargetOp(prod, riscv64TargetInst::SRL32rr))
+    {
+        if (prod->getOperand(2)->getType() == MirOperandType::Register)
+        {
+            outBase = prod->getOperand(1);
+            outAmt = prod->getOperand(2);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matchShiftLeftReg(MirInstruction *prod, MirOperand *&outBase, MirOperand *&outAmt)
+{
+    if (!prod || prod->getOperandCount() < 3)
+        return false;
+    if ((!prod->getTargetDesc() && prod->getOpCode() == MirInstructionOpCode::SHL) ||
+        isTargetOp(prod, riscv64TargetInst::SLL64rr) ||
+        isTargetOp(prod, riscv64TargetInst::SLL32rr))
+    {
+        if (prod->getOperand(2)->getType() == MirOperandType::Register)
+        {
+            outBase = prod->getOperand(1);
+            outAmt = prod->getOperand(2);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matchNot(MirFunctionRegisterInfo *regInfo, MirInstruction *prod, MirOperand *&outInner)
+{
+    if (!prod || prod->getOperandCount() < 3)
+        return false;
+    const bool isGenericXor = (!prod->getTargetDesc() && prod->getOpCode() == MirInstructionOpCode::XOR);
+    if (isGenericXor ||
+        isTargetOp(prod, riscv64TargetInst::XORI64ri) ||
+        isTargetOp(prod, riscv64TargetInst::XOR32ri))
+    {
+        int64_t imm = 0;
+        if (getConstInt(regInfo, prod->getOperand(2), imm) && imm == -1)
+        {
+            outInner = prod->getOperand(1);
+            return true;
+        }
+        if (isGenericXor && getConstInt(regInfo, prod->getOperand(1), imm) && imm == -1)
+        {
+            outInner = prod->getOperand(2);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matchZextI32(MirInstruction *prod, MirOperand *&outSrc)
+{
+    if (!prod || prod->getOperandCount() < 2)
+        return false;
+    if (!prod->getTargetDesc() && prod->getOpCode() == MirInstructionOpCode::ZEXT)
+    {
+        MirType *srcTy = prod->getOperand(1)->getMirType();
+        MirType *dstTy = prod->getOperand(0)->getMirType();
+        if (srcTy && dstTy && srcTy->getTotalSizeInBits() == 32 && dstTy->getTotalSizeInBits() == 64)
+        {
+            outSrc = prod->getOperand(1);
+            return true;
+        }
+    }
+    else if (isTargetOp(prod, riscv64TargetInst::ADD_UW) && prod->getOperandCount() >= 3)
+    {
+        auto *rs2 = prod->getOperand(2)->get<MirRegister>();
+        if (rs2 && rs2->isPhysical() && rs2->getRegId() == 0)
+        {
+            outSrc = prod->getOperand(1);
+            return true;
+        }
+    }
+    return false;
+}
+
+void eraseIfDead(MirInstruction *prod, bool wasOneUse)
+{
+    if (prod && wasOneUse)
+    {
+        prod->eraseFromOwner();
+    }
+}
+
+} // namespace
+
+bool RiscV64TargetInstructionSelector::selectZEXT(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (inst->getOperandCount() < 2)
+        return false;
+
+    auto *dst = inst->getOperand(0);
+    auto *src = inst->getOperand(1);
+    MirType *srcTy = src->getMirType();
+    MirType *dstTy = dst->getMirType();
+    size_t srcBits = srcTy ? srcTy->getTotalSizeInBits() : 32;
+    size_t dstBits = dstTy ? dstTy->getTotalSizeInBits() : 64;
+
+    if (auto *r = dst->get<MirRegister>())
+    {
+        if (!r->getRegClass())
+            r->setClass(findClass(dstBits <= 32 ? "GPR32" : "GPR64"));
+    }
+    if (auto *r = src->get<MirRegister>())
+    {
+        if (!r->getRegClass())
+            r->setClass(findClass(srcBits <= 32 ? "GPR32" : "GPR64"));
+    }
+
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+    MirOperandBuilder ob(ctx);
+
+    if (srcBits == 16 && m_targetDesc && m_targetDesc->hasExtension("zbb"))
+    {
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ZEXT_H),
+                       inst->getSourceRef(),
+                       { dst, src });
+        inst->eraseFromOwner();
+        return true;
+    }
+
+    if (srcBits == 32 && dstBits == 64 && m_targetDesc && m_targetDesc->hasExtension("zba"))
+    {
+        MirRegister *zeroReg = ob.buildPhysReg(ctx->getTypeTable()->i64(), 0, "zero", findClass("GPR64"));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADD_UW),
+                       inst->getSourceRef(),
+                       { dst, src, zeroReg });
+        inst->eraseFromOwner();
+        return true;
+    }
+
+    if (srcBits <= 8)
+    {
+        uint64_t mask = (srcBits == 1) ? 1ULL : 0xFFULL;
+        MirOperand *imm = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(mask)));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ANDI64ri),
+                       inst->getSourceRef(),
+                       { dst, src, imm });
+        inst->eraseFromOwner();
+        return true;
+    }
+
+    uint64_t shift = 64 - srcBits;
+    MirRegister *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "", nullptr, findClass("GPR64"));
+    MirOperand *shAmt = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(shift)));
+    ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLLI64ri),
+                   inst->getSourceRef(),
+                   { tmp, src, shAmt });
+    ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SRLI64ri),
+                   inst->getSourceRef(),
+                   { dst, tmp, shAmt });
+    inst->eraseFromOwner();
+    return true;
+}
+
+bool RiscV64TargetInstructionSelector::selectSEXT(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (inst->getOperandCount() < 2)
+        return false;
+
+    auto *dst = inst->getOperand(0);
+    auto *src = inst->getOperand(1);
+    MirType *srcTy = src->getMirType();
+    MirType *dstTy = dst->getMirType();
+    size_t srcBits = srcTy ? srcTy->getTotalSizeInBits() : 32;
+    size_t dstBits = dstTy ? dstTy->getTotalSizeInBits() : 64;
+
+    if (auto *r = dst->get<MirRegister>())
+    {
+        if (!r->getRegClass())
+            r->setClass(findClass(dstBits <= 32 ? "GPR32" : "GPR64"));
+    }
+    if (auto *r = src->get<MirRegister>())
+    {
+        if (!r->getRegClass())
+            r->setClass(findClass(srcBits <= 32 ? "GPR32" : "GPR64"));
+    }
+
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+    MirOperandBuilder ob(ctx);
+
+    if (m_targetDesc && m_targetDesc->hasExtension("zbb"))
+    {
+        if (srcBits == 8)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SEXT_B),
+                           inst->getSourceRef(),
+                           { dst, src });
+            inst->eraseFromOwner();
+            return true;
+        }
+        if (srcBits == 16)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SEXT_H),
+                           inst->getSourceRef(),
+                           { dst, src });
+            inst->eraseFromOwner();
+            return true;
+        }
+    }
+
+    if (srcBits == 32 && dstBits == 64)
+    {
+        MirOperand *imm0 = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(static_cast<int64_t>(0)));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI32ri),
+                       inst->getSourceRef(),
+                       { dst, src, imm0 });
+        inst->eraseFromOwner();
+        return true;
+    }
+
+    uint64_t shift = 64 - srcBits;
+    MirRegister *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "", nullptr, findClass("GPR64"));
+    MirOperand *shAmt = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(shift)));
+    ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLLI64ri),
+                   inst->getSourceRef(),
+                   { tmp, src, shAmt });
+    ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SRAI64ri),
+                   inst->getSourceRef(),
+                   { dst, tmp, shAmt });
+    inst->eraseFromOwner();
+    return true;
+}
+
+bool RiscV64TargetInstructionSelector::selectSELECT(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (inst->getOperandCount() < 4)
+        return false;
+
+    auto *dst = inst->getOperand(0);
+    auto *cond = inst->getOperand(1);
+    auto *trueVal = inst->getOperand(2);
+    auto *falseVal = inst->getOperand(3);
+
+    MirType *dstTy = dst->getMirType();
+    if (!dstTy || dstTy->getKind() != MirTypeKind::Integer || dstTy->getTotalSizeInBits() != 64)
+        return false;
+
+    if (!m_targetDesc || !m_targetDesc->hasExtension("zbb"))
+        return false;
+
+    MirFunctionRegisterInfo *regInfo = getRegInfo(inst);
+    bool condOneUse = false;
+    MirInstruction *cmp = getUniqueProducer(regInfo, cond, condOneUse);
+    if (!cmp || cmp->getOperandCount() < 3)
+        return false;
+
+    auto sameReg = [](MirOperand *a, MirOperand *b) -> bool
+    {
+        auto *ra = a ? a->get<MirRegister>() : nullptr;
+        auto *rb = b ? b->get<MirRegister>() : nullptr;
+        return ra && rb && ra->getRegId() == rb->getRegId();
+    };
+
+    auto *lhs = cmp->getOperand(1);
+    auto *rhs = cmp->getOperand(2);
+
+    bool isNormal = sameReg(lhs, trueVal) && sameReg(rhs, falseVal);
+    bool isSwapped = sameReg(lhs, falseVal) && sameReg(rhs, trueVal);
+    if (!isNormal && !isSwapped)
+        return false;
+
+    riscv64TargetInst::OpCode targetOp{};
+    if ((!cmp->getTargetDesc() && cmp->getOpCode() == MirInstructionOpCode::CMP_SLT) ||
+        isTargetOp(cmp, riscv64TargetInst::SLT64rr))
+        targetOp = isNormal ? riscv64TargetInst::MIN : riscv64TargetInst::MAX;
+    else if ((!cmp->getTargetDesc() && cmp->getOpCode() == MirInstructionOpCode::CMP_ULT) ||
+             isTargetOp(cmp, riscv64TargetInst::SLTU64rr))
+        targetOp = isNormal ? riscv64TargetInst::MINU : riscv64TargetInst::MAXU;
+    else if (!cmp->getTargetDesc() && cmp->getOpCode() == MirInstructionOpCode::CMP_SGT)
+        targetOp = isNormal ? riscv64TargetInst::MAX : riscv64TargetInst::MIN;
+    else if (!cmp->getTargetDesc() && cmp->getOpCode() == MirInstructionOpCode::CMP_UGT)
+        targetOp = isNormal ? riscv64TargetInst::MAXU : riscv64TargetInst::MINU;
+    else
+        return false;
+
+    if (auto *r = dst->get<MirRegister>())
+    {
+        if (!r->getRegClass())
+            r->setClass(findClass("GPR64"));
+    }
+
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+    ib.buildTarget(riscv64TargetInst::getTargetDesc(targetOp), inst->getSourceRef(), { dst, lhs, rhs });
+    inst->eraseFromOwner();
+    eraseIfDead(cmp, condOneUse);
+    return true;
+}
+
+bool RiscV64TargetInstructionSelector::trySelectBitmanip(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (!m_targetDesc || inst->getTargetDesc() || inst->getOperandCount() < 3)
+        return false;
+
+    const bool hasZba = m_targetDesc->hasExtension("zba");
+    const bool hasZbb = m_targetDesc->hasExtension("zbb");
+    const bool hasZbs = m_targetDesc->hasExtension("zbs");
+    if (!hasZba && !hasZbb && !hasZbs)
+        return false;
+
+    const MirInstructionOpCode opc = inst->getOpCode();
+    if (opc != MirInstructionOpCode::ADD && opc != MirInstructionOpCode::AND &&
+        opc != MirInstructionOpCode::OR && opc != MirInstructionOpCode::XOR &&
+        opc != MirInstructionOpCode::SHL)
+    {
+        return false;
+    }
+
+    MirOperand *dst = inst->getOperand(0);
+    MirOperand *lhs = inst->getOperand(1);
+    MirOperand *rhs = inst->getOperand(2);
+    MirType *dstTy = dst->getMirType();
+    if (!dstTy || (dstTy->getKind() != MirTypeKind::Integer && dstTy->getKind() != MirTypeKind::Pointer))
+        return false;
+
+    const size_t bits = (dstTy->getKind() == MirTypeKind::Pointer) ? 64 : dstTy->getTotalSizeInBits();
+    if (bits != 32 && bits != 64)
+        return false;
+
+    auto ensureClass = [&](MirOperand *op, const char *cls)
+    {
+        if (auto *r = op ? op->get<MirRegister>() : nullptr)
+        {
+            if (!r->getRegClass())
+                r->setClass(findClass(cls));
+        }
+    };
+
+    MirFunctionRegisterInfo *regInfo = getRegInfo(inst);
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+    MirOperandBuilder ob(ctx);
+
+    auto emitBinary = [&](riscv64TargetInst::OpCode targetOp, MirOperand *a, MirOperand *b, const char *cls,
+                          MirInstruction *dead1 = nullptr, bool oneUse1 = false,
+                          MirInstruction *dead2 = nullptr, bool oneUse2 = false) -> bool
+    {
+        ensureClass(dst, cls);
+        ensureClass(a, cls);
+        ensureClass(b, cls);
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(targetOp), inst->getSourceRef(), { dst, a, b });
+        inst->eraseFromOwner();
+        eraseIfDead(dead1, oneUse1);
+        eraseIfDead(dead2, oneUse2);
+        return true;
+    };
+
+    // 1. SHL(ZEXT(y:i32), k) -> SLLI_UW
+    if (opc == MirInstructionOpCode::SHL && bits == 64 && hasZba)
+    {
+        bool lhsOneUse = false;
+        MirInstruction *prod = getUniqueProducer(regInfo, lhs, lhsOneUse);
+        MirOperand *inner = nullptr;
+        int64_t shamt = 0;
+        if (matchZextI32(prod, inner) && getConstInt(regInfo, rhs, shamt) && shamt >= 0 && shamt < 64)
+        {
+            ensureClass(dst, "GPR64");
+            ensureClass(inner, "GPR64");
+            MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(shamt));
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLLI_UW),
+                           inst->getSourceRef(),
+                           { dst, inner, immOp });
+            inst->eraseFromOwner();
+            eraseIfDead(prod, lhsOneUse);
+            return true;
+        }
+    }
+
+    // 2. ADD patterns (Zba)
+    if (opc == MirInstructionOpCode::ADD && bits == 64 && hasZba)
+    {
+        auto tryAddSide = [&](MirOperand *candSide, MirOperand *otherSide) -> bool
+        {
+            bool sideOneUse = false;
+            MirInstruction *prod = getUniqueProducer(regInfo, candSide, sideOneUse);
+            if (!prod)
+                return false;
+
+            MirOperand *base = nullptr;
+            int64_t shamt = 0;
+            if (matchShiftLeftImm(regInfo, prod, base, shamt) && shamt >= 1 && shamt <= 3)
+            {
+                bool baseOneUse = false;
+                MirInstruction *zextProd = getUniqueProducer(regInfo, base, baseOneUse);
+                MirOperand *zextInner = nullptr;
+                if (matchZextI32(zextProd, zextInner))
+                {
+                    riscv64TargetInst::OpCode op = (shamt == 1) ? riscv64TargetInst::SH1ADD_UW
+                                                 : (shamt == 2) ? riscv64TargetInst::SH2ADD_UW
+                                                                : riscv64TargetInst::SH3ADD_UW;
+                    return emitBinary(op, zextInner, otherSide, "GPR64", prod, sideOneUse, zextProd, baseOneUse);
+                }
+                riscv64TargetInst::OpCode op = (shamt == 1) ? riscv64TargetInst::SH1ADD
+                                             : (shamt == 2) ? riscv64TargetInst::SH2ADD
+                                                            : riscv64TargetInst::SH3ADD;
+                return emitBinary(op, base, otherSide, "GPR64", prod, sideOneUse);
+            }
+
+            MirOperand *zextInner = nullptr;
+            if (matchZextI32(prod, zextInner))
+            {
+                return emitBinary(riscv64TargetInst::ADD_UW, zextInner, otherSide, "GPR64", prod, sideOneUse);
+            }
+            return false;
+        };
+
+        if (tryAddSide(rhs, lhs) || tryAddSide(lhs, rhs))
+            return true;
+    }
+
+    // 3. AND patterns (Zbb ANDN, Zbs BCLRI/BCLR/BEXTI/BEXT)
+    if (opc == MirInstructionOpCode::AND)
+    {
+        if (hasZbs && bits == 64)
+        {
+            auto tryAndZbsImm = [&](MirOperand *regSide, MirOperand *immSide) -> bool
+            {
+                int64_t c = 0;
+                if (!getConstInt(regInfo, immSide, c))
+                    return false;
+                uint64_t uc = static_cast<uint64_t>(c);
+                uint64_t inv = ~uc;
+                if (inv != 0 && std::has_single_bit(inv))
+                {
+                    int64_t k = std::countr_zero(inv);
+                    MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(k));
+                    return emitBinary(riscv64TargetInst::BCLRI, regSide, immOp, "GPR64");
+                }
+                if (uc == 1ULL)
+                {
+                    bool regOneUse = false;
+                    MirInstruction *shrProd = getUniqueProducer(regInfo, regSide, regOneUse);
+                    MirOperand *base = nullptr;
+                    MirOperand *amt = nullptr;
+                    int64_t shamt = 0;
+                    if (matchShiftRightUnsignedImm(regInfo, shrProd, base, shamt) && shamt >= 0 && shamt < 64)
+                    {
+                        MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(shamt));
+                        return emitBinary(riscv64TargetInst::BEXTI, base, immOp, "GPR64", shrProd, regOneUse);
+                    }
+                    if (matchShiftRightUnsignedReg(shrProd, base, amt))
+                    {
+                        return emitBinary(riscv64TargetInst::BEXT, base, amt, "GPR64", shrProd, regOneUse);
+                    }
+                }
+                return false;
+            };
+
+            if (tryAndZbsImm(lhs, rhs) || tryAndZbsImm(rhs, lhs))
+                return true;
+        }
+
+        auto tryAndNot = [&](MirOperand *notSide, MirOperand *otherSide) -> bool
+        {
+            bool notOneUse = false;
+            MirInstruction *notProd = getUniqueProducer(regInfo, notSide, notOneUse);
+            MirOperand *inner = nullptr;
+            if (!matchNot(regInfo, notProd, inner))
+                return false;
+
+            if (hasZbs && bits == 64)
+            {
+                bool innerOneUse = false;
+                MirInstruction *shlProd = getUniqueProducer(regInfo, inner, innerOneUse);
+                MirOperand *base = nullptr;
+                MirOperand *amt = nullptr;
+                int64_t oneVal = 0;
+                if (matchShiftLeftReg(shlProd, base, amt) && getConstInt(regInfo, base, oneVal) && oneVal == 1)
+                {
+                    return emitBinary(riscv64TargetInst::BCLR, otherSide, amt, "GPR64", notProd, notOneUse, shlProd, innerOneUse);
+                }
+            }
+            if (hasZbb && bits == 64)
+            {
+                return emitBinary(riscv64TargetInst::ANDN, otherSide, inner, "GPR64", notProd, notOneUse);
+            }
+            return false;
+        };
+
+        if (tryAndNot(rhs, lhs) || tryAndNot(lhs, rhs))
+            return true;
+    }
+
+    // 4. OR patterns (Zbb ORN/ROR/ROL/RORI/RORIW, Zbs BSET/BSETI)
+    if (opc == MirInstructionOpCode::OR)
+    {
+        if (hasZbs && bits == 64)
+        {
+            auto tryOrZbs = [&](MirOperand *candSide, MirOperand *otherSide) -> bool
+            {
+                int64_t c = 0;
+                if (getConstInt(regInfo, candSide, c))
+                {
+                    uint64_t uc = static_cast<uint64_t>(c);
+                    if (uc != 0 && std::has_single_bit(uc))
+                    {
+                        int64_t k = std::countr_zero(uc);
+                        MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(k));
+                        return emitBinary(riscv64TargetInst::BSETI, otherSide, immOp, "GPR64");
+                    }
+                }
+                bool sideOneUse = false;
+                MirInstruction *shlProd = getUniqueProducer(regInfo, candSide, sideOneUse);
+                MirOperand *base = nullptr;
+                MirOperand *amt = nullptr;
+                int64_t oneVal = 0;
+                if (matchShiftLeftReg(shlProd, base, amt) && getConstInt(regInfo, base, oneVal) && oneVal == 1)
+                {
+                    return emitBinary(riscv64TargetInst::BSET, otherSide, amt, "GPR64", shlProd, sideOneUse);
+                }
+                return false;
+            };
+
+            if (tryOrZbs(rhs, lhs) || tryOrZbs(lhs, rhs))
+                return true;
+        }
+
+        if (hasZbb)
+        {
+            if (bits == 64)
+            {
+                auto tryOrn = [&](MirOperand *notSide, MirOperand *otherSide) -> bool
+                {
+                    bool notOneUse = false;
+                    MirInstruction *notProd = getUniqueProducer(regInfo, notSide, notOneUse);
+                    MirOperand *inner = nullptr;
+                    if (matchNot(regInfo, notProd, inner))
+                        return emitBinary(riscv64TargetInst::ORN, otherSide, inner, "GPR64", notProd, notOneUse);
+                    return false;
+                };
+                if (tryOrn(rhs, lhs) || tryOrn(lhs, rhs))
+                    return true;
+            }
+
+            // Rotate by constant: OR(SHL(x, k), SHR(x, W - k))
+            bool lOneUse = false;
+            bool rOneUse = false;
+            MirInstruction *lProd = getUniqueProducer(regInfo, lhs, lOneUse);
+            MirInstruction *rProd = getUniqueProducer(regInfo, rhs, rOneUse);
+            if (lProd && rProd)
+            {
+                auto tryRotateImm = [&](MirInstruction *shlP, bool shl1, MirInstruction *shrP, bool shr1) -> bool
+                {
+                    MirOperand *x1 = nullptr;
+                    MirOperand *x2 = nullptr;
+                    int64_t k1 = 0;
+                    int64_t k2 = 0;
+                    if (!matchShiftLeftImm(regInfo, shlP, x1, k1) || !matchShiftRightUnsignedImm(regInfo, shrP, x2, k2))
+                        return false;
+                    auto *rx1 = x1 ? x1->get<MirRegister>() : nullptr;
+                    auto *rx2 = x2 ? x2->get<MirRegister>() : nullptr;
+                    if (!rx1 || !rx2 || rx1->getRegId() != rx2->getRegId())
+                        return false;
+                    if (k1 <= 0 || k2 <= 0 || static_cast<size_t>(k1 + k2) != bits)
+                        return false;
+
+                    if (bits == 64)
+                    {
+                        MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(k2));
+                        return emitBinary(riscv64TargetInst::RORI, x1, immOp, "GPR64", shlP, shl1, shrP, shr1);
+                    }
+                    MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(k2));
+                    return emitBinary(riscv64TargetInst::RORIW, x1, immOp, "GPR32", shlP, shl1, shrP, shr1);
+                };
+
+                if (tryRotateImm(lProd, lOneUse, rProd, rOneUse) || tryRotateImm(rProd, rOneUse, lProd, lOneUse))
+                    return true;
+            }
+        }
+    }
+
+    // 5. XOR patterns (Zbb XNOR, Zbs BINV/BINVI)
+    if (opc == MirInstructionOpCode::XOR)
+    {
+        if (hasZbs && bits == 64)
+        {
+            auto tryXorZbs = [&](MirOperand *candSide, MirOperand *otherSide) -> bool
+            {
+                int64_t c = 0;
+                if (getConstInt(regInfo, candSide, c))
+                {
+                    uint64_t uc = static_cast<uint64_t>(c);
+                    if (uc != 0 && std::has_single_bit(uc))
+                    {
+                        int64_t k = std::countr_zero(uc);
+                        MirOperand *immOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(k));
+                        return emitBinary(riscv64TargetInst::BINVI, otherSide, immOp, "GPR64");
+                    }
+                }
+                bool sideOneUse = false;
+                MirInstruction *shlProd = getUniqueProducer(regInfo, candSide, sideOneUse);
+                MirOperand *base = nullptr;
+                MirOperand *amt = nullptr;
+                int64_t oneVal = 0;
+                if (matchShiftLeftReg(shlProd, base, amt) && getConstInt(regInfo, base, oneVal) && oneVal == 1)
+                {
+                    return emitBinary(riscv64TargetInst::BINV, otherSide, amt, "GPR64", shlProd, sideOneUse);
+                }
+                return false;
+            };
+
+            if (tryXorZbs(rhs, lhs) || tryXorZbs(lhs, rhs))
+                return true;
+        }
+
+        if (hasZbb && bits == 64)
+        {
+            int64_t c = 0;
+            auto tryNotXor = [&](MirOperand *xorSide, MirOperand *immSide) -> bool
+            {
+                if (!getConstInt(regInfo, immSide, c) || c != -1)
+                    return false;
+                bool xorOneUse = false;
+                MirInstruction *xorProd = getUniqueProducer(regInfo, xorSide, xorOneUse);
+                if (xorProd && !xorProd->getTargetDesc() && xorProd->getOpCode() == MirInstructionOpCode::XOR && xorProd->getOperandCount() >= 3)
+                {
+                    return emitBinary(riscv64TargetInst::XNOR,
+                                      xorProd->getOperand(1),
+                                      xorProd->getOperand(2),
+                                      "GPR64",
+                                      xorProd,
+                                      xorOneUse);
+                }
+                return false;
+            };
+            if (tryNotXor(lhs, rhs) || tryNotXor(rhs, lhs))
+                return true;
+
+            auto tryXorNot = [&](MirOperand *notSide, MirOperand *otherSide) -> bool
+            {
+                bool notOneUse = false;
+                MirInstruction *notProd = getUniqueProducer(regInfo, notSide, notOneUse);
+                MirOperand *inner = nullptr;
+                if (matchNot(regInfo, notProd, inner))
+                    return emitBinary(riscv64TargetInst::XNOR, otherSide, inner, "GPR64", notProd, notOneUse);
+                return false;
+            };
+            if (tryXorNot(rhs, lhs) || tryXorNot(lhs, rhs))
+                return true;
+        }
+    }
+
+    return false;
 }
 
 } // namespace EzTargets::RiscV64
