@@ -26,14 +26,14 @@ struct RegisterAllocatorCtx
      */
     struct ScratchState
     {
-        static constexpr size_t SparseGraphThreshold = 1024;
+        static constexpr size_t SparseGraphThreshold = 1024; ///< Node count threshold above which adjacency switches to sparse edge storage.
 
         size_t m_adjCapacity{ 0 };
-        bool m_sparseGraph{ false };
+        bool m_sparseGraph{ false }; ///< True when using m_sparseEdges instead of dense m_adjBits.
         std::pmr::vector<MirRegisterRef> m_idToReg;
         std::pmr::unordered_map<MirRegisterRef, uint32_t> m_regToId;
         std::pmr::vector<DenseBitSet> m_adjBits;
-        std::pmr::unordered_set<uint64_t> m_sparseEdges;
+        std::pmr::unordered_set<uint64_t> m_sparseEdges; ///< Packed undirected edges used when m_sparseGraph is true.
         std::pmr::vector<std::pmr::vector<uint32_t>> m_adjList;
         std::pmr::vector<uint32_t> m_degree;
         std::pmr::vector<uint32_t> m_leader;
@@ -49,6 +49,9 @@ struct RegisterAllocatorCtx
         std::pmr::unordered_map<MirRegisterRef, double> m_spillCosts;
         bool m_spillCostsValid{ false };
 
+        /**
+         * Packs an undirected node pair (a, b) into a canonical 64-bit edge key.
+         */
         static constexpr uint64_t packEdge(uint32_t a, uint32_t b)
         {
             const uint32_t lo = std::min(a, b);
@@ -191,6 +194,9 @@ struct RegisterAllocatorCtx
 
     [[nodiscard]] bool hasNode(MirRegisterRef reg) const { return findNode(reg) != InvalidNode; }
 
+    /**
+     * Returns true if an interference edge exists between dense node IDs idA and idB.
+     */
     [[nodiscard]] bool hasEdgeNodes(uint32_t idA, uint32_t idB) const
     {
         if (idA == idB)

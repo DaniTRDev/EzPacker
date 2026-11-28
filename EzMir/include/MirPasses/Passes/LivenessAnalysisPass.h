@@ -13,16 +13,19 @@
  */
 struct FunctionLivenessData
 {
-    MirId m_funcId{ MIRID_INVALID };
-    size_t m_numGlobalRegs{ 0 };
-    std::pmr::vector<MirRegisterRef> m_regUniverse;
-    std::pmr::unordered_map<MirRegisterRef, uint32_t> m_regToIdx;
-    std::pmr::unordered_map<MirId, uint32_t> m_blockIdToIdx;
-    std::pmr::vector<DenseBitSet> m_defBits;
-    std::pmr::vector<DenseBitSet> m_useBits;
-    std::pmr::vector<DenseBitSet> m_liveInBits;
-    std::pmr::vector<DenseBitSet> m_liveOutBits;
+    MirId m_funcId{ MIRID_INVALID };                        ///< MIR identifier of the owning function.
+    size_t m_numGlobalRegs{ 0 };                            ///< Number of cross-block registers in [0, m_numGlobalRegs).
+    std::pmr::vector<MirRegisterRef> m_regUniverse;         ///< Dense index to MirRegisterRef mapping.
+    std::pmr::unordered_map<MirRegisterRef, uint32_t> m_regToIdx;   ///< MirRegisterRef to dense bit index mapping.
+    std::pmr::unordered_map<MirId, uint32_t> m_blockIdToIdx;        ///< Basic block ID to dense block index mapping.
+    std::pmr::vector<DenseBitSet> m_defBits;                ///< Per-block defined register bitsets.
+    std::pmr::vector<DenseBitSet> m_useBits;                ///< Per-block upward-exposed use bitsets.
+    std::pmr::vector<DenseBitSet> m_liveInBits;             ///< Per-block live-in register bitsets.
+    std::pmr::vector<DenseBitSet> m_liveOutBits;            ///< Per-block live-out register bitsets.
 
+    /**
+     * Constructs an empty FunctionLivenessData backed by the given arena.
+     */
     explicit FunctionLivenessData(std::pmr::memory_resource *arena) :
         m_regUniverse(arena), m_regToIdx(arena), m_blockIdToIdx(arena), m_defBits(arena), m_useBits(arena),
         m_liveInBits(arena), m_liveOutBits(arena)
@@ -46,9 +49,9 @@ struct LivenessResult
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirRegisterRef>>
             m_use; // Registers used before being defined in each block.
 
-    std::pmr::memory_resource *m_arena{ nullptr };
-    std::pmr::unordered_map<MirId, FunctionLivenessData> m_functionData;
-    std::pmr::unordered_map<MirId, MirId> m_blockToFuncId;
+    std::pmr::memory_resource *m_arena{ nullptr };                  ///< Arena used for allocating liveness containers.
+    std::pmr::unordered_map<MirId, FunctionLivenessData> m_functionData; ///< Compact bitset liveness data per function.
+    std::pmr::unordered_map<MirId, MirId> m_blockToFuncId;          ///< Maps basic block IDs to their owning function ID.
 
     /**
      * Allocates all per-block and per-function liveness containers from the given arena.
@@ -79,6 +82,9 @@ struct LivenessResult
         return getFunctionData(bIt->second);
     }
 
+    /**
+     * Invokes fn(MirRegisterRef) for each register live on entry to blockId.
+     */
     template <typename Fn>
     void forEachLiveIn(MirId blockId, Fn &&fn) const
     {
@@ -100,6 +106,9 @@ struct LivenessResult
         }
     }
 
+    /**
+     * Invokes fn(MirRegisterRef) for each register live on exit from blockId.
+     */
     template <typename Fn>
     void forEachLiveOut(MirId blockId, Fn &&fn) const
     {
@@ -121,6 +130,9 @@ struct LivenessResult
         }
     }
 
+    /**
+     * Invokes fn(MirRegisterRef) for each register defined within blockId.
+     */
     template <typename Fn>
     void forEachDef(MirId blockId, Fn &&fn) const
     {
@@ -142,6 +154,9 @@ struct LivenessResult
         }
     }
 
+    /**
+     * Invokes fn(MirRegisterRef) for each register used before definition in blockId.
+     */
     template <typename Fn>
     void forEachUse(MirId blockId, Fn &&fn) const
     {
@@ -163,6 +178,9 @@ struct LivenessResult
         }
     }
 
+    /**
+     * Returns true if reg is live on entry to blockId.
+     */
     bool isLiveIn(MirId blockId, MirRegisterRef reg) const
     {
         if (const FunctionLivenessData *fnData = getFunctionDataForBlock(blockId))
@@ -180,6 +198,9 @@ struct LivenessResult
         return it != m_liveIn.end() && it->second.contains(reg);
     }
 
+    /**
+     * Returns true if reg is live on exit from blockId.
+     */
     bool isLiveOut(MirId blockId, MirRegisterRef reg) const
     {
         if (const FunctionLivenessData *fnData = getFunctionDataForBlock(blockId))
@@ -197,6 +218,9 @@ struct LivenessResult
         return it != m_liveOut.end() && it->second.contains(reg);
     }
 
+    /**
+     * Returns true if reg is defined within blockId.
+     */
     bool isDef(MirId blockId, MirRegisterRef reg) const
     {
         if (const FunctionLivenessData *fnData = getFunctionDataForBlock(blockId))
@@ -214,6 +238,9 @@ struct LivenessResult
         return it != m_def.end() && it->second.contains(reg);
     }
 
+    /**
+     * Returns true if reg is used before definition in blockId.
+     */
     bool isUse(MirId blockId, MirRegisterRef reg) const
     {
         if (const FunctionLivenessData *fnData = getFunctionDataForBlock(blockId))
@@ -231,6 +258,9 @@ struct LivenessResult
         return it != m_use.end() && it->second.contains(reg);
     }
 
+    /**
+     * Returns the number of registers live on entry to blockId.
+     */
     size_t liveInCount(MirId blockId) const
     {
         if (const FunctionLivenessData *fnData = getFunctionDataForBlock(blockId))
@@ -243,6 +273,9 @@ struct LivenessResult
         return it != m_liveIn.end() ? it->second.size() : 0;
     }
 
+    /**
+     * Returns the number of registers live on exit from blockId.
+     */
     size_t liveOutCount(MirId blockId) const
     {
         if (const FunctionLivenessData *fnData = getFunctionDataForBlock(blockId))

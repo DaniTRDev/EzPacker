@@ -119,7 +119,7 @@ Building on Milestones 1–4, the compiler backend was further optimized across 
 
 ### Reproducible Methodology
 - **Host**: 2 vCPUs, `CMAKE_BUILD_TYPE=Release` (`cmake-build-release/bin/ezc`).
-- **Workload**: `tests/YarpgenDifferentialTests/mega_stress.c` (169,997 lines / 148 functions).
+- **Workload**: `tests/YarpgenDifferentialTests/mega_stress.c` (3,623 lines / 169,997 bytes / 148 functions).
 - **Protocol**: 1 warmup run + 5 measured runs; `--time-passes` for per-pass timings; `/usr/bin/time -v` for Peak RSS.
 
 ### End-to-End Baseline vs After (`-j 1` and `-j 2`)
@@ -142,8 +142,39 @@ Building on Milestones 1–4, the compiler backend was further optimized across 
 
 ---
 
-## 7. Remaining Optimization Roadmap
+## 7. Sparse Liveness, Scalable Interference Graph & Parallel Code Emission (Milestone 1)
 
-1. **Sparse Liveness for Extreme Basic-Block Counts**: Replacing dense adjacency bit-matrices in large-BB functions with sparse bitvectors/adjacency lists and caching `LivenessResult` directly as `DenseBitSet` would further reduce memory and time on pathological CFGs (`synth_bb_600`).
-2. **Middle-End Optimizations & `.text` Size**: `ezc -O2` `.text` remains larger than `gcc -O2`; middle-end dead-code elimination, constant folding, and GVN/CSE passes would close the code-size gap.
-3. **Parallel Frontend / Code Emission**: Extending concurrency beyond the per-function MIR backend to C parsing/lowering and object emission if single-file frontend time becomes a bottleneck.
+Building on Section 6 (`perf/sparse-liveness-and-parallel-emission`), three additional backend/emission bottlenecks were eliminated:
+1. **Sparse Bitset Liveness (`FunctionLivenessData` + Backward Worklist)**: `LivenessAnalysisPass` now stores per-function compact `DenseBitSet` vectors (`FunctionLivenessData`) partitioned into cross-block (`[0, m_numGlobalRegs)`) and block-local registers, solving backward dataflow via a postorder worklist instead of `std::pmr::unordered_set` allocations per block. `LivenessResult` exposes `forEachLiveIn`/`forEachLiveOut`/`isLiveIn`/`isLiveOut` and `materializeLegacySets()` for backward compatibility.
+2. **Scalable Sparse Interference Graph (`> 1024` Nodes)**: `RegisterAllocatorCtx::ScratchState` switches from dense `m_adjBits` bit-matrices to packed 64-bit `m_sparseEdges` when node count exceeds `SparseGraphThreshold` (`1024`), preventing quadratic memory growth on large functions.
+3. **Deterministic Parallel Per-Function Code Emission (`EmissionEngine`)**: `EmissionEngine` emits function machine code, relocations, and debug line/frame records into per-function isolated buffers concurrently across workers, then merges sections and resolves relocations deterministically in module order (`sha256sum`-identical between `-j 1` and `-j 2`).
+
+### Measured Results (2 vCPUs, Release Build)
+
+#### `mega_stress.c` (`3,623 lines / 169,997 bytes / 148 functions`)
+| Mode | `-j 1` Wall | `-j 1` Peak RSS | `-j 2` Wall | `-j 2` Peak RSS | Determinism |
+|---|---:|---:|---:|---:|---|
+| `-O0` | `0.10s` | `36,112 KB` | `0.07s` | `36,264 KB` | Identical `sha256sum` |
+| `-O2` | `0.11s` | `36,404 KB` | `0.09s` | `36,932 KB` | Identical `sha256sum` |
+| `-O2 -g` | `0.12s` | `37,304 KB` | `0.09s` | `37,852 KB` | Identical `sha256sum` |
+
+#### `synth_bb_600` (600 if/else diamonds + 24 loops)
+| Mode | Wall Time | Max RSS |
+|---|---:|---:|
+| `-O0` | `0.29s` | `86,636 KB` |
+| `-O2` | `0.50s` | `135,796 KB` |
+
+*(Compare `-O2` on `synth_bb_600`: `4,045.33 ms` / `1,510,540 KB` RSS in Section 5 → **`0.50s` / `135,796 KB` RSS** — an ~8.1x wall-time speedup and ~11.1x RSS reduction.)*
+
+---
+
+## 8. Remaining Optimization Roadmap
+
+Completed in Milestone 1:
+- **Sparse Bitset Liveness (`FunctionLivenessData` + backward worklist)** — implemented in `LivenessAnalysisPass`.
+- **Scalable Sparse Interference Graph (`> 1024` nodes)** — implemented in `RegisterAllocatorCtx::ScratchState`.
+- **Deterministic Parallel Per-Function Code Emission** — implemented in `EmissionEngine`.
+
+Remaining future work:
+1. **Middle-End Optimizations & `.text` Size**: `ezc -O2` `.text` remains larger than `gcc -O2`; middle-end dead-code elimination, constant folding, and GVN/CSE passes would close the code-size gap.
+2. **Parallel Frontend**: Extending concurrency beyond the per-function MIR backend and code emission to C parsing/lowering if single-file frontend time becomes a bottleneck.
