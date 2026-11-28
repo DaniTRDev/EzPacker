@@ -3,8 +3,10 @@
 #include "Block/MirBlock.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
+#include "Instruction/MirTargetInstructionDesc.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
+#include "riscv64TargetInstructionTable.h"
 
 namespace EzTargets::RiscV64
 {
@@ -22,16 +24,47 @@ bool RiscV64RegisterAllocator::isInstructionDAlloc(MirInstruction *instr)
 bool RiscV64RegisterAllocator::isRematerializable(MirRegister *vreg, MirInstruction *definingInst)
 {
     (void)vreg;
-    if (!definingInst)
+    if (!definingInst || definingInst->getOperands().size() < 2)
     {
         return false;
     }
 
-    if (definingInst->getOpCode() == MirInstructionOpCode::MOV && definingInst->getOperands().size() >= 2)
+    if (const MirTargetInstructionDesc *desc = definingInst->getTargetDesc())
     {
-        auto *srcOp = definingInst->getOperands()[1];
-        return srcOp &&
-                (srcOp->getType() == MirOperandType::Integer || srcOp->getType() == MirOperandType::FloatingPoint);
+        switch (desc->getId())
+        {
+            case riscv64TargetInst::LUI:
+                return definingInst->getOperands()[1] &&
+                       definingInst->getOperands()[1]->getType() == MirOperandType::Integer;
+            case riscv64TargetInst::ADDI64ri:
+            case riscv64TargetInst::ADDI32ri:
+            {
+                if (definingInst->getOperands().size() < 3)
+                    return false;
+                auto *srcReg = definingInst->getOperands()[1] ? definingInst->getOperands()[1]->get<MirRegister>() : nullptr;
+                auto *immOp = definingInst->getOperands()[2];
+                return srcReg && srcReg->isPhysical() && srcReg->getRegId() == 0 && immOp &&
+                       immOp->getType() == MirOperandType::Integer;
+            }
+            default:
+                return false;
+        }
+    }
+
+    auto *srcOp = definingInst->getOperands()[1];
+    if (!srcOp)
+    {
+        return false;
+    }
+
+    if (definingInst->getOpCode() == MirInstructionOpCode::MOV)
+    {
+        return srcOp->getType() == MirOperandType::Integer || srcOp->getType() == MirOperandType::FloatingPoint;
+    }
+    if (definingInst->getOpCode() == MirInstructionOpCode::MOV_ADDR)
+    {
+        auto *ref = srcOp->get<MirReference>();
+        return ref && (ref->isStackFrameObject() || ref->isGlobalVar());
     }
     return false;
 }
@@ -79,6 +112,10 @@ MirInstruction *RiscV64RegisterAllocator::reMaterialize(RegisterAllocatorCtx *ct
     for (size_t i = 1; i < defInst->getOperands().size(); ++i)
     {
         ops.push_back(defInst->getOperands()[i]);
+    }
+    if (defInst->getTargetDesc())
+    {
+        return iBuilder.buildTarget(defInst->getTargetDesc(), srcRef, ops);
     }
     return iBuilder.build(defInst->getOpCode(), srcRef, ops);
 }

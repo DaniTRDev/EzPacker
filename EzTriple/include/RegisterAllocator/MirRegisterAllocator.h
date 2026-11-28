@@ -71,6 +71,7 @@ struct RegisterAllocatorCtx
     class MirBuilderContext *m_ctx;      ///< Shared builder context used when rewriting registers.
     class MirFunction *m_targetFunction; ///< Function whose registers are being allocated.
     class TargetDesc *m_targetDesc;      ///< Target supplying register classes and spill hooks.
+    const class CodeFlowResult *m_cfg{ nullptr }; ///< Optional CFG/loop-depth analysis for spill & coalescing priorities.
 
     std::pmr::memory_resource *m_persistentAlloc; ///< Arena for cross-iteration & pass-result state.
     std::pmr::memory_resource *m_scratchAlloc;    ///< Arena for current iteration's ephemeral graph state.

@@ -8,6 +8,7 @@
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
 #include "Instruction/MirTargetInstructionDesc.h"
+#include "MirPasses/Passes/CodeFlowAnalysisPass.h"
 #include "MirPasses/Passes/LivenessAnalysisPass.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
@@ -16,6 +17,7 @@
 #include "Printer/MirPrinter.h"
 #include "RegisterAllocator/MirRegisterAllocator.h"
 #include <bitset>
+#include <cmath>
 
 namespace
 {
@@ -258,6 +260,7 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
     {
         uint32_t dstId;
         uint32_t srcId;
+        size_t loopDepth{ 0 };
     };
 
     std::pmr::vector<CoalesceCandidate> candidates(ctx->m_scratchAlloc);
@@ -265,6 +268,7 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
 
     for (MirBlock *block : func->getBlocks())
     {
+        const size_t loopDepth = ctx->m_cfg ? ctx->m_cfg->getLoopDepth(block->getId()) : 0;
         for (MirInstruction *inst : block->getInstructions())
         {
             bool isMove = (inst->getOpCode() == MirInstructionOpCode::MOV) ||
@@ -282,7 +286,7 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
                     if (dstId != RegisterAllocatorCtx::InvalidNode &&
                         srcId != RegisterAllocatorCtx::InvalidNode && dstId != srcId)
                     {
-                        candidates.push_back({ dstId, srcId });
+                        candidates.push_back({ dstId, srcId, loopDepth });
                     }
                 }
             }
@@ -305,7 +309,7 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
                             if (op0Id != RegisterAllocatorCtx::InvalidNode &&
                                 op1Id != RegisterAllocatorCtx::InvalidNode)
                             {
-                                candidates.push_back({ op0Id, op1Id });
+                                candidates.push_back({ op0Id, op1Id, loopDepth });
                             }
                         }
                     }
@@ -318,6 +322,11 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
     {
         return false;
     }
+
+    std::stable_sort(candidates.begin(),
+                     candidates.end(),
+                     [](const CoalesceCandidate &a, const CoalesceCandidate &b)
+                     { return a.loopDepth > b.loopDepth; });
 
     // Ensure color limits are precomputed for all nodes before candidate scanning.
     for (uint32_t id = 0; id < s.m_idToReg.size(); ++id)
@@ -735,6 +744,46 @@ bool MirRegisterAllocator::selectColors(RegisterAllocatorCtx *ctx)
         return c1->getBank() == c2->getBank();
     };
 
+    std::pmr::unordered_map<MirRegisterClass *, std::pmr::vector<MirRegisterDescriptor *>> sortedClassRegsCache(
+            ctx->m_scratchAlloc);
+    auto getSortedClassRegs = [&](MirRegisterClass *cls) -> const std::pmr::vector<MirRegisterDescriptor *> &
+    {
+        auto it = sortedClassRegsCache.find(cls);
+        if (it != sortedClassRegsCache.end())
+            return it->second;
+
+        auto [insIt, _] = sortedClassRegsCache.emplace(cls, std::pmr::vector<MirRegisterDescriptor *>(ctx->m_scratchAlloc));
+        auto &vec = insIt->second;
+        vec.reserve(cls->getRegs().size());
+        for (const auto &[name, regDesc] : cls->getRegs())
+        {
+            vec.push_back(regDesc);
+        }
+        std::sort(vec.begin(),
+                  vec.end(),
+                  [](const MirRegisterDescriptor *a, const MirRegisterDescriptor *b) { return a->m_id < b->m_id; });
+        return vec;
+    };
+
+    std::pmr::unordered_map<MirRegisterBank *, std::bitset<64>> callerSavedByBank(ctx->m_scratchAlloc);
+    if (CallingConvDesc *cc = ctx->m_targetFunction ? ctx->m_targetFunction->getCallingConv() : nullptr)
+    {
+        for (const auto &csReg : cc->getAllCallerSavedRegs())
+        {
+            MirRegisterBank *bank = csReg.getClass() ? csReg.getClass()->getBank() : nullptr;
+            if (csReg.getId() < 64)
+            {
+                callerSavedByBank[bank].set(csReg.getId());
+            }
+        }
+    }
+    auto isCallerSaved = [&](const MirRegisterRef &reg) -> bool
+    {
+        MirRegisterBank *bank = reg.getClass() ? reg.getClass()->getBank() : nullptr;
+        auto it = callerSavedByBank.find(bank);
+        return it != callerSavedByBank.end() && reg.getId() < 64 && it->second.test(reg.getId());
+    };
+
     while (!s.m_selectStack.empty())
     {
         uint32_t nodeId = s.m_selectStack.back();
@@ -826,13 +875,26 @@ bool MirRegisterAllocator::selectColors(RegisterAllocatorCtx *ctx)
 
         if (!assignedPhysReg.has_value())
         {
-            for (const auto &[name, regDesc] : availableColors)
+            const auto &sortedRegs = getSortedClassRegs(node.getClass());
+            for (MirRegisterDescriptor *regDesc : sortedRegs)
             {
                 MirRegisterRef ref = MirRegisterRef::preg(regDesc);
-                if (!isUsed(ref.getId()))
+                if (!isUsed(ref.getId()) && isCallerSaved(ref))
                 {
                     assignedPhysReg = ref;
                     break;
+                }
+            }
+            if (!assignedPhysReg.has_value())
+            {
+                for (MirRegisterDescriptor *regDesc : sortedRegs)
+                {
+                    MirRegisterRef ref = MirRegisterRef::preg(regDesc);
+                    if (!isUsed(ref.getId()))
+                    {
+                        assignedPhysReg = ref;
+                        break;
+                    }
                 }
             }
         }
@@ -1040,24 +1102,67 @@ double MirRegisterAllocator::calculateSpillCost(MirRegisterRef node, RegisterAll
         s.m_spillCostsValid = true;
         s.m_spillCosts.clear();
 
+        MirFunction *func = ctx->m_targetFunction;
         std::pmr::vector<MirRegisterRef> defs(ctx->m_scratchAlloc);
         std::pmr::vector<MirRegisterRef> uses(ctx->m_scratchAlloc);
+        std::pmr::unordered_map<MirRegisterRef, size_t> defCount(ctx->m_scratchAlloc);
+        std::pmr::unordered_map<MirRegisterRef, MirInstruction *> definingInstMap(ctx->m_scratchAlloc);
 
-        for (MirBlock *block : ctx->m_targetFunction->getBlocks())
+        for (MirBlock *block : func->getBlocks())
         {
+            const size_t depth = ctx->m_cfg ? ctx->m_cfg->getLoopDepth(block->getId()) : 0;
+            const double weight = std::pow(10.0, static_cast<double>(std::min<size_t>(depth, 4)));
+
             for (MirInstruction *inst : block->getInstructions())
             {
                 inst->getUsedRegisters(uses);
                 for (const auto &use : uses)
                 {
-                    s.m_spillCosts[use] += 1.0;
+                    s.m_spillCosts[use] += weight;
                 }
 
                 inst->getDefinedRegisters(defs);
                 for (const auto &def : defs)
                 {
-                    s.m_spillCosts[def] += 1.0;
+                    s.m_spillCosts[def] += weight;
+                    if (def.isVirtual())
+                    {
+                        defCount[def]++;
+                        definingInstMap[def] = inst;
+                    }
                 }
+            }
+        }
+
+        // Discount spill cost by 0.5 for single-def rematerializable virtual registers whose
+        // defining instruction reads zero virtual registers.
+        for (const auto &[regRef, count] : defCount)
+        {
+            if (count != 1)
+                continue;
+            MirInstruction *defInst = definingInstMap[regRef];
+            if (!defInst)
+                continue;
+
+            MirRegister *vreg = func->getRegisterInfo() ? func->getRegisterInfo()->getRegister(regRef.getId()) : nullptr;
+            if (!vreg)
+                vreg = ctx->m_ctx->getRegisterById(regRef.getId());
+            if (!vreg || !isRematerializable(vreg, defInst))
+                continue;
+
+            defInst->getUsedRegisters(uses);
+            bool readsVirtualReg = false;
+            for (const auto &u : uses)
+            {
+                if (u.isVirtual())
+                {
+                    readsVirtualReg = true;
+                    break;
+                }
+            }
+            if (!readsVirtualReg)
+            {
+                s.m_spillCosts[regRef] *= 0.5;
             }
         }
     }
@@ -1086,9 +1191,11 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
     MirFunctionStackFrame *stackFrame = func->getStackFrame();
     MirOperandBuilder opBuilder(ctx->m_ctx);
 
-    // 1. Map defining instructions for rematerialization checks
+    // 1. Map defining instructions and def counts for sound cross-block rematerialization checks
     std::pmr::unordered_map<MirRegisterRef, MirInstruction *> definingInstMap(ctx->m_scratchAlloc);
+    std::pmr::unordered_map<MirRegisterRef, size_t> defCount(ctx->m_scratchAlloc);
     std::pmr::vector<MirRegisterRef> defs(ctx->m_scratchAlloc);
+    std::pmr::vector<MirRegisterRef> uses(ctx->m_scratchAlloc);
     for (MirBlock *block : func->getBlocks())
     {
         for (MirInstruction *inst : block->getInstructions())
@@ -1097,12 +1204,36 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
             for (const auto &def : defs)
             {
                 if (def.isVirtual())
+                {
+                    defCount[def]++;
                     definingInstMap[def] = inst;
+                }
             }
         }
     }
 
+    auto isSoundRematerializable = [&](const MirRegisterRef &regRef, MirRegister *vreg) -> bool
+    {
+        auto countIt = defCount.find(regRef);
+        if (countIt == defCount.end() || countIt->second != 1)
+            return false;
+
+        auto defIt = definingInstMap.find(regRef);
+        MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
+        if (!defInst || !isRematerializable(vreg, defInst))
+            return false;
+
+        defInst->getUsedRegisters(uses);
+        for (const auto &u : uses)
+        {
+            if (u.isVirtual())
+                return false;
+        }
+        return true;
+    };
+
     // 2. Pre-allocate stack spill slots
+    std::pmr::unordered_set<MirRegisterRef> rematSpilled(ctx->m_scratchAlloc);
     for (const MirRegisterRef &spillRef : spilledNodes)
     {
         if (ctx->m_unspillableRegs.contains(spillRef) || ctx->m_spilledRegs.contains(spillRef))
@@ -1113,10 +1244,12 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
         {
             vreg = ctx->m_ctx->getRegisterById(spillRef.getId());
         }
-        auto defIt = definingInstMap.find(spillRef);
-        MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
 
-        if (!isRematerializable(vreg, defInst))
+        if (isSoundRematerializable(spillRef, vreg))
+        {
+            rematSpilled.insert(spillRef);
+        }
+        else
         {
             StackFrameObject *spillSlot = stackFrame->createStackSpill(vreg->getMirType());
             ctx->m_spilledRegs[spillRef] = spillSlot;
@@ -1133,9 +1266,26 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
     for (MirBlock *block : func->getBlocks())
     {
         MirInstructionBuilder iBuilder(ctx->m_ctx, block, InsertionType::Append);
-        for (auto it = block->begin(); it != block->end(); it++)
+        auto it = block->begin();
+        while (it != block->end())
         {
+            auto nextIt = std::next(it);
             MirInstruction *inst = *it;
+
+            // Erase the single pure original defining instruction of a rematerializable spilled register
+            // rather than rewriting it into a dead spill_tmp definition.
+            inst->getDefinedRegisters(defs);
+            if (defs.size() == 1 && defs[0].isVirtual() && rematSpilled.contains(defs[0]))
+            {
+                auto defIt = definingInstMap.find(defs[0]);
+                if (defIt != definingInstMap.end() && defIt->second == inst)
+                {
+                    inst->eraseFromOwner();
+                    it = nextIt;
+                    continue;
+                }
+            }
+
             SourceReference *srcRef = inst->getSourceRef();
             auto &operands = inst->getOperands();
 
@@ -1177,7 +1327,7 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
 
                     auto defIt = definingInstMap.find(regRef);
                     MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
-                    bool remat = isRematerializable(regOp, defInst);
+                    bool remat = rematSpilled.contains(regRef);
                     StackFrameObject *slot = ctx->m_spilledRegs.contains(regRef) ? ctx->m_spilledRegs[regRef] : nullptr;
 
                     if (isRead)
@@ -1245,6 +1395,8 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
             {
                 emitSpill(ctx, block, it, srcRef, spill.slot, spill.tempReg);
             }
+
+            it = nextIt;
         }
     }
 }
