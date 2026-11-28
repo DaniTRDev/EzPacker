@@ -23,7 +23,16 @@ std::string printMirRegMap(MirBuilderContext *ctx,
     std::string res;
     for (const auto &[blockId, defs] : map)
     {
-        res += MirPrinter::printToString(ctx->getBlockById(blockId), MirPrinterDetail::General);
+        MirBlock *block = nullptr;
+        if (MirFunction *activeFunc = MirBuilderContext::getActiveFunction())
+        {
+            block = activeFunc->getBlock(blockId);
+        }
+        if (!block)
+        {
+            block = ctx->getBlockById(blockId);
+        }
+        res += MirPrinter::printToString(block, MirPrinterDetail::General);
 
         if (defs.empty())
         {

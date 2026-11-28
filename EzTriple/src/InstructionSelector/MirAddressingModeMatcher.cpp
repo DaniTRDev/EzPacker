@@ -89,18 +89,7 @@ X86AddressingModeMatcher::getDef(MirBuilderContext *ctx, MirRegister *reg, MirIn
             return func->getRegisterInfo()->getDef(reg->getRegId());
     }
 
-    if (ctx)
-    {
-        for (auto func : ctx->getFunctions())
-        {
-            if (func->getRegisterInfo())
-            {
-                if (auto *def = func->getRegisterInfo()->getDef(reg->getRegId()))
-                    return def;
-            }
-        }
-    }
-
+    (void)ctx;
     return nullptr;
 }
 

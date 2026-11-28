@@ -167,6 +167,12 @@ void CommandLineParser::setupArguments()
             .default_value(false)
             .implicit_value(true);
 
+    m_program->add_argument("-j", "--jobs")
+            .help("Number of parallel worker threads (0 = auto-detect hardware concurrency, 1 = serial [default])")
+            .metavar("<N>")
+            .scan<'u', size_t>()
+            .default_value(size_t{ 1 });
+
     m_program->add_argument("-V", "--version")
             .help("Print version information")
             .default_value(false)
@@ -496,6 +502,8 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
     {
         outOptions.noStdLib = m_program->get<bool>("-nostdlib");
     }
+
+    outOptions.jobs = m_program->get<size_t>("-j");
 
     return true;
 }

@@ -66,6 +66,31 @@ class TargetDesc
     virtual class MirRegisterAllocator *getRegisterAllocator() = 0;
 
     /**
+     * Creates a fresh, isolated instruction selector instance for per-worker execution.
+     */
+    virtual std::unique_ptr<class MirInstructionSelector> createInstructionSelector();
+
+    /**
+     * Creates a fresh, isolated addressing mode matcher instance for per-worker execution.
+     */
+    virtual std::unique_ptr<class MirAddressingModeMatcher> createAddressingModeMatcher();
+
+    /**
+     * Creates a fresh, isolated legalizer instance for per-worker execution.
+     */
+    virtual std::unique_ptr<class MirLegalizer> createLegalizer();
+
+    /**
+     * Creates a fresh, isolated frame lowerer instance for per-worker execution.
+     */
+    virtual std::unique_ptr<class MirFrameLowerer> createFrameLowerer();
+
+    /**
+     * Creates a fresh, isolated register allocator instance for per-worker execution.
+     */
+    virtual std::unique_ptr<class MirRegisterAllocator> createRegisterAllocator();
+
+    /**
      * Returns the displacement's type of a memory operand.
      */
     virtual class MirType *getMemOperandDisplacementType() = 0;

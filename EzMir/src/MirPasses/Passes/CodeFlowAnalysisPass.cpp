@@ -189,8 +189,8 @@ MirPassResult CodeFlowAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
                     {
                         if (const MirReference *ref = op->get<MirReference>())
                         {
-                            // If the reference is a function (e.g., in a CALL), getBlockById gracefully returns nullptr
-                            MirBlock *jumpTarget = m_ctx->getBlockById(ref->getRefId());
+                            // If the reference is a function (e.g., in a CALL), getBlock gracefully returns nullptr
+                            MirBlock *jumpTarget = func->getBlock(ref->getRefId());
                             if (jumpTarget)
                             {
                                 addEdge(currentBlock, jumpTarget);
@@ -254,7 +254,7 @@ MirPassResult CodeFlowAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
         preds.reserve(predIds.size());
         for (MirId predId : predIds)
         {
-            if (MirBlock *predBlock = m_ctx->getBlockById(predId))
+            if (MirBlock *predBlock = func->getBlock(predId))
             {
                 preds.push_back(predBlock);
             }
@@ -280,17 +280,27 @@ void CodeFlowAnalysisPass::printResult()
 
     auto result = getResult();
 
+    auto resolveBlock = [this](MirId id) -> MirBlock *
+    {
+        if (MirFunction *activeFunc = MirBuilderContext::getActiveFunction())
+        {
+            if (MirBlock *b = activeFunc->getBlock(id))
+                return b;
+        }
+        return m_ctx->getBlockById(id);
+    };
+
     {
         auto log = diag->trace(getName(), "CodeFlowAnalysisPass SUCCESSOR list:");
 
         for (MirId blockId : result->getBlockIds())
         {
             std::string succeededBy =
-                    MirPrinter::printToString(m_ctx->getBlockById(blockId), MirPrinterDetail::General);
+                    MirPrinter::printToString(resolveBlock(blockId), MirPrinterDetail::General);
 
             for (MirId successor : result->getSuccessors(blockId))
             {
-                succeededBy += MirPrinter::printToString(m_ctx->getBlockById(successor), MirPrinterDetail::General);
+                succeededBy += MirPrinter::printToString(resolveBlock(successor), MirPrinterDetail::General);
             }
 
             if (result->getSuccessors(blockId).empty())
@@ -307,10 +317,10 @@ void CodeFlowAnalysisPass::printResult()
 
         for (MirId blockId : result->getBlockIds())
         {
-            std::string precededBy = MirPrinter::printToString(m_ctx->getBlockById(blockId), MirPrinterDetail::General);
+            std::string precededBy = MirPrinter::printToString(resolveBlock(blockId), MirPrinterDetail::General);
             for (MirId predecessor : result->getPredecessors(blockId))
             {
-                precededBy += MirPrinter::printToString(m_ctx->getBlockById(predecessor), MirPrinterDetail::General);
+                precededBy += MirPrinter::printToString(resolveBlock(predecessor), MirPrinterDetail::General);
             }
 
             if (result->getPredecessors(blockId).empty())

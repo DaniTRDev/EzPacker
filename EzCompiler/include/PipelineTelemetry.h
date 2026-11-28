@@ -5,6 +5,8 @@
 #include "Diagnostics/DiagnosticListener.h"
 #include "Diagnostics/DiagnosticMessage.h"
 #include "SourceManager/GenericSourceManager.h"
+#include <mutex>
+#include <utility>
 
 namespace EzCompiler
 {
@@ -90,6 +92,15 @@ struct FunctionTelemetry
 };
 
 /**
+ * Per-function telemetry buffer populated on worker threads and merged deterministically in function order.
+ */
+struct FunctionTelemetryBuffer
+{
+    std::vector<PassTelemetryRecord> passes;
+    std::vector<std::pair<std::string, FunctionTelemetry>> functionAnalyses;
+};
+
+/**
  * Summary telemetry for debug information emission.
  */
 struct DebugInfoTelemetry
@@ -135,6 +146,8 @@ class PipelineTelemetry : public DiagnosticListener
     void recordPass(PassTelemetryRecord record);
     /** Stores or updates per-function CFG, liveness, and frame layout telemetry. */
     void updateFunctionAnalysis(const std::string &fnName, FunctionTelemetry telemetry);
+    /** Deterministically merges a per-function telemetry buffer into this collector. */
+    void mergeBuffer(FunctionTelemetryBuffer &&buffer);
 
     /** DiagnosticListener callback capturing emitted compiler diagnostics. */
     void onDiag(const DiagnosticMessage &msg) override;
@@ -157,6 +170,7 @@ class PipelineTelemetry : public DiagnosticListener
     std::unordered_map<std::string, FunctionTelemetry> m_functions;
     DebugInfoTelemetry m_debugInfo;
     GenericSourceManager *m_srcMgr{ nullptr };
+    mutable std::mutex m_mutex;
 };
 
 } // namespace EzCompiler

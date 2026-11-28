@@ -1,5 +1,10 @@
 #include "Diagnostics/DiagnosticCollector.h"
 
+namespace
+{
+thread_local std::pmr::vector<DiagnosticMessage> *t_threadBuffer = nullptr;
+} // namespace
+
 /**
  * Initializes the arena-backed message/scope containers, enables error and warning diagnostics by
  * default and installs the permanent root scope.
@@ -158,15 +163,21 @@ void DiagnosticCollector::endScope()
  */
 void DiagnosticCollector::onDiag(DiagnosticMessage message)
 {
+    if (!isDiagEnabledForType(message.getType()))
+        return;
+
+    if (t_threadBuffer)
+    {
+        t_threadBuffer->push_back(std::move(message));
+        return;
+    }
+
     std::scoped_lock lock(m_mutex);
 
     if (m_scopes.empty())
     {
         throw std::runtime_error("Internal Compiler Error: Tried to push a message to a non-existent scope.");
     }
-
-    if (!isDiagEnabledForType(message.getType()))
-        return;
 
     DiagnosticScope &scope = m_scopes.back();
     if (m_scopes.size() == 1)
@@ -191,3 +202,30 @@ void DiagnosticCollector::onDiag(DiagnosticMessage message)
  * Exposes the synchronized pool used to allocate diagnostic messages and scopes.
  */
 std::pmr::memory_resource *DiagnosticCollector::getAllocator() { return &m_diagScopePool; }
+
+void DiagnosticCollector::setThreadBuffer(std::pmr::vector<DiagnosticMessage> *buffer) noexcept
+{
+    t_threadBuffer = buffer;
+}
+
+std::pmr::vector<DiagnosticMessage> *DiagnosticCollector::getThreadBuffer() noexcept { return t_threadBuffer; }
+
+void DiagnosticCollector::flushBufferedMessages(std::pmr::vector<DiagnosticMessage> &messages)
+{
+    for (auto &msg : messages)
+    {
+        onDiag(std::move(msg));
+    }
+    messages.clear();
+}
+
+DiagnosticThreadBufferGuard::DiagnosticThreadBufferGuard(std::pmr::vector<DiagnosticMessage> *buffer) noexcept :
+    m_prevBuffer(DiagnosticCollector::getThreadBuffer())
+{
+    DiagnosticCollector::setThreadBuffer(buffer);
+}
+
+DiagnosticThreadBufferGuard::~DiagnosticThreadBufferGuard() noexcept
+{
+    DiagnosticCollector::setThreadBuffer(m_prevBuffer);
+}

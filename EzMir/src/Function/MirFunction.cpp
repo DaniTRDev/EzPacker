@@ -5,6 +5,7 @@
 #include "Operand/MirOperands.h"
 #include "SourceManager/SourceManager.h"
 #include "Type/MirType.h"
+#include <memory>
 
 /**
  * Constructs a function, binding its calling convention, stack frame, types and all PMR-backed
@@ -182,3 +183,31 @@ void MirFunction::setNext(MirFunction *next) { m_next = next; }
  * Links the previous function in the intrusive list.
  */
 void MirFunction::setPrev(MirFunction *prev) { m_prev = prev; }
+
+MirId MirFunction::allocateLocalId()
+{
+    return (static_cast<MirId>(m_id) << 32) | static_cast<MirId>(m_nextLocalId++);
+}
+
+void MirFunction::rebindWorkerArena(std::pmr::memory_resource *arena)
+{
+    if (!arena)
+        return;
+
+    m_regInfo.rebindArena(arena);
+
+    if (m_blockIdToBlock.get_allocator().resource() != arena)
+    {
+        std::pmr::map<MirId, MirBlock *> newBlocks(m_blockIdToBlock.begin(), m_blockIdToBlock.end(), arena);
+        std::destroy_at(&m_blockIdToBlock);
+        std::construct_at(&m_blockIdToBlock, std::move(newBlocks), arena);
+    }
+
+    if (m_usedCalleeSavedRegs.get_allocator().resource() != arena)
+    {
+        std::pmr::vector<MirRegisterRef> newCalleeSaved(
+                m_usedCalleeSavedRegs.begin(), m_usedCalleeSavedRegs.end(), arena);
+        std::destroy_at(&m_usedCalleeSavedRegs);
+        std::construct_at(&m_usedCalleeSavedRegs, std::move(newCalleeSaved), arena);
+    }
+}

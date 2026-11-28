@@ -92,7 +92,15 @@ void NonSsaToSsaPass::reset() {}
 MirInstruction *
 NonSsaToSsaPass::createPhiInstruction(MirInstructionBuilder *iBuilder, MirId regId, size_t numPredecessors)
 {
-    MirRegister *reg = m_ctx->getRegisterById(regId);
+    MirRegister *reg = nullptr;
+    if (MirFunction *activeFunc = MirBuilderContext::getActiveFunction())
+    {
+        reg = activeFunc->getRegisterInfo()->getRegister(regId);
+    }
+    if (!reg)
+    {
+        reg = m_ctx->getRegisterById(regId);
+    }
     MirInstruction *phi = iBuilder->PHI(reg);
 
     for (size_t i = 0; i < numPredecessors; ++i)

@@ -9,6 +9,12 @@
 #include "Operand/MirOperands.h"
 #include "Type/MirTypeTable.h"
 
+namespace
+{
+thread_local MirFunction *t_activeFunction = nullptr;
+thread_local std::pmr::monotonic_buffer_resource *t_workerArena = nullptr;
+} // namespace
+
 /**
  * Initializes the context, assigning IDs starting at 1 and backing all lookup tables with the
  * supplied global arena.
@@ -191,9 +197,34 @@ MirGlobalVar *MirBuilderContext::getGVarById(MirId id) const
 }
 
 /**
- * Returns the next unused ID and advances the monotonic counter.
+ * Returns the next unused ID and advances the monotonic counter, or allocates from the active function's
+ * partitioned ID space when a MirWorkerScope is active.
  */
-MirId MirBuilderContext::createId() { return m_currentId++; }
+MirId MirBuilderContext::createId()
+{
+    if (t_activeFunction)
+    {
+        return t_activeFunction->allocateLocalId();
+    }
+    return m_currentId++;
+}
+
+MirId MirBuilderContext::createId(MirFunction *func)
+{
+    if (func)
+    {
+        return func->allocateLocalId();
+    }
+    return createId();
+}
+
+void MirBuilderContext::setActiveFunction(MirFunction *func) noexcept { t_activeFunction = func; }
+
+MirFunction *MirBuilderContext::getActiveFunction() noexcept { return t_activeFunction; }
+
+void MirBuilderContext::setWorkerArena(std::pmr::monotonic_buffer_resource *arena) noexcept { t_workerArena = arena; }
+
+std::pmr::monotonic_buffer_resource *MirBuilderContext::getWorkerArena() noexcept { return t_workerArena; }
 
 /**
  * Looks up a virtual register by ID, returning nullptr when it was never registered.
@@ -224,7 +255,10 @@ void MirBuilderContext::setDefaultCallingConvention(CallingConvDesc *defaultCall
 /**
  * Returns the arena that owns all context-lifetime objects and lookup tables.
  */
-std::pmr::monotonic_buffer_resource *MirBuilderContext::getGlobalAllocator() { return m_globalResource; }
+std::pmr::monotonic_buffer_resource *MirBuilderContext::getGlobalAllocator()
+{
+    return t_workerArena ? t_workerArena : m_globalResource;
+}
 
 /**
  * Returns the mutable list of global variables registered in this context.
@@ -242,4 +276,21 @@ MirDebugMetadata *MirBuilderContext::getOrCreateDebugMetadata()
         m_debugMeta = std::make_unique<MirDebugMetadata>();
     }
     return m_debugMeta.get();
+}
+
+MirWorkerScope::MirWorkerScope(MirFunction *func, std::pmr::monotonic_buffer_resource *arena) noexcept :
+    m_prevFunc(MirBuilderContext::getActiveFunction()), m_prevArena(MirBuilderContext::getWorkerArena())
+{
+    MirBuilderContext::setActiveFunction(func);
+    MirBuilderContext::setWorkerArena(arena);
+    if (func && arena)
+    {
+        func->rebindWorkerArena(arena);
+    }
+}
+
+MirWorkerScope::~MirWorkerScope() noexcept
+{
+    MirBuilderContext::setActiveFunction(m_prevFunc);
+    MirBuilderContext::setWorkerArena(m_prevArena);
 }
