@@ -807,6 +807,19 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
             if (blockHasPhis(b))
                 continue;
 
+            bool hasNonJmpBranch = false;
+            for (const MirInstruction *inst : a->getInstructions())
+            {
+                if ((effectiveFlags(inst) & MirInstructionFlags::IsBranch) &&
+                    inst->getOpCode() != MirInstructionOpCode::JMP)
+                {
+                    hasNonJmpBranch = true;
+                    break;
+                }
+            }
+            if (hasNonJmpBranch)
+                continue;
+
             // Erase trailing JMP @B from A if present.
             if (MirInstruction *aTerm = getTerminatorInst(a))
             {

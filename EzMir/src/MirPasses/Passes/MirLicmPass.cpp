@@ -193,8 +193,16 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
     MirBlockBuilder blockBuilder(m_ctx, func);
     bool modified = false;
 
-    for (const NaturalLoop &loop : loopsSpan)
+    // Track preheaders created for inner loops so enclosing outer loops include them in membership & RPO.
+    std::vector<std::unordered_set<MirId>> extraLoopBlocks(loopsSpan.size());
+    auto loopContainsBlock = [&](size_t lIdx, MirId bId) -> bool
     {
+        return loopsSpan[lIdx].contains(bId) || extraLoopBlocks[lIdx].find(bId) != extraLoopBlocks[lIdx].end();
+    };
+
+    for (size_t loopIdx = 0; loopIdx < loopsSpan.size(); ++loopIdx)
+    {
+        const NaturalLoop &loop = loopsSpan[loopIdx];
         MirBlock *header = func->getBlock(loop.m_header);
         if (!header)
             continue;
@@ -204,7 +212,7 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
         std::vector<MirBlock *> insidePreds;
         for (MirBlock *pred : header->getPredecessors())
         {
-            if (loop.contains(pred->getId()))
+            if (loopContainsBlock(loopIdx, pred->getId()))
                 insidePreds.push_back(pred);
             else
                 outsidePreds.push_back(pred);
@@ -216,10 +224,10 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
         // Skip loops containing exception-handling instructions.
         bool hasEh = false;
         std::vector<MirBlock *> loopBlocksInRpo;
-        loopBlocksInRpo.reserve(loop.m_blocks.size());
+        loopBlocksInRpo.reserve(loop.m_blocks.size() + extraLoopBlocks[loopIdx].size());
         for (MirId bId : rpoOrder)
         {
-            if (!loop.contains(bId))
+            if (!loopContainsBlock(loopIdx, bId))
                 continue;
             MirBlock *blk = func->getBlock(bId);
             if (!blk)
@@ -287,7 +295,7 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                                     if (effFlag & MirOperandFlag::Read)
                                     {
                                         MirInstruction *def = regInfo->getDef(reg->getRegId());
-                                        if (def && def->getOwner() && loop.contains(def->getOwner()->getId()))
+                                        if (def && def->getOwner() && loopContainsBlock(loopIdx, def->getOwner()->getId()))
                                         {
                                             if (invariantSet.find(def) == invariantSet.end())
                                             {
@@ -448,7 +456,7 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                 {
                     MirBlock *p = oldHeaderPreds[i];
                     MirOperand *v = inst->getOperand(1 + i);
-                    if (loop.contains(p->getId()))
+                    if (loopContainsBlock(loopIdx, p->getId()))
                         inEntries.emplace_back(p, v);
                     else
                         outEntries.emplace_back(p, v);
@@ -509,6 +517,16 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                       newHeaderPreds.end(),
                       [](const MirBlock *a, const MirBlock *b) { return a->getId() < b->getId(); });
             header->setPredecessors(std::move(newHeaderPreds));
+
+            // Propagate the new preheader into enclosing outer loops and RPO order.
+            int32_t parentIdx = loop.m_parentLoopIdx;
+            while (parentIdx >= 0 && static_cast<size_t>(parentIdx) < loopsSpan.size())
+            {
+                extraLoopBlocks[static_cast<size_t>(parentIdx)].insert(preheader->getId());
+                parentIdx = loopsSpan[static_cast<size_t>(parentIdx)].m_parentLoopIdx;
+            }
+            auto hdrRpoIt = std::find(rpoOrder.begin(), rpoOrder.end(), header->getId());
+            rpoOrder.insert(hdrRpoIt, preheader->getId());
         }
 
         // Move hoistable instructions into preheader before its terminator (or at end if fallthrough).

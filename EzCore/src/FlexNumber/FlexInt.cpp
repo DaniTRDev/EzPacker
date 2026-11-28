@@ -673,8 +673,7 @@ bool FlexInt::clampToTwosComplement(OverflowPolicy policy)
     // Native integer fast-path for widths <= 64
     if (m_bitWidth <= 64)
     {
-        uint64_t mag = mp_get_u64(&m_number);
-        uint64_t val = (mp_isneg(&m_number) == MP_YES) ? (~mag + 1ULL) : mag;
+        uint64_t val = mp_get_u64(&m_number);
         uint64_t mask = (m_bitWidth == 64) ? ~0ULL : ((1ULL << m_bitWidth) - 1ULL);
         val &= mask;
 
@@ -688,11 +687,13 @@ bool FlexInt::clampToTwosComplement(OverflowPolicy policy)
             }
             else
             {
+                m_number.sign = MP_ZPOS;
                 mp_set_u64(&m_number, val);
             }
         }
         else
         {
+            m_number.sign = MP_ZPOS;
             mp_set_u64(&m_number, val);
         }
     }

@@ -77,11 +77,11 @@ void MirAliasAnalysisPass::markEscapedOperand(const MirFunction *func, const Mir
         return;
 
     const MemoryLocation loc = getLocation(func, op, 0);
-    if (loc.m_kind == MemoryLocation::BaseKind::StackObject && loc.m_baseId != MIRID_INVALID)
+    if (loc.m_kind == MemoryLocation::BaseKind::StackObject)
     {
         m_escapedStackObjects[func->getId()].insert(loc.m_baseId);
     }
-    else if (loc.m_kind == MemoryLocation::BaseKind::AllocaReg && loc.m_baseId != MIRID_INVALID)
+    else if (loc.m_kind == MemoryLocation::BaseKind::AllocaReg)
     {
         m_escapedAllocaRegs[func->getId()].insert(loc.m_baseId);
     }
@@ -102,48 +102,159 @@ MirPassResult MirAliasAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
     escStack.clear();
     escAlloca.clear();
 
-    for (const MirBlock *block : func->getBlocks())
+    struct TrackedPtr
     {
-        for (const MirInstruction *inst : block->getInstructions())
+        MirId regId;
+        MemoryLocation::BaseKind kind;
+        MirId baseId;
+    };
+
+    std::vector<TrackedPtr> worklist;
+    std::unordered_set<uint64_t> visitedTracked;
+    MirFunctionRegisterInfo *regInfo = func->getRegisterInfo();
+
+    auto markBaseEscaped = [&](MemoryLocation::BaseKind kind, MirId baseId)
+    {
+        if (kind == MemoryLocation::BaseKind::StackObject)
+            escStack.insert(baseId);
+        else if (kind == MemoryLocation::BaseKind::AllocaReg)
+            escAlloca.insert(baseId);
+    };
+
+    auto enqueueVReg = [&](MirRegister *reg, MemoryLocation::BaseKind kind, MirId baseId)
+    {
+        if (!reg || !reg->isVirtual())
+            return;
+        const uint64_t key = (static_cast<uint64_t>(reg->getRegId()) * 0x9e3779b97f4a7c15ULL) ^
+                (static_cast<uint64_t>(kind) << 56) ^ baseId;
+        if (visitedTracked.insert(key).second)
+        {
+            worklist.push_back({ reg->getRegId(), kind, baseId });
+        }
+    };
+
+    auto processPointerUse = [&](MirInstruction *inst,
+                                 size_t opIdx,
+                                 MirId trackedRegId,
+                                 MemoryLocation::BaseKind kind,
+                                 MirId baseId)
+    {
+        if (!inst)
+            return;
+
+        const MirInstructionOpCode op = inst->getOpCode();
+        const MirOperand *opnd = inst->getOperand(opIdx);
+
+        // If the pointer is inside a MirMemory operand as the index register, mark escaped.
+        if (opnd && opnd->getType() == MirOperandType::Memory && trackedRegId != MIRID_INVALID)
+        {
+            const auto *mem = opnd->get<MirMemory>();
+            if (mem && mem->getIndex() && mem->getIndex()->isVirtual() && mem->getIndex()->getRegId() == trackedRegId)
+            {
+                markBaseEscaped(kind, baseId);
+                return;
+            }
+        }
+
+        if ((op == MirInstructionOpCode::LOAD || op == MirInstructionOpCode::VLOAD) && opIdx == 1)
+        {
+            return; // Safe dereference.
+        }
+        if ((op == MirInstructionOpCode::STORE || op == MirInstructionOpCode::VSTORE) && opIdx == 0)
+        {
+            return; // Safe store address (opIdx 1 is stored value, which escapes).
+        }
+        if ((op == MirInstructionOpCode::CMP_EQ || op == MirInstructionOpCode::CMP_NE ||
+             op == MirInstructionOpCode::CMP_SLT || op == MirInstructionOpCode::CMP_SLE ||
+             op == MirInstructionOpCode::CMP_SGT || op == MirInstructionOpCode::CMP_SGE ||
+             op == MirInstructionOpCode::CMP_ULT || op == MirInstructionOpCode::CMP_ULE ||
+             op == MirInstructionOpCode::CMP_UGT || op == MirInstructionOpCode::CMP_UGE) &&
+            (opIdx == 1 || opIdx == 2))
+        {
+            return; // Safe pointer comparison.
+        }
+
+        if ((op == MirInstructionOpCode::MOV || op == MirInstructionOpCode::MOV_ADDR ||
+             op == MirInstructionOpCode::BITCAST) &&
+            opIdx == 1 && inst->getOperandCount() >= 1)
+        {
+            MirOperand *dst = inst->getOperand(0);
+            if (dst && dst->getType() == MirOperandType::Register)
+            {
+                enqueueVReg(dst->get<MirRegister>(), kind, baseId);
+                return;
+            }
+        }
+
+        if ((op == MirInstructionOpCode::ADD || op == MirInstructionOpCode::SUB) && inst->getOperandCount() >= 3 &&
+            (opIdx == 1 || (op == MirInstructionOpCode::ADD && opIdx == 2)))
+        {
+            const size_t otherIdx = (opIdx == 1) ? 2 : 1;
+            const MirOperand *other = inst->getOperand(otherIdx);
+            if (other && other->getType() == MirOperandType::Integer)
+            {
+                MirOperand *dst = inst->getOperand(0);
+                if (dst && dst->getType() == MirOperandType::Register)
+                {
+                    enqueueVReg(dst->get<MirRegister>(), kind, baseId);
+                    return;
+                }
+            }
+        }
+
+        // Any other use (CALL, PUSH_ARG, STORE value, RET, SYSCALL, THROW, PHI, SELECT,
+        // non-constant pointer arithmetic, etc.) conservatively marks the base as escaped.
+        markBaseEscaped(kind, baseId);
+    };
+
+    // Seed worklist from ALLOC instructions and StackFrameObject references.
+    for (MirBlock *block : func->getBlocks())
+    {
+        for (MirInstruction *inst : block->getInstructions())
         {
             const MirInstructionOpCode op = inst->getOpCode();
-            const size_t nOps = inst->getOperandCount();
+            if (op == MirInstructionOpCode::ALLOC && inst->getOperandCount() >= 1)
+            {
+                MirOperand *dst = inst->getOperand(0);
+                if (dst && dst->getType() == MirOperandType::Register)
+                {
+                    MirRegister *r = dst->get<MirRegister>();
+                    if (r && r->isVirtual())
+                    {
+                        enqueueVReg(r, MemoryLocation::BaseKind::AllocaReg, r->getRegId());
+                    }
+                }
+            }
 
-            if (op == MirInstructionOpCode::CALL)
+            for (size_t i = 0; i < inst->getOperandCount(); ++i)
             {
-                for (size_t i = 1; i < nOps; ++i)
+                const MirOperand *opnd = inst->getOperand(i);
+                if (opnd && opnd->getType() == MirOperandType::Reference)
                 {
-                    markEscapedOperand(func, inst->getOperand(i));
+                    if (const auto *ref = opnd->get<MirReference>(); ref && ref->isStackFrameObject())
+                    {
+                        processPointerUse(inst, i, MIRID_INVALID, MemoryLocation::BaseKind::StackObject, ref->getRefId());
+                    }
                 }
             }
-            else if (op == MirInstructionOpCode::PUSH_ARG)
-            {
-                for (size_t i = 1; i < nOps; ++i)
-                {
-                    markEscapedOperand(func, inst->getOperand(i));
-                }
-            }
-            else if (op == MirInstructionOpCode::STORE || op == MirInstructionOpCode::VSTORE)
-            {
-                if (nOps >= 2)
-                {
-                    markEscapedOperand(func, inst->getOperand(1));
-                }
-            }
-            else if (op == MirInstructionOpCode::RET)
-            {
-                if (nOps >= 1)
-                {
-                    markEscapedOperand(func, inst->getOperand(0));
-                }
-            }
-            else if (op == MirInstructionOpCode::SYSCALL || op == MirInstructionOpCode::THROW)
-            {
-                for (size_t i = 0; i < nOps; ++i)
-                {
-                    markEscapedOperand(func, inst->getOperand(i));
-                }
-            }
+        }
+    }
+
+    // Propagate tracked pointer bases through def-use chains.
+    while (!worklist.empty())
+    {
+        const TrackedPtr cur = worklist.back();
+        worklist.pop_back();
+
+        if (!regInfo)
+            continue;
+        const auto *uses = regInfo->getUses(cur.regId);
+        if (!uses)
+            continue;
+
+        for (const MirVRegUse &u : *uses)
+        {
+            processPointerUse(u.m_userInst, u.m_operandIndex, cur.regId, cur.kind, cur.baseId);
         }
     }
 
