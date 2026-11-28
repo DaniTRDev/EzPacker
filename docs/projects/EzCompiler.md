@@ -625,6 +625,8 @@ The C frontend is decoupled into dedicated, single-responsibility components:
 
    - Maps C primitives (`void`, `_Bool`, `char`, `short`, `int`, `long`, `float`, `double`, `long double`), pointers, arrays, structs, unions, and function types.
 
+   - Maps `TY_STRUCT` and `TY_UNION` directly to `MirTypeKind::Struct` via `MirTypeTable::getStruct()` with member types, byte offsets, total size, and alignment, breaking self-referential pointer cycles with `visited` tracking.
+
 
 
 3. **`CFrontendFunctionLowerer` (`EzCompiler/include/CFrontend/CFrontendFunctionLowerer.h`)**:
@@ -723,9 +725,11 @@ The C frontend is decoupled into dedicated, single-responsibility components:
 
    - **Dynamic Stack Allocation & Memory Zeroing**:
 
-     - `ND_VLA_PTR`: Variable-length arrays and dynamic allocations lowered to `MirInstructionOpCode::DALLOC`.
+     - `ND_VLA_PTR` and `__builtin_alloca()`: Variable-length arrays and dynamic stack allocations lower to `MirInstructionOpCode::DALLOC` and set `m_hasDynamicAllocs = true` in `FunctionAnalysisData` so frame lowering preserves `rbp`/`s0`-based epilogue restoration.
 
      - `ND_MEMZERO`: Lowers variable zero-initialization using scalar stores for small types or runtime `@memset` calls for aggregated types.
+
+     - **Aggregate Assignment & Nested Designated Initializers**: Struct/union `ND_ASSIGN` lowers to chunked `LOAD`/`STORE` sequences (`i64`, `i32`, `i16`, `i8`) for sizes <= 64 bytes or a runtime `memcpy` call for larger aggregates; `ND_INIT_LIST` supports nested designated member paths and sparse array indices.
 
    - **Bitfield Access Lowering**:
 

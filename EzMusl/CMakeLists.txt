@@ -50,6 +50,13 @@ ezmusl_stage_public_headers(
     "${EZPACKER_TARGET_BIN_DIR}/include/musl"
 )
 
+if (WIN32)
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/win32/include/bits/setjmp.h"
+        DESTINATION "${EZMUSL_STAGE_INCLUDE_DIR}/bits")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/win32/include/bits/setjmp.h"
+        DESTINATION "${EZPACKER_TARGET_BIN_DIR}/include/musl/bits")
+endif ()
+
 file(MAKE_DIRECTORY "${EZPACKER_TARGET_BIN_DIR}/include/musl-compat")
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/compat_include/" DESTINATION "${EZPACKER_TARGET_BIN_DIR}/include/musl-compat")
 
@@ -74,7 +81,10 @@ if (WIN32)
         "src/thread/clone.c"
         "src/thread/syscall_cp.c"
         "src/process/vfork.c"
+        "src/setjmp/longjmp.c"
+        "src/setjmp/setjmp.c"
         "src/signal/restore.c"
+        "src/signal/siglongjmp.c"
         "src/signal/sigsetjmp.c"
     )
 
@@ -102,6 +112,8 @@ if (WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}/win32/src/win32_mman.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/win32/src/win32_crt.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/win32/src/win32_stubs.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/win32/src/win32_setjmp.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/win32/src/win32_thread.c"
     )
 
     # Optional/overridable hooks keep COFF weak semantics; public API aliases are strong so ar indexes them

@@ -16,7 +16,8 @@ enum class MirTypeKind : uint8_t
     Array,         // Homogeneous sequential collection of elements of a base type (e.g., i32[3])
     Void,          // Unit or empty type representing lack of value
     BindingToken,  // Token type used for control-flow or lowering bindings (e.g., PUSH_ARGS to CALL, PUSH_RET to RET)
-    Vector         // Vector SIMD type (e.g. v4f32, v2f64, v4i32, 128/256/512 bits)
+    Vector,        // Vector SIMD type (e.g. v4f32, v2f64, v4i32, 128/256/512 bits)
+    Struct         // Heterogeneous aggregate struct/union type with member types and byte offsets
 };
 
 /**
@@ -39,7 +40,33 @@ class MirType
             size_t totalSizeInBits,
             std::pmr::string name,
             std::pmr::vector<MirType *> subTypes,
-            uint8_t compactId);
+            uint8_t compactId,
+            std::pmr::vector<size_t> memberOffsetsInBytes = {});
+
+    /**
+     * Returns true if this type is a Struct aggregate kind.
+     */
+    bool isStruct() const;
+
+    /**
+     * Returns the number of members if this type is a Struct, or 0 otherwise.
+     */
+    size_t getMemberCount() const;
+
+    /**
+     * Returns the member type at the given index if this type is a Struct and index is in bounds, or nullptr otherwise.
+     */
+    MirType *getMemberType(size_t index) const;
+
+    /**
+     * Returns the member byte offset at the given index if this type is a Struct and index is in bounds, or 0 otherwise.
+     */
+    size_t getMemberOffset(size_t index) const;
+
+    /**
+     * Returns the collection of member byte offsets for Struct types.
+     */
+    const std::pmr::vector<size_t> &getMemberOffsetsInBytes() const;
 
     /**
      * Returns true if the type has zero required byte alignment.
@@ -139,9 +166,14 @@ class MirType
     std::pmr::string m_name;
 
     /**
-     * Subordinate types for compound constructs (pointees, element types, etc.).
+     * Subordinate types for compound constructs (pointees, element types, struct members, etc.).
      */
     std::pmr::vector<MirType *> m_subTypes;
+
+    /**
+     * Byte offsets for each member of a Struct type (parallel to m_subTypes).
+     */
+    std::pmr::vector<size_t> m_memberOffsetsInBytes;
 };
 
 #endif // EZPACKER_MIRTYPE_H

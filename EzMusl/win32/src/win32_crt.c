@@ -11,23 +11,56 @@ __declspec(dllimport) void *__stdcall HeapAlloc(void *hHeap, unsigned long dwFla
 __declspec(dllimport) void *__stdcall GetProcessHeap(void);
 __declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *lpPerformanceCount);
 __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
+__declspec(dllimport) unsigned long __stdcall TlsAlloc(void);
+__declspec(dllimport) int __stdcall TlsFree(unsigned long dwTlsIndex);
+__declspec(dllimport) void *__stdcall TlsGetValue(unsigned long dwTlsIndex);
+__declspec(dllimport) int __stdcall TlsSetValue(unsigned long dwTlsIndex, void *lpTlsValue);
 
 extern int main(int argc, char **argv, char **envp);
 extern int __libc_start_main(int (*)(int, char **, char **), int, char **,
                              void (*)(void), void (*)(void), void (*)(void));
 
+#define EZ_TLS_OUT_OF_INDEXES 0xFFFFFFFFUL
+
 static struct pthread g_fallback_thread;
-static uintptr_t g_win32_tp = (uintptr_t)&g_fallback_thread;
+static unsigned long g_win32_tls_slot = EZ_TLS_OUT_OF_INDEXES;
+
+static unsigned long ensure_tls_slot(void)
+{
+    unsigned long slot = __atomic_load_n(&g_win32_tls_slot, __ATOMIC_ACQUIRE);
+    if (slot == EZ_TLS_OUT_OF_INDEXES) {
+        unsigned long alloc_slot = TlsAlloc();
+        if (alloc_slot != EZ_TLS_OUT_OF_INDEXES) {
+            unsigned long expected = EZ_TLS_OUT_OF_INDEXES;
+            if (__atomic_compare_exchange_n(&g_win32_tls_slot, &expected, alloc_slot,
+                                            0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                slot = alloc_slot;
+            } else {
+                TlsFree(alloc_slot);
+                slot = expected;
+            }
+        }
+    }
+    return slot;
+}
 
 uintptr_t __ez_win32_get_tp(void)
 {
-    return g_win32_tp;
+    unsigned long slot = __atomic_load_n(&g_win32_tls_slot, __ATOMIC_ACQUIRE);
+    if (slot != EZ_TLS_OUT_OF_INDEXES) {
+        void *tp = TlsGetValue(slot);
+        if (tp) return (uintptr_t)tp;
+    }
+    return (uintptr_t)&g_fallback_thread;
 }
 
 int __set_thread_area(void *p)
 {
-    g_win32_tp = (uintptr_t)p;
-    return 0;
+    unsigned long slot = ensure_tls_slot();
+    if (slot == EZ_TLS_OUT_OF_INDEXES) {
+        return -1;
+    }
+    return TlsSetValue(slot, p) ? 0 : -1;
 }
 
 /* MinGW GCC emits a call to __main() inside main() for C++ ctors. */
@@ -149,7 +182,10 @@ void mainCRTStartup(void)
 {
     g_fallback_thread.self = &g_fallback_thread;
     g_fallback_thread.tid = 1;
-    g_win32_tp = (uintptr_t)&g_fallback_thread;
+    unsigned long slot = ensure_tls_slot();
+    if (slot != EZ_TLS_OUT_OF_INDEXES) {
+        TlsSetValue(slot, &g_fallback_thread);
+    }
 
     int argc = 0;
     char **argv = NULL;

@@ -10,11 +10,52 @@ MirType::MirType(MirTypeKind kind,
                  size_t totalSize,
                  std::pmr::string name,
                  std::pmr::vector<MirType *> subTypes,
-                 uint8_t compactId) :
+                 uint8_t compactId,
+                 std::pmr::vector<size_t> memberOffsetsInBytes) :
     m_kind(kind), m_owner(owner), m_id(id), m_maxAlignmentInBits(maxAlignmentInBytes), m_totalSizeInBits(totalSize),
-    m_compactId(compactId), m_name(std::move(name)), m_subTypes(std::move(subTypes))
+    m_compactId(compactId), m_name(std::move(name)), m_subTypes(std::move(subTypes)),
+    m_memberOffsetsInBytes(std::move(memberOffsetsInBytes))
 {
 }
+
+/**
+ * Returns true if this type is a Struct aggregate kind.
+ */
+bool MirType::isStruct() const { return m_kind == MirTypeKind::Struct; }
+
+/**
+ * Returns the number of members if this type is a Struct, or 0 otherwise.
+ */
+size_t MirType::getMemberCount() const { return (m_kind == MirTypeKind::Struct) ? m_subTypes.size() : 0; }
+
+/**
+ * Returns the member type at the given index if this type is a Struct and index is in bounds, or nullptr otherwise.
+ */
+MirType *MirType::getMemberType(size_t index) const
+{
+    if (m_kind == MirTypeKind::Struct && index < m_subTypes.size())
+    {
+        return m_subTypes[index];
+    }
+    return nullptr;
+}
+
+/**
+ * Returns the member byte offset at the given index if this type is a Struct and index is in bounds, or 0 otherwise.
+ */
+size_t MirType::getMemberOffset(size_t index) const
+{
+    if (m_kind == MirTypeKind::Struct && index < m_memberOffsetsInBytes.size())
+    {
+        return m_memberOffsetsInBytes[index];
+    }
+    return 0;
+}
+
+/**
+ * Returns the collection of member byte offsets for Struct types.
+ */
+const std::pmr::vector<size_t> &MirType::getMemberOffsetsInBytes() const { return m_memberOffsetsInBytes; }
 
 /**
  * Checks whether this type has no alignment requirements (alignment = 0).

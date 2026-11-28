@@ -378,8 +378,9 @@ void CppCallingConvGenerator::emitSource(CppSourceEmitter &emitter,
                          file.m_stack.m_stackPointer.m_node,
                          spId);
 
-        emitter.emitLine("bool {}::hasFramePointer(MirFunction *func) const {{ return func && func->getStackFrame() && "
-                         "func->getStackFrame()->getAllocatedObjectCount() > 0; }}",
+        emitter.emitLine("bool {}::hasFramePointer(MirFunction *func) const {{ return func && ((func->getStackFrame() && "
+                         "func->getStackFrame()->getAllocatedObjectCount() > 0) || "
+                         "(func->getAnalysisData() && func->getAnalysisData()->m_hasDynamicAllocs)); }}",
                          className);
         emitter.emitBlankLine();
 

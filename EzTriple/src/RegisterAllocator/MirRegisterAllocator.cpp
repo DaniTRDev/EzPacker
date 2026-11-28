@@ -51,6 +51,24 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
     s.m_spillCostsValid = false;
 
     // Reserve the frame and stack pointer registers first so dense node insertion tracks m_reservedDense.
+    // Pre-scan for DALLOC before querying hasFramePointer(func) so rbp/s0 is always reserved
+    // when dynamic stack allocations are present.
+    for (MirBlock *block : blockList)
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            if (isInstructionDAlloc(inst))
+            {
+                analysisData->m_hasDynamicAllocs = true;
+                break;
+            }
+        }
+        if (analysisData->m_hasDynamicAllocs)
+        {
+            break;
+        }
+    }
+
     if (cc)
     {
         auto reserveBankReg = [&](MirRegisterRef reg)
@@ -148,6 +166,55 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
             if (isInstructionDAlloc(inst))
             {
                 analysisData->m_hasDynamicAllocs = true;
+                if (cc)
+                {
+                    if (auto scratchId = getDAllocScratchRegId(); scratchId.has_value())
+                    {
+                        auto addScratchInterference = [&](const MirRegisterRef &scratchReg)
+                        {
+                            auto *scratchBank = scratchReg.getClass() ? scratchReg.getClass()->getBank() : nullptr;
+                            uint32_t scratchNodeId = addNode(scratchReg, ctx);
+                            live.forEachSetBit(
+                                    [&](size_t liveBit)
+                                    {
+                                        uint32_t liveId = static_cast<uint32_t>(liveBit);
+                                        if (scratchNodeId == liveId)
+                                            return;
+                                        const MirRegisterRef &liveRegRef = s.m_idToReg[liveId];
+                                        auto *liveBank =
+                                                liveRegRef.getClass() ? liveRegRef.getClass()->getBank() : nullptr;
+                                        if (!scratchBank || !liveBank || scratchBank == liveBank)
+                                        {
+                                            ctx->addEdge(scratchNodeId, liveId);
+                                        }
+                                    });
+                        };
+
+                        for (const auto &csReg : cc->getAllCallerSavedRegs())
+                        {
+                            if (csReg.getId() != *scratchId)
+                                continue;
+                            if (auto *cls = csReg.getClass())
+                            {
+                                if (auto *bank = cls->getBank())
+                                {
+                                    for (const auto &[name, otherClass] : bank->getClasses())
+                                    {
+                                        for (const auto &[regName, regDesc] : otherClass->getRegs())
+                                        {
+                                            if (regDesc->m_id == *scratchId)
+                                            {
+                                                addScratchInterference(MirRegisterRef::preg(regDesc));
+                                            }
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            addScratchInterference(csReg);
+                        }
+                    }
+                }
             }
 
             bool isCall = (inst->getOpCode() == MirInstructionOpCode::CALL) ||

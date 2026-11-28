@@ -36,12 +36,6 @@ void __unmapself(void *base, size_t size)
     __ez_win32_syscall(SYS_exit, 0, 0, 0, 0, 0, 0);
 }
 
-int __clone(int (*func)(void *), void *stack, int flags, void *arg, ...)
-{
-    (void)func; (void)stack; (void)flags; (void)arg;
-    return -ENOSYS;
-}
-
 pid_t vfork(void)
 {
     errno = ENOSYS;
@@ -52,16 +46,6 @@ void __restore_rt(void)
 {
 }
 weak_alias(__restore_rt, __restore);
-
-int __sigsetjmp(sigjmp_buf env, int savemask)
-{
-    (void)env;
-    (void)savemask;
-    return 0;
-}
-
-/* Note: setjmp/longjmp in musl have portable C stubs in src/setjmp/ that return 0;
-   we can keep those or add Win64 register save/restore later if needed. */
 
 /* Strong COFF archive entry points for musl hooks whose canonical definition
    uses weak_alias in a file shared with optional dummy hooks. */

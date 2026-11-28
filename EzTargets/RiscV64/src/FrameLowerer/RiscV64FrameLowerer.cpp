@@ -223,6 +223,39 @@ void RiscV64FrameLowerer::insertEpilogue(FrameLowererCtx &ctx)
             MirInstructionBuilder epilogueBuilder(ctx.m_ctx, inst, InsertionType::InsertBefore);
             SourceReference *srcRef = inst->getSourceRef();
 
+            // 0. If dynamic allocations moved sp, reposition sp from s0 to the bottom of the
+            //    saved callee-saved area before restoring callee-saved registers.
+            const bool hasDynamicAllocs = setup.m_analysisData && setup.m_analysisData->m_hasDynamicAllocs;
+            if (hasDynamicAllocs && setup.m_hasFP)
+            {
+                size_t savedCalleeCount = 0;
+                for (const MirRegisterRef &regRef : usedCallees)
+                {
+                    if (regRef == setup.m_fpRef)
+                    {
+                        continue;
+                    }
+                    ++savedCalleeCount;
+                }
+                if (savedCalleeCount > 0)
+                {
+                    const size_t frameSizeBytes = (setup.m_analysisData && setup.m_analysisData->m_totalFrameSize > 0)
+                                                          ? static_cast<size_t>(setup.m_analysisData->m_totalFrameSize)
+                                                          : 0U;
+                    const size_t alignedFrameSize = (frameSizeBytes + 15U) & ~size_t(15U);
+                    size_t remaining = 16U + alignedFrameSize + (savedCalleeCount * 16U);
+                    MirRegister *baseReg = setup.m_fpReg;
+                    while (remaining > 0)
+                    {
+                        const int64_t chunk = static_cast<int64_t>(std::min<size_t>(remaining, 2048U));
+                        MirInteger *negChunk = opBuilder.buildInt(setup.m_i64, FlexInt(-chunk));
+                        epilogueBuilder.buildTarget(setup.m_descAddi, srcRef, { setup.m_spReg, baseReg, negChunk });
+                        baseReg = setup.m_spReg;
+                        remaining -= static_cast<size_t>(chunk);
+                    }
+                }
+            }
+
             // 1. Restore callee-saved registers in reverse order:
             for (auto rIt = usedCallees.rbegin(); rIt != usedCallees.rend(); ++rIt)
             {
@@ -346,17 +379,25 @@ bool RiscV64FrameLowerer::lowerDAlloc(FrameLowererCtx &ctx)
 
     MirOperandBuilder opBuilder(ctx.m_ctx);
     MirType *ptrType = ctx.m_ctx->getTypeTable()->getPtr(ctx.m_ctx->getTypeTable()->_void());
+    MirType *i64Type = ctx.m_ctx->getTypeTable()->i64();
     MirRegisterRef spRef = cc->getStackPointerReg();
+    MirRegisterRef fpRef = cc->getFramePointerReg();
     MirRegister *spReg = opBuilder.buildPhysReg(ptrType, spRef.getId(), "sp", spRef.getClass());
+    MirRegister *scratchReg = opBuilder.buildPhysReg(i64Type, 5, "t0", fpRef.getClass());
 
+    const auto *descANDI64ri = EzTargets::RiscV64::riscv64TargetInst::getTargetDesc(EzTargets::RiscV64::riscv64TargetInst::ANDI64ri);
     const auto *descSUB64rr = EzTargets::RiscV64::riscv64TargetInst::getTargetDesc(EzTargets::RiscV64::riscv64TargetInst::SUB64rr);
     const auto *descADDI64ri = EzTargets::RiscV64::riscv64TargetInst::getTargetDesc(EzTargets::RiscV64::riscv64TargetInst::ADDI64ri);
 
     MirInstructionBuilder ib(ctx.m_ctx, dallocInst, InsertionType::InsertBefore);
-    // 1. sub sp, sp, src
-    ib.buildTarget(descSUB64rr, dallocInst->getSourceRef(), { spReg, spReg, src });
+    // 1. Round requested size up to 16-byte alignment in scratch t0 (x5):
+    //    addi t0, src, 15; andi t0, t0, -16
+    ib.buildTarget(descADDI64ri, dallocInst->getSourceRef(), { scratchReg, src, opBuilder.buildInt(i64Type, FlexInt(int64_t(15))) });
+    ib.buildTarget(descANDI64ri, dallocInst->getSourceRef(), { scratchReg, scratchReg, opBuilder.buildInt(i64Type, FlexInt(int64_t(-16))) });
+    // 2. sub sp, sp, t0
+    ib.buildTarget(descSUB64rr, dallocInst->getSourceRef(), { spReg, spReg, scratchReg });
 
-    // 2. addi dst, sp, 0
+    // 3. addi dst, sp, 0
     dallocInst->setOpcode(MirInstructionOpCode::TARGET_INST);
     dallocInst->setTargetDesc(descADDI64ri);
     MirInteger *imm0 = opBuilder.buildInt(ctx.m_ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(0)));

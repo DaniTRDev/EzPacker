@@ -237,7 +237,7 @@ void X86_64FrameLowerer::insertEpilogue(FrameLowererCtx &ctx)
             MirInstructionBuilder epilogueBuilder(ctx.m_ctx, inst, InsertionType::InsertBefore);
             SourceReference *srcRef = inst->getSourceRef();
 
-            // 0. Undo prologue alignment padding before popping callee-saved registers:
+            // 0. Reposition rsp to the bottom of the callee-saved area before popping:
             size_t pushedCalleeCount = 0;
             for (const MirRegisterRef &regRef : usedCallees)
             {
@@ -250,15 +250,33 @@ void X86_64FrameLowerer::insertEpilogue(FrameLowererCtx &ctx)
             const size_t frameSizeBytes = (setup.m_analysisData && setup.m_analysisData->m_totalFrameSize > 0)
                                                   ? static_cast<size_t>(setup.m_analysisData->m_totalFrameSize)
                                                   : 0U;
-            const size_t totalPrologueBytes = (setup.m_hasFP ? 8U : 0U) + frameSizeBytes + (pushedCalleeCount * 8U);
-            if (totalPrologueBytes > 0)
+            const bool hasDynamicAllocs = setup.m_analysisData && setup.m_analysisData->m_hasDynamicAllocs;
+            if (hasDynamicAllocs && setup.m_hasFP)
             {
-                const size_t misalign = (totalPrologueBytes + 8U) % 16U;
-                if (misalign != 0)
+                if (pushedCalleeCount > 0)
                 {
-                    const size_t alignPad = 16U - misalign;
-                    MirInteger *padImm = opBuilder.buildInt(setup.m_i64, FlexInt(static_cast<int64_t>(alignPad)));
-                    epilogueBuilder.buildTarget(setup.m_descAdd, srcRef, { setup.m_spReg, setup.m_spReg, padImm });
+                    const size_t calleeBottom = frameSizeBytes + (pushedCalleeCount * 8U);
+                    epilogueBuilder.buildTarget(setup.m_descMov, srcRef, { setup.m_spReg, setup.m_fpReg });
+                    if (calleeBottom > 0)
+                    {
+                        MirInteger *bottomImm =
+                                opBuilder.buildInt(setup.m_i64, FlexInt(static_cast<int64_t>(calleeBottom)));
+                        epilogueBuilder.buildTarget(setup.m_descSub, srcRef, { setup.m_spReg, setup.m_spReg, bottomImm });
+                    }
+                }
+            }
+            else
+            {
+                const size_t totalPrologueBytes = (setup.m_hasFP ? 8U : 0U) + frameSizeBytes + (pushedCalleeCount * 8U);
+                if (totalPrologueBytes > 0)
+                {
+                    const size_t misalign = (totalPrologueBytes + 8U) % 16U;
+                    if (misalign != 0)
+                    {
+                        const size_t alignPad = 16U - misalign;
+                        MirInteger *padImm = opBuilder.buildInt(setup.m_i64, FlexInt(static_cast<int64_t>(alignPad)));
+                        epilogueBuilder.buildTarget(setup.m_descAdd, srcRef, { setup.m_spReg, setup.m_spReg, padImm });
+                    }
                 }
             }
 
@@ -361,17 +379,27 @@ bool X86_64FrameLowerer::lowerDAlloc(FrameLowererCtx &ctx)
 
     MirOperandBuilder opBuilder(ctx.m_ctx);
     MirType *ptrType = ctx.m_ctx->getTypeTable()->getPtr(ctx.m_ctx->getTypeTable()->_void());
+    MirType *i64Type = ctx.m_ctx->getTypeTable()->i64();
     MirRegisterRef spRef = cc->getStackPointerReg();
+    MirRegisterRef fpRef = cc->getFramePointerReg();
     MirRegister *spReg = opBuilder.buildPhysReg(ptrType, spRef.getId(), "rsp", spRef.getClass());
+    MirRegister *scratchReg = opBuilder.buildPhysReg(i64Type, 11, "r11", fpRef.getClass());
 
+    const auto *descADD64ri = EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::ADD64ri);
+    const auto *descAND64ri = EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::AND64ri);
     const auto *descSUB64rr = EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::SUB64rr);
     const auto *descMOV64rr = EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::MOV64rr);
 
     MirInstructionBuilder ib(ctx.m_ctx, dallocInst, InsertionType::InsertBefore);
-    // 1. subq %src, %rsp
-    ib.buildTarget(descSUB64rr, dallocInst->getSourceRef(), { spReg, spReg, src });
+    // 1. Round requested size up to 16-byte alignment in scratch r11:
+    //    movq %src, %r11; addq $15, %r11; andq $-16, %r11
+    ib.buildTarget(descMOV64rr, dallocInst->getSourceRef(), { scratchReg, src });
+    ib.buildTarget(descADD64ri, dallocInst->getSourceRef(), { scratchReg, scratchReg, opBuilder.buildInt(i64Type, FlexInt(int64_t(15))) });
+    ib.buildTarget(descAND64ri, dallocInst->getSourceRef(), { scratchReg, scratchReg, opBuilder.buildInt(i64Type, FlexInt(int64_t(-16))) });
+    // 2. subq %r11, %rsp
+    ib.buildTarget(descSUB64rr, dallocInst->getSourceRef(), { spReg, spReg, scratchReg });
 
-    // 2. Transform dalloc in place: movq %rsp, %dst
+    // 3. Transform dalloc in place: movq %rsp, %dst
     dallocInst->setOpcode(MirInstructionOpCode::TARGET_INST);
     dallocInst->setTargetDesc(descMOV64rr);
     ib.clearOperands(dallocInst);

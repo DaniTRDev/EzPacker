@@ -64,7 +64,9 @@ bool MirInstructionSelector::selectFunction(MirBuilderContext *ctx, MirFunction 
             bool hasUnselected = false;
             for (MirInstruction *inst : block->getInstructions())
             {
-                if (!inst->isSelected() && inst->getTargetDesc() == nullptr)
+                if (!inst->isSelected() && inst->getTargetDesc() == nullptr &&
+                    inst->getOpCode() != MirInstructionOpCode::ALLOC &&
+                    inst->getOpCode() != MirInstructionOpCode::DALLOC)
                 {
                     hasUnselected = true;
                     break;
@@ -101,7 +103,9 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
     {
         MirInstruction *prev = curr->getPrev();
 
-        if (!curr->isSelected() && curr->getTargetDesc() == nullptr)
+        if (!curr->isSelected() && curr->getTargetDesc() == nullptr &&
+            curr->getOpCode() != MirInstructionOpCode::ALLOC &&
+            curr->getOpCode() != MirInstructionOpCode::DALLOC)
         {
             const auto opCode = curr->getOpCode();
             const bool isMemOp =
@@ -203,7 +207,9 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
             // Both curr and prev were erased (e.g. prev folded into curr, and curr replaced).
             // Scan backwards from end of block for the next unselected instruction.
             MirInstruction *scan = block->back();
-            while (scan && (scan->isSelected() || scan->getTargetDesc() != nullptr))
+            while (scan && (scan->isSelected() || scan->getTargetDesc() != nullptr ||
+                            scan->getOpCode() == MirInstructionOpCode::ALLOC ||
+                            scan->getOpCode() == MirInstructionOpCode::DALLOC))
             {
                 scan = scan->getPrev();
             }
@@ -211,10 +217,11 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
         }
     }
 
-    // Assign required register classes to all selected instruction operands
+    // Assign required register classes to all selected instruction operands (and frame-lowered ALLOC/DALLOC).
     for (MirInstruction *inst : block->getInstructions())
     {
-        if (inst && inst->isSelected())
+        if (inst && (inst->isSelected() || inst->getOpCode() == MirInstructionOpCode::ALLOC ||
+                     inst->getOpCode() == MirInstructionOpCode::DALLOC))
         {
             assignRegisterClasses(inst);
         }
@@ -233,10 +240,26 @@ void MirInstructionSelector::assignRegisterClasses(MirInstruction *inst)
         return;
 
     const MirTargetInstructionDesc *desc = inst->getTargetDesc();
-    if (!desc)
-        return;
-
     MirRegisterClass *defaultGpr = m_targetDesc ? m_targetDesc->getGprClass() : nullptr;
+    if (!desc)
+    {
+        if ((inst->getOpCode() == MirInstructionOpCode::ALLOC ||
+             inst->getOpCode() == MirInstructionOpCode::DALLOC) &&
+            defaultGpr)
+        {
+            for (size_t i = 0; i < inst->getOperandCount(); ++i)
+            {
+                if (MirOperand *op = inst->getOperand(i))
+                {
+                    if (auto *reg = op->get<MirRegister>(); reg && reg->isVirtual() && !reg->getRegClass())
+                    {
+                        reg->setClass(defaultGpr);
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     for (size_t i = 0; i < inst->getOperandCount(); ++i)
     {

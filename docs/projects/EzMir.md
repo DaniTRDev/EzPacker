@@ -145,6 +145,7 @@ EzPacker features a comprehensive type system capable of representing arbitrary 
 - **Scalar Integers**: `i1` (bool), `i8`, `i16`, `i32`, `i64`, `i128`, `i256` (and arbitrary widths).
 - **Floating-Point**: `f32` (single), `f64` (double), `f128` (quad).
 - **Pointer**: `ptr` (target pointer width; 8 bytes on 64-bit systems).
+- **Aggregate Structs & Unions (`MirTypeKind::Struct`)**: Heterogeneous aggregate types interned structurally via `MirTypeTable::getStruct(memberTypes, memberOffsetsInBytes, totalSizeInBytes, maxAlignInBytes, name)` using key `struct<sz=...,al=...>{id@off,...}`. `MirType` exposes `isStruct()`, `getMemberCount()`, `getMemberType(index)`, `getMemberOffset(index)`, and `getMemberOffsetsInBytes()`.
 - **Control & ABI Tokens**: `void`, `__bindToken` (used to order ABI argument/return sequences).
 - **128-bit Vector (SSE)**: `v4f32`, `v2f64`, `v16i8`, `v8i16`, `v4i32`, `v2i64`.
 - **256-bit Vector (AVX)**: `v8f32`, `v4f64`, `v32i8`, `v16i16`, `v8i32`, `v4i64`.

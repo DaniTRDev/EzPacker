@@ -1,5 +1,6 @@
 #include "EzTripleTestSuite.h"
 #include "Block/MirBlock.h"
+#include "Block/MirBlockBuilder.h"
 #include "FrameLowerer/MirFrameLowerer.h"
 #include "FrameLowerer/MirFrameLowererPass.h"
 #include "Function/CallingConvDesc.h"
@@ -11,6 +12,10 @@
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
 #include "Type/MirTypeTable.h"
+#include "RiscV64TargetDesc.h"
+#include "X86_64TargetDesc.h"
+#include "riscv64TargetInstructionTable.h"
+#include "x86_64TargetInstructionTable.h"
 
 /**
  * Fixture for stack frame layout, stack-reference lowering, and the frame lowerer pass.
@@ -235,4 +240,219 @@ TEST_F(MirFrameLowererTest, TestAllocAndDAllocDispatch)
     // Verify that lowerAlloc was called for ALLOC and lowerDAlloc was called for DALLOC
     EXPECT_EQ(mockLowerer->m_allocLoweredCount, 1);
     EXPECT_EQ(mockLowerer->m_dallocLoweredCount, 1);
+}
+
+// ============================================================================
+// 4. Target-Specific DALLOC 16B Alignment & Multi-Return Epilogue Tests
+// ============================================================================
+
+TEST_F(MirFrameLowererTest, TestX86_64DAllocAlignmentAndMultiReturnEpilogue)
+{
+    auto *ctx = getBuilderCtx();
+    EzTargets::X86_64::X86_64TargetDesc x86Target(ctx);
+    x86Target.initialize();
+
+    auto *typeTable = ctx->getTypeTable();
+    auto *cc = x86Target.getSysVCallingConv();
+    ASSERT_NE(cc, nullptr);
+    auto *gprClass = x86Target.getGprClass();
+    ASSERT_NE(gprClass, nullptr);
+
+    MirFunctionBuilder fb(ctx);
+    auto *func = fb.build(typeTable->i32(), {}, "x86_dalloc_epilogue", MirLinkage::External, cc);
+    ASSERT_NE(func, nullptr);
+
+    // Mark dynamic allocs + two callee-saved GPRs (rbx=3, r12=12) + frame size
+    func->getAnalysisData()->m_hasDynamicAllocs = true;
+    func->getAnalysisData()->m_totalFrameSize = 32;
+    fb.addPhysRegUse(func, MirRegisterRef(3, gprClass));
+    fb.addPhysRegUse(func, MirRegisterRef(12, gprClass));
+
+    MirBlock *entry = func->getEntryPoint();
+    MirBlockBuilder bb(ctx, func);
+    MirBlock *retBlock1 = bb.build(nullptr, "ret1");
+    MirBlock *retBlock2 = bb.build(nullptr, "ret2");
+
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ibEntry(ctx, entry, InsertionType::Append);
+    MirRegister *dst = ob.buildPhysReg(typeTable->getPtr(typeTable->_void()), 0, "rax", gprClass);
+    MirRegister *sz = ob.buildPhysReg(typeTable->i64(), 7, "rdi", gprClass);
+    ibEntry.DALLOC(dst, sz);
+    ibEntry.JMP(ob.buildRef(retBlock1));
+
+    auto *descRet = EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::RET);
+    MirInstructionBuilder ibRet1(ctx, retBlock1, InsertionType::Append);
+    ibRet1.buildTarget(descRet, nullptr, {});
+    MirInstructionBuilder ibRet2(ctx, retBlock2, InsertionType::Append);
+    ibRet2.buildTarget(descRet, nullptr, {});
+
+    MirFrameLowererPass pass(ctx, &x86Target);
+    IntrusiveLinkedList<MirFunction> funcList;
+    funcList.push_back(func);
+    auto result = pass.run(funcList.begin(), nullptr);
+    ASSERT_TRUE(result.m_succeeded);
+
+    // 1. Verify DALLOC emitted ADD64ri(15), AND64ri(-16), SUB64rr(rsp, r11), MOV64rr(dst, rsp)
+    bool sawAdd15 = false;
+    bool sawAndNeg16 = false;
+    bool sawSubRsp = false;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (!inst || !inst->getTargetDesc()) continue;
+        const auto id = inst->getTargetDesc()->getId();
+        if (id == EzTargets::X86_64::x86_64TargetInst::ADD64ri && inst->getOperandCount() >= 3)
+        {
+            if (auto *imm = inst->getOperand(2)->get<MirInteger>(); imm && imm->getValue().getI64() == 15)
+                sawAdd15 = true;
+        }
+        if (id == EzTargets::X86_64::x86_64TargetInst::AND64ri && inst->getOperandCount() >= 3)
+        {
+            if (auto *imm = inst->getOperand(2)->get<MirInteger>(); imm && imm->getValue().getI64() == -16)
+                sawAndNeg16 = true;
+        }
+        if (id == EzTargets::X86_64::x86_64TargetInst::SUB64rr)
+        {
+            sawSubRsp = true;
+        }
+    }
+    EXPECT_TRUE(sawAdd15);
+    EXPECT_TRUE(sawAndNeg16);
+    EXPECT_TRUE(sawSubRsp);
+
+    // 2. Verify BOTH return blocks restore rsp from rbp BEFORE popping callee-saved regs
+    for (MirBlock *retB : { retBlock1, retBlock2 })
+    {
+        int firstMovRspRbpIdx = -1;
+        int firstSubRspIdx = -1;
+        int firstPopIdx = -1;
+        int idx = 0;
+        for (MirInstruction *inst : retB->getInstructions())
+        {
+            if (inst && inst->getTargetDesc())
+            {
+                const auto id = inst->getTargetDesc()->getId();
+                if (id == EzTargets::X86_64::x86_64TargetInst::MOV64rr && firstMovRspRbpIdx < 0)
+                    firstMovRspRbpIdx = idx;
+                if (id == EzTargets::X86_64::x86_64TargetInst::SUB64ri && firstSubRspIdx < 0)
+                    firstSubRspIdx = idx;
+                if (id == EzTargets::X86_64::x86_64TargetInst::POP64r && firstPopIdx < 0)
+                    firstPopIdx = idx;
+            }
+            ++idx;
+        }
+        EXPECT_GE(firstMovRspRbpIdx, 0);
+        EXPECT_GE(firstSubRspIdx, 0);
+        EXPECT_GE(firstPopIdx, 0);
+        EXPECT_LT(firstMovRspRbpIdx, firstPopIdx);
+        EXPECT_LT(firstSubRspIdx, firstPopIdx);
+    }
+}
+
+TEST_F(MirFrameLowererTest, TestRiscV64DAllocAlignmentAndMultiReturnEpilogue)
+{
+    auto *ctx = getBuilderCtx();
+    EzTargets::RiscV64::RiscV64TargetDesc rvTarget(ctx);
+    rvTarget.initialize();
+
+    auto *typeTable = ctx->getTypeTable();
+    auto *cc = rvTarget.getDefaultCallingConv();
+    ASSERT_NE(cc, nullptr);
+    auto *gprClass = rvTarget.getGprClass();
+    ASSERT_NE(gprClass, nullptr);
+
+    MirFunctionBuilder fb(ctx);
+    auto *func = fb.build(typeTable->i32(), {}, "rv64_dalloc_epilogue", MirLinkage::External, cc);
+    ASSERT_NE(func, nullptr);
+
+    // Mark dynamic allocs + two callee-saved GPRs (s1=9, s2=18) + frame size
+    func->getAnalysisData()->m_hasDynamicAllocs = true;
+    func->getAnalysisData()->m_totalFrameSize = 24;
+    fb.addPhysRegUse(func, MirRegisterRef(9, gprClass));
+    fb.addPhysRegUse(func, MirRegisterRef(18, gprClass));
+
+    MirBlock *entry = func->getEntryPoint();
+    MirBlockBuilder bb(ctx, func);
+    MirBlock *retBlock1 = bb.build(nullptr, "ret1");
+    MirBlock *retBlock2 = bb.build(nullptr, "ret2");
+
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ibEntry(ctx, entry, InsertionType::Append);
+    MirRegister *dst = ob.buildPhysReg(typeTable->getPtr(typeTable->_void()), 10, "a0", gprClass);
+    MirRegister *sz = ob.buildPhysReg(typeTable->i64(), 11, "a1", gprClass);
+    ibEntry.DALLOC(dst, sz);
+    ibEntry.JMP(ob.buildRef(retBlock1));
+
+    auto *descRet = EzTargets::RiscV64::riscv64TargetInst::getTargetDesc(EzTargets::RiscV64::riscv64TargetInst::RET);
+    MirInstructionBuilder ibRet1(ctx, retBlock1, InsertionType::Append);
+    ibRet1.buildTarget(descRet, nullptr, {});
+    MirInstructionBuilder ibRet2(ctx, retBlock2, InsertionType::Append);
+    ibRet2.buildTarget(descRet, nullptr, {});
+
+    MirFrameLowererPass pass(ctx, &rvTarget);
+    IntrusiveLinkedList<MirFunction> funcList;
+    funcList.push_back(func);
+    auto result = pass.run(funcList.begin(), nullptr);
+    ASSERT_TRUE(result.m_succeeded);
+
+    // 1. Verify DALLOC emitted ADDI64ri(15), ANDI64ri(-16), SUB64rr(sp, t0)
+    bool sawAddi15 = false;
+    bool sawAndiNeg16 = false;
+    bool sawSubSp = false;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (!inst || !inst->getTargetDesc()) continue;
+        const auto id = inst->getTargetDesc()->getId();
+        if (id == EzTargets::RiscV64::riscv64TargetInst::ADDI64ri && inst->getOperandCount() >= 3)
+        {
+            if (auto *imm = inst->getOperand(2)->get<MirInteger>(); imm && imm->getValue().getI64() == 15)
+                sawAddi15 = true;
+        }
+        if (id == EzTargets::RiscV64::riscv64TargetInst::ANDI64ri && inst->getOperandCount() >= 3)
+        {
+            if (auto *imm = inst->getOperand(2)->get<MirInteger>(); imm && imm->getValue().getI64() == -16)
+                sawAndiNeg16 = true;
+        }
+        if (id == EzTargets::RiscV64::riscv64TargetInst::SUB64rr)
+        {
+            sawSubSp = true;
+        }
+    }
+    EXPECT_TRUE(sawAddi15);
+    EXPECT_TRUE(sawAndiNeg16);
+    EXPECT_TRUE(sawSubSp);
+
+    // 2. Verify BOTH return blocks restore sp from s0 BEFORE loading callee-saved regs (LD)
+    const uint32_t spId = cc->getStackPointerReg().getId();
+    const uint32_t fpId = cc->getFramePointerReg().getId();
+    for (MirBlock *retB : { retBlock1, retBlock2 })
+    {
+        int firstRestoreSpFromS0Idx = -1;
+        int firstCalleeLdIdx = -1;
+        int idx = 0;
+        for (MirInstruction *inst : retB->getInstructions())
+        {
+            if (inst && inst->getTargetDesc())
+            {
+                const auto id = inst->getTargetDesc()->getId();
+                if (id == EzTargets::RiscV64::riscv64TargetInst::ADDI64ri && inst->getOperandCount() >= 2 &&
+                    firstRestoreSpFromS0Idx < 0)
+                {
+                    auto *dstReg = inst->getOperand(0)->get<MirRegister>();
+                    auto *srcReg = inst->getOperand(1)->get<MirRegister>();
+                    if (dstReg && srcReg && dstReg->getRegId() == spId && srcReg->getRegId() == fpId)
+                    {
+                        firstRestoreSpFromS0Idx = idx;
+                    }
+                }
+                if (id == EzTargets::RiscV64::riscv64TargetInst::LD && firstCalleeLdIdx < 0)
+                {
+                    firstCalleeLdIdx = idx;
+                }
+            }
+            ++idx;
+        }
+        EXPECT_GE(firstRestoreSpFromS0Idx, 0);
+        EXPECT_GE(firstCalleeLdIdx, 0);
+        EXPECT_LT(firstRestoreSpFromS0Idx, firstCalleeLdIdx);
+    }
 }
