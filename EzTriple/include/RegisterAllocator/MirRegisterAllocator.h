@@ -302,6 +302,8 @@ struct RegisterAllocatorCtx
  */
 class MirRegisterAllocator
 {
+    friend class LinearScanStrategy;
+
   public:
     virtual ~MirRegisterAllocator() = default;
 

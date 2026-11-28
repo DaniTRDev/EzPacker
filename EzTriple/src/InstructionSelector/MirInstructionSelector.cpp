@@ -222,11 +222,8 @@ bool MirInstructionSelector::foldAddressingMode(MirBuilderContext *ctx,
     if (!matcher)
         return false;
 
-    if (auto *x86Matcher = dynamic_cast<X86AddressingModeMatcher *>(matcher))
-    {
-        x86Matcher->setSelector(this);
-        x86Matcher->setCurrentInstruction(rootInst);
-    }
+    matcher->setSelector(this);
+    matcher->setCurrentInstruction(rootInst);
 
     return matcher->matchAddress(ctx, addrOp, outMode);
 }

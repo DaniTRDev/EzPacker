@@ -205,6 +205,10 @@ bool CompilationPipeline::runPipeline()
             continue;
         }
 
+        middleEndManager.setActiveFunction(func);
+        legalizationManager.setActiveFunction(func);
+        targetLoweringManager.setActiveFunction(func);
+
         // 0. Input MIR Verification Pass (verifies SizeMatch, operand types, invariants before middle-end)
         if (!runInputVerification(func, middleEndManager))
         {
@@ -494,14 +498,14 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
         return false;
     }
 
-    if (!runCheckedPass<LivenessAnalysisPass>(
-                "LivenessAnalysisPass", "MiddleEnd", func, &passManager, "Liveness analysis failed", bCtx))
-    {
-        return false;
-    }
-
     if (m_ctx.getOptions().optLevel != OptimizationLevel::O0)
     {
+        if (!runCheckedPass<LivenessAnalysisPass>(
+                    "LivenessAnalysisPass", "MiddleEnd", func, &passManager, "Liveness analysis failed", bCtx))
+        {
+            return false;
+        }
+
         if (!runCheckedPass<MirPeepholePass>(
                     "MirPeepholePass", "MiddleEnd", func, &passManager, "Generic peephole optimization failed", bCtx))
         {
@@ -563,7 +567,10 @@ bool CompilationPipeline::runTargetLoweringPasses(MirFunction *func, MirPassMana
         return false;
     }
 
-    const bool enableCoalescing = (m_ctx.getOptions().optLevel != OptimizationLevel::O0);
+    const bool isO0 = (m_ctx.getOptions().optLevel == OptimizationLevel::O0);
+    const bool enableCoalescing = !isO0;
+    const RegAllocStrategyKind raStrategy =
+            isO0 ? RegAllocStrategyKind::LinearScan : RegAllocStrategyKind::GraphColoring;
     if (!runCheckedPass<MirRegisterAllocatorPass>(
                 "MirRegisterAllocatorPass",
                 "TargetLowering",
@@ -572,7 +579,8 @@ bool CompilationPipeline::runTargetLoweringPasses(MirFunction *func, MirPassMana
                 "Register allocation failed",
                 bCtx,
                 targetDesc,
-                enableCoalescing))
+                enableCoalescing,
+                raStrategy))
     {
         return false;
     }

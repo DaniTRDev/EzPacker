@@ -42,7 +42,7 @@ void MirFrameLowerer::calculateFrameLayout(FrameLowererCtx &ctx)
     {
         if (obj->m_source == StackFrameObjectSource::Parameter)
         {
-            size_t objSize = obj->m_type->getTotalSizeInBytes();
+            size_t objSize = std::max<size_t>(1, (obj->m_type->getTotalSizeInBits() + 7) / 8);
             size_t objAlign = std::max((obj->m_type->getMaxAlignmentInBits() + 7) / 8, slotSize);
             incomingParamOffset = (incomingParamOffset + objAlign - 1) & ~(objAlign - 1);
             obj->m_offset = static_cast<int64_t>(incomingParamOffset);
@@ -57,7 +57,7 @@ void MirFrameLowerer::calculateFrameLayout(FrameLowererCtx &ctx)
             continue;
         }
 
-        size_t objSize = obj->m_type->getTotalSizeInBytes();
+        size_t objSize = std::max<size_t>(1, (obj->m_type->getTotalSizeInBits() + 7) / 8);
         size_t objAlign = std::max((obj->m_type->getMaxAlignmentInBits() + 7) / 8, slotSize);
 
         // Assign object offset relative to Frame Pointer (FP)

@@ -34,41 +34,18 @@ MirPassResult MirPassManager::runPass(MirPass *pass, MirBuilderContext *ctx)
     const auto &globalList = ctx->getGlobalVars();
     MirPassResult combinedResult{ .m_modifiedMir = false, .m_executed = true, .m_succeeded = true };
 
-    switch (pass->getIterationPlace())
+    if (m_activeFunction && pass->getIterationPlace() != MirPassIterationPlace::GlobalVariable)
     {
-        case MirPassIterationPlace::GlobalVariable:
+        switch (pass->getIterationPlace())
         {
-            for (auto *globalVar : globalList)
+            case MirPassIterationPlace::Function:
             {
-                MirPassResult r = pass->run(globalVar, this);
-                combinedResult.m_modifiedMir |= r.m_modifiedMir;
-                if (!r.m_succeeded)
-                {
-                    combinedResult.m_succeeded = false;
-                    break;
-                }
+                combinedResult = pass->run(functionList.to_iterator(m_activeFunction), this);
+                break;
             }
-            break;
-        }
-        case MirPassIterationPlace::Function:
-        {
-            for (auto it = functionList.begin(); it != functionList.end(); ++it)
+            case MirPassIterationPlace::Block:
             {
-                MirPassResult r = pass->run(it, this);
-                combinedResult.m_modifiedMir |= r.m_modifiedMir;
-                if (!r.m_succeeded)
-                {
-                    combinedResult.m_succeeded = false;
-                    break;
-                }
-            }
-            break;
-        }
-        case MirPassIterationPlace::Block:
-        {
-            for (const auto *func : functionList)
-            {
-                const auto &blocks = func->getBlocks();
+                const auto &blocks = m_activeFunction->getBlocks();
                 for (auto it = blocks.begin(); it != blocks.end(); ++it)
                 {
                     MirPassResult r = pass->run(it, this);
@@ -79,18 +56,11 @@ MirPassResult MirPassManager::runPass(MirPass *pass, MirBuilderContext *ctx)
                         break;
                     }
                 }
-                if (!combinedResult.m_succeeded)
-                {
-                    break;
-                }
+                break;
             }
-            break;
-        }
-        case MirPassIterationPlace::Instruction:
-        {
-            for (const auto *func : functionList)
+            case MirPassIterationPlace::Instruction:
             {
-                for (const auto *block : func->getBlocks())
+                for (const auto *block : m_activeFunction->getBlocks())
                 {
                     const auto &instructions = block->getInstructions();
                     for (auto it = instructions.begin(); it != instructions.end();)
@@ -110,12 +80,97 @@ MirPassResult MirPassManager::runPass(MirPass *pass, MirBuilderContext *ctx)
                         break;
                     }
                 }
-                if (!combinedResult.m_succeeded)
-                {
-                    break;
-                }
+                break;
             }
-            break;
+            case MirPassIterationPlace::GlobalVariable:
+                break;
+        }
+    }
+    else
+    {
+        switch (pass->getIterationPlace())
+        {
+            case MirPassIterationPlace::GlobalVariable:
+            {
+                for (auto *globalVar : globalList)
+                {
+                    MirPassResult r = pass->run(globalVar, this);
+                    combinedResult.m_modifiedMir |= r.m_modifiedMir;
+                    if (!r.m_succeeded)
+                    {
+                        combinedResult.m_succeeded = false;
+                        break;
+                    }
+                }
+                break;
+            }
+            case MirPassIterationPlace::Function:
+            {
+                for (auto it = functionList.begin(); it != functionList.end(); ++it)
+                {
+                    MirPassResult r = pass->run(it, this);
+                    combinedResult.m_modifiedMir |= r.m_modifiedMir;
+                    if (!r.m_succeeded)
+                    {
+                        combinedResult.m_succeeded = false;
+                        break;
+                    }
+                }
+                break;
+            }
+            case MirPassIterationPlace::Block:
+            {
+                for (const auto *func : functionList)
+                {
+                    const auto &blocks = func->getBlocks();
+                    for (auto it = blocks.begin(); it != blocks.end(); ++it)
+                    {
+                        MirPassResult r = pass->run(it, this);
+                        combinedResult.m_modifiedMir |= r.m_modifiedMir;
+                        if (!r.m_succeeded)
+                        {
+                            combinedResult.m_succeeded = false;
+                            break;
+                        }
+                    }
+                    if (!combinedResult.m_succeeded)
+                    {
+                        break;
+                    }
+                }
+                break;
+            }
+            case MirPassIterationPlace::Instruction:
+            {
+                for (const auto *func : functionList)
+                {
+                    for (const auto *block : func->getBlocks())
+                    {
+                        const auto &instructions = block->getInstructions();
+                        for (auto it = instructions.begin(); it != instructions.end();)
+                        {
+                            auto nextIt = std::next(it);
+                            MirPassResult r = pass->run(it, this);
+                            combinedResult.m_modifiedMir |= r.m_modifiedMir;
+                            if (!r.m_succeeded)
+                            {
+                                combinedResult.m_succeeded = false;
+                                break;
+                            }
+                            it = nextIt;
+                        }
+                        if (!combinedResult.m_succeeded)
+                        {
+                            break;
+                        }
+                    }
+                    if (!combinedResult.m_succeeded)
+                    {
+                        break;
+                    }
+                }
+                break;
+            }
         }
     }
 
@@ -168,6 +223,15 @@ void MirPassManager::runPipeline(MirBuilderContext *ctx)
  * Enables test mode, which relaxes prerequisite dependency resolution during pipeline building.
  */
 void MirPassManager::setTestMode() { m_testMode = true; }
+
+MirPassResult MirPassManager::runOnFunction(MirPass *pass, MirFunction *func, MirBuilderContext *ctx)
+{
+    MirFunction *prev = m_activeFunction;
+    m_activeFunction = func;
+    MirPassResult res = runPass(pass, ctx);
+    m_activeFunction = prev;
+    return res;
+}
 
 /**
  * Returns the cached analysis instance for passId, resolving and running its dependencies first

@@ -54,7 +54,7 @@ std::string printMirRegMap(MirBuilderContext *ctx,
  * Initializes the liveness pass and its result storage using the context's global arena.
  */
 LivenessAnalysisPass::LivenessAnalysisPass(MirBuilderContext *ctx) :
-    m_result(ctx->getGlobalAllocator()), m_ctx(ctx), m_arena(ctx->getGlobalAllocator())
+    m_localPool(), m_result(&m_localPool), m_ctx(ctx), m_arena(&m_localPool)
 {
 }
 
@@ -340,6 +340,11 @@ bool LivenessAnalysisPass::computeGlobalLiveness(MirFunction *func, CodeFlowResu
 
         const auto &inBits = globalLiveInBits[i];
         const auto &outBits = globalLiveOutBits[i];
+
+        if (const size_t inPop = inBits.count(); inPop > 0)
+            inSet.reserve(inPop);
+        if (const size_t outPop = outBits.count(); outPop > 0)
+            outSet.reserve(outPop);
 
         inBits.forEachSetBit([&](size_t bit) { inSet.insert(globalRegUniverse[bit]); });
         outBits.forEachSetBit([&](size_t bit) { outSet.insert(globalRegUniverse[bit]); });

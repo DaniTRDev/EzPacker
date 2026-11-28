@@ -120,7 +120,7 @@ void CodeFlowResult::reset()
  * Initializes the CFG pass and its result storage using the context's global arena.
  */
 CodeFlowAnalysisPass::CodeFlowAnalysisPass(MirBuilderContext *ctx) :
-    m_result(ctx->getGlobalAllocator()), m_ctx(ctx), m_arena(ctx->getGlobalAllocator())
+    m_localPool(), m_result(&m_localPool), m_ctx(ctx), m_arena(&m_localPool)
 {
 }
 
@@ -249,7 +249,7 @@ MirPassResult CodeFlowAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
     // never have to reconstruct the CFG by scanning instruction operands themselves.
     for (MirBlock *block : func->getBlocks())
     {
-        std::pmr::vector<MirBlock *> preds(m_arena);
+        std::pmr::vector<MirBlock *> preds(m_ctx->getGlobalAllocator());
         const std::span<const MirId> predIds = m_result.getPredecessors(block->getId());
         preds.reserve(predIds.size());
         for (MirId predId : predIds)
