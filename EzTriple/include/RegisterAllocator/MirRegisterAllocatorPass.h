@@ -35,6 +35,7 @@ class MirRegisterAllocatorPass : public IMirTransformPass
     [[nodiscard]] bool isCoalescingEnabled() const { return m_coalescingEnabled; }
     void setStrategyKind(RegAllocStrategyKind kind) { m_strategyKind = kind; }
     [[nodiscard]] RegAllocStrategyKind getStrategyKind() const { return m_strategyKind; }
+    void setRegisterAllocator(class MirRegisterAllocator *regAllocator) noexcept { m_regAllocator = regAllocator; }
 
     /**
      * Returns "RegisterAllocatorPass".

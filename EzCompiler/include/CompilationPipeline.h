@@ -5,6 +5,7 @@
 #include "CommandLineOptions.h"
 #include "MirPasses/MirPass.h"
 #include "PipelineTelemetry.h"
+#include <mutex>
 
 class MirBuilderContext;
 class MirFunction;
@@ -113,6 +114,7 @@ class CompilationPipeline
     DriverContext &m_ctx; ///< Driver context supplying diagnostics, allocators and target descriptors.
     std::unique_ptr<PipelineTelemetry> m_telemetry;
     size_t m_passCounter{ 0 };
+    mutable std::mutex m_ioMutex;
 };
 
 } // namespace EzCompiler

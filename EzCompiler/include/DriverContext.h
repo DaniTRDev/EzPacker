@@ -46,6 +46,12 @@ class DriverContext
      */
     std::pmr::memory_resource *getSessionAllocator();
 
+    /**
+     * Ensures at least workerCount session-lifetime worker arenas exist and returns the arena for workerIdx.
+     */
+    void ensureWorkerArenas(size_t workerCount);
+    std::pmr::monotonic_buffer_resource *getWorkerArena(size_t workerIdx);
+
     const CommandLineOptions &getOptions() const { return m_options; } ///< Read-only options accessor.
 
     SourceManager *getSourceManager() { return m_sourceManager.get(); }       ///< Source file tracker.
@@ -65,6 +71,7 @@ class DriverContext
     CommandLineOptions m_options; ///< Parsed invocation options.
 
     std::pmr::monotonic_buffer_resource m_sessionArena; ///< Session-lifetime arena (1MB initial).
+    std::vector<std::unique_ptr<std::pmr::monotonic_buffer_resource>> m_workerArenas; ///< Per-worker session-lifetime arenas.
 
     std::unique_ptr<SourceManager> m_sourceManager;       ///< Owns source file buffers and locations.
     std::unique_ptr<DiagnosticCollector> m_diagCollector; ///< Owns collected diagnostics.

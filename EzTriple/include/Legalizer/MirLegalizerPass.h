@@ -17,6 +17,8 @@ class MirLegalizerPass : public IMirTransformPass
     MirLegalizerPass(MirBuilderContext *ctx, TargetDesc *targetDesc);
     ~MirLegalizerPass() override = default;
 
+    void setLegalizer(class MirLegalizer *legalizer) noexcept { m_overrideLegalizer = legalizer; }
+
     const char *getName() const override;
     MirPassIterationPlace getIterationPlace() const override;
 
@@ -26,6 +28,7 @@ class MirLegalizerPass : public IMirTransformPass
   private:
     MirBuilderContext *m_ctx; ///< Shared builder context passed to the sub-legalizers.
     TargetDesc *m_targetDesc; ///< Target supplying the legalizer and legality information.
+    class MirLegalizer *m_overrideLegalizer{ nullptr };
 };
 
 #endif // EZTRIPLE_MIR_LEGALIZER_PASS_H

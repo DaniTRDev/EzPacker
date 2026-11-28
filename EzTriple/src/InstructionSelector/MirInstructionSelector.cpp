@@ -218,7 +218,9 @@ bool MirInstructionSelector::foldAddressingMode(MirBuilderContext *ctx,
                                                 MatchedAddressingMode &outMode,
                                                 MirInstruction *rootInst)
 {
-    MirAddressingModeMatcher *matcher = m_targetDesc ? m_targetDesc->getAddressingModeMatcher() : nullptr;
+    MirAddressingModeMatcher *matcher = m_addressingModeMatcher
+            ? m_addressingModeMatcher
+            : (m_targetDesc ? m_targetDesc->getAddressingModeMatcher() : nullptr);
     if (!matcher)
         return false;
 

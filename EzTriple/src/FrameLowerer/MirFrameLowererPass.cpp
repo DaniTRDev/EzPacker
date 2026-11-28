@@ -38,7 +38,7 @@ MirPassResult MirFrameLowererPass::run(IntrusiveLinkedList<MirFunction>::const_i
 
     // Prepare frame lowerer context.
     FrameLowererCtx ctx(m_ctx, func, m_targetDesc);
-    MirFrameLowerer *lowerer = m_targetDesc->getFrameLowerer();
+    MirFrameLowerer *lowerer = m_overrideLowerer ? m_overrideLowerer : m_targetDesc->getFrameLowerer();
 
     // Scan for ALLOC/DEALLOC instructions and lower them.
     for (MirBlock *block : func->getBlocks())

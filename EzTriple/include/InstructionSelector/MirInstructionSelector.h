@@ -94,6 +94,14 @@ class MirInstructionSelector
      */
     MirInstruction *getDefiningInstruction(MirBuilderContext *ctx, class MirRegister *reg) const;
 
+    /**
+     * Binds a per-worker addressing mode matcher overriding TargetDesc::getAddressingModeMatcher().
+     */
+    void setAddressingModeMatcher(class MirAddressingModeMatcher *matcher) noexcept
+    {
+        m_addressingModeMatcher = matcher;
+    }
+
   protected:
     /**
      * Looks up a target register class by name, building a bank/class cache on first use.
@@ -108,6 +116,7 @@ class MirInstructionSelector
   private:
     std::unordered_map<std::string_view, MirRegisterClass *> m_classLookup; ///< Cached class-name lookup.
     bool m_classLookupBuilt{ false };                                       ///< Whether the cache was built.
+    class MirAddressingModeMatcher *m_addressingModeMatcher{ nullptr };     ///< Optional per-worker matcher override.
 };
 
 #endif // EZTRIPLE_MIR_INSTRUCTION_SELECTOR_H
