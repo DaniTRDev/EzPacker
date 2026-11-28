@@ -250,6 +250,8 @@ void CppMirTypeTableGenerator::emitHeader(CppSourceEmitter &emitter, const std::
 
         emitter.emitComment("Interning caches: maps base type to its unique pointer type representation");
         emitter.emitLine("std::pmr::unordered_map<MirType *, MirType *> m_pointerCache;");
+        emitter.emitLine("std::pmr::unordered_map<std::pmr::string, MirType *> m_arrayCache;");
+        emitter.emitLine("std::pmr::unordered_map<std::pmr::string, MirType *> m_funcCache;");
         emitter.emitLine("std::pmr::unordered_map<std::pmr::string, MirType *> m_structCache;");
     }
 
@@ -276,6 +278,8 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
     emitter.emitLine("m_typeNames(&m_ownArena),");
     emitter.emitLine("m_idToType(&m_ownArena),");
     emitter.emitLine("m_pointerCache(&m_ownArena),");
+    emitter.emitLine("m_arrayCache(&m_ownArena),");
+    emitter.emitLine("m_funcCache(&m_ownArena),");
     emitter.emitLine("m_structCache(&m_ownArena)");
     emitter.dedent();
     {
@@ -368,6 +372,7 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
 
         emitter.emitLine("auto structuralSignature = returnType->getName();");
         emitter.emitLine("structuralSignature += \"(\";");
+        emitter.emitLine("std::string idKey = std::format(\"{}(\", returnType->getId());");
         emitter.emitBlankLine();
 
         emitter.emitLine("char stackBuf[512];");
@@ -392,31 +397,41 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
             {
                 auto ifScope = emitter.enterBlock();
                 emitter.emitLine("structuralSignature += \",\";");
+                emitter.emitLine("idKey += \",\";");
             }
             emitter.emitLine("structuralSignature += paramType->getName();");
+            emitter.emitLine("idKey += std::to_string(paramType->getId());");
         }
         emitter.emitLine("structuralSignature += \")\";");
+        emitter.emitLine("idKey += \")\";");
         emitter.emitBlankLine();
 
-        emitter.emitLine("std::pmr::string lookupKey(structuralSignature, &localArena);");
+        emitter.emitLine("std::pmr::string lookupKey(idKey, &localArena);");
         emitter.emitLine("{");
         emitter.indent();
         emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
-        emitter.emitLine("auto it = m_typeNames.find(lookupKey);");
-        emitter.emitLine("if (it != m_typeNames.end())");
+        emitter.emitLine("auto it = m_funcCache.find(lookupKey);");
+        emitter.emitLine("if (it != m_funcCache.end())");
         emitter.emitLine("    return it->second;");
         emitter.dedent();
         emitter.emitLine("}");
         emitter.emitBlankLine();
 
         emitter.emitLine("std::unique_lock<std::shared_mutex> writeLock(m_mutex);");
-        emitter.emitLine("auto it = m_typeNames.find(lookupKey);");
-        emitter.emitLine("if (it != m_typeNames.end())");
+        emitter.emitLine("auto it = m_funcCache.find(lookupKey);");
+        emitter.emitLine("if (it != m_funcCache.end())");
         emitter.emitLine("    return it->second;");
         emitter.emitBlankLine();
+        emitter.emitLine("size_t assignedId = ++m_currentId;");
+        emitter.emitLine("std::pmr::string storedKey(idKey, m_arena);");
+        emitter.emitLine("std::pmr::string storedName(structuralSignature, m_arena);");
         emitter.emitLine("std::pmr::vector<MirType *> subTypes(localSubTypes.begin(), localSubTypes.end(), m_arena);");
-        emitter.emitLine("return createUnlocked(MirTypeKind::Function, m_pointerBitWidth, m_pointerBitWidth, "
-                         "std::move(subTypes), structuralSignature, CustomCompactId);");
+        emitter.emitLine("std::pmr::polymorphic_allocator<MirType> alloc(m_arena);");
+        emitter.emitLine("MirType *funcType = alloc.new_object<MirType>(MirTypeKind::Function, this, assignedId, "
+                         "m_pointerBitWidth, m_pointerBitWidth, std::move(storedName), std::move(subTypes), CustomCompactId);");
+        emitter.emitLine("m_idToType[assignedId] = funcType;");
+        emitter.emitLine("m_funcCache[std::move(storedKey)] = funcType;");
+        emitter.emitLine("return funcType;");
     }
     emitter.emitBlankLine();
 
@@ -447,17 +462,14 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         emitter.emitLine("    return it->second;");
         emitter.emitBlankLine();
 
+        emitter.emitLine("size_t assignedId = ++m_currentId;");
         emitter.emitLine("std::pmr::vector<MirType *> childTarget({ srcType }, m_arena);");
         emitter.emitLine("std::string formattedName = std::format(\"{}*\", srcType->getName());");
-        emitter.emitBlankLine();
-
-        emitter.emitLine("MirType *newPointerType =");
-        emitter.indent();
-        emitter.emitLine("createUnlocked(MirTypeKind::Pointer, m_pointerBitWidth, m_pointerBitWidth, std::move(childTarget), "
-                         "formattedName, CustomCompactId);");
-        emitter.dedent();
-        emitter.emitBlankLine();
-
+        emitter.emitLine("std::pmr::string storedName(formattedName, m_arena);");
+        emitter.emitLine("std::pmr::polymorphic_allocator<MirType> alloc(m_arena);");
+        emitter.emitLine("MirType *newPointerType = alloc.new_object<MirType>(MirTypeKind::Pointer, this, assignedId, "
+                         "m_pointerBitWidth, m_pointerBitWidth, std::move(storedName), std::move(childTarget), CustomCompactId);");
+        emitter.emitLine("m_idToType[assignedId] = newPointerType;");
         emitter.emitLine("m_pointerCache[srcType] = newPointerType;");
         emitter.emitLine("return newPointerType;");
     }
@@ -474,35 +486,41 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         }
         emitter.emitBlankLine();
 
-        emitter.emitLine("std::string arraySignature = std::format(\"{}[{}]\", elementType->getName(), elementCount);");
+        emitter.emitLine("std::string idKey = std::format(\"{}[{}]\", elementType->getId(), elementCount);");
         emitter.emitLine("char stackBuf[256];");
         emitter.emitLine("std::pmr::monotonic_buffer_resource localArena(stackBuf, sizeof(stackBuf));");
-        emitter.emitLine("std::pmr::string lookupName(arraySignature, &localArena);");
+        emitter.emitLine("std::pmr::string lookupKey(idKey, &localArena);");
         emitter.emitBlankLine();
 
         emitter.emitLine("{");
         emitter.indent();
         emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
-        emitter.emitLine("auto it = m_typeNames.find(lookupName);");
-        emitter.emitLine("if (it != m_typeNames.end())");
+        emitter.emitLine("auto it = m_arrayCache.find(lookupKey);");
+        emitter.emitLine("if (it != m_arrayCache.end())");
         emitter.emitLine("    return it->second;");
         emitter.dedent();
         emitter.emitLine("}");
         emitter.emitBlankLine();
 
         emitter.emitLine("std::unique_lock<std::shared_mutex> writeLock(m_mutex);");
-        emitter.emitLine("auto it = m_typeNames.find(lookupName);");
-        emitter.emitLine("if (it != m_typeNames.end())");
+        emitter.emitLine("auto it = m_arrayCache.find(lookupKey);");
+        emitter.emitLine("if (it != m_arrayCache.end())");
         emitter.emitLine("    return it->second;");
         emitter.emitBlankLine();
 
+        emitter.emitLine("size_t assignedId = ++m_currentId;");
         emitter.emitLine("size_t totalSizeInBits = elementType->getTotalSizeInBits() * elementCount;");
         emitter.emitLine("size_t alignmentInBits = elementType->getMaxAlignmentInBits();");
+        emitter.emitLine("std::string arraySignature = std::format(\"{}[{}]\", elementType->getName(), elementCount);");
+        emitter.emitLine("std::pmr::string storedKey(idKey, m_arena);");
+        emitter.emitLine("std::pmr::string storedName(arraySignature, m_arena);");
         emitter.emitLine("std::pmr::vector<MirType *> childType({ elementType }, m_arena);");
-        emitter.emitBlankLine();
-
-        emitter.emitLine("return createUnlocked(MirTypeKind::Array, totalSizeInBits, alignmentInBits, std::move(childType), "
-                         "arraySignature, CustomCompactId);");
+        emitter.emitLine("std::pmr::polymorphic_allocator<MirType> alloc(m_arena);");
+        emitter.emitLine("MirType *arrayType = alloc.new_object<MirType>(MirTypeKind::Array, this, assignedId, "
+                         "alignmentInBits, totalSizeInBits, std::move(storedName), std::move(childType), CustomCompactId);");
+        emitter.emitLine("m_idToType[assignedId] = arrayType;");
+        emitter.emitLine("m_arrayCache[std::move(storedKey)] = arrayType;");
+        emitter.emitLine("return arrayType;");
     }
     emitter.emitBlankLine();
 

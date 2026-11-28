@@ -242,6 +242,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
     };
     std::pmr::vector<BlockRange> blockRanges(numBlocks, &scratch);
     std::pmr::vector<uint32_t> callPositions(&scratch);
+    std::pmr::vector<uint32_t> dallocPositions(&scratch);
 
     uint32_t totalInsts = 0;
     for (MirBlock *block : blocks)
@@ -256,6 +257,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             if (regAllocator->isInstructionDAlloc(inst))
             {
                 analysisData->m_hasDynamicAllocs = true;
+                dallocPositions.push_back(totalInsts);
             }
             const bool isCall = (inst->getOpCode() == MirInstructionOpCode::CALL) ||
                                 (inst->getTargetDesc() &&
@@ -541,6 +543,20 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 iv.crossesCall = true;
             }
             vregIntervals.push_back(&iv);
+        }
+    }
+
+    if (!dallocPositions.empty() && cc)
+    {
+        if (auto scratchId = regAllocator->getDAllocScratchRegId(); scratchId.has_value())
+        {
+            MirRegisterRef fpReg = cc->getFramePointerReg();
+            MirRegisterBank *gprBank = fpReg.getClass() ? fpReg.getClass()->getBank() : nullptr;
+            auto [it, _] = fixedPhysByBank.try_emplace(gprBank);
+            for (uint32_t pos : dallocPositions)
+            {
+                it->second.push_back({ *scratchId, pos, pos });
+            }
         }
     }
 

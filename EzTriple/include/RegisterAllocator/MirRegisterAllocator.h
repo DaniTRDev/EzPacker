@@ -419,6 +419,12 @@ class MirRegisterAllocator
     virtual bool isInstructionDAlloc(class MirInstruction *instr) = 0;
 
     /**
+     * Returns the physical scratch register ID clobbered by DALLOC lowering (if any),
+     * so live values across DALLOC are prevented from being allocated to it.
+     */
+    virtual std::optional<uint32_t> getDAllocScratchRegId() const { return std::nullopt; }
+
+    /**
      * Returns true if the given virtual register's value can be rematerialized without using the virtual register at
      * all.
      */

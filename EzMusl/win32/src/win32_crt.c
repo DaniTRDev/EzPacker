@@ -12,6 +12,7 @@ __declspec(dllimport) void *__stdcall GetProcessHeap(void);
 __declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *lpPerformanceCount);
 __declspec(dllimport) unsigned long __stdcall GetCurrentProcessId(void);
 __declspec(dllimport) unsigned long __stdcall TlsAlloc(void);
+__declspec(dllimport) int __stdcall TlsFree(unsigned long dwTlsIndex);
 __declspec(dllimport) void *__stdcall TlsGetValue(unsigned long dwTlsIndex);
 __declspec(dllimport) int __stdcall TlsSetValue(unsigned long dwTlsIndex, void *lpTlsValue);
 
@@ -35,6 +36,7 @@ static unsigned long ensure_tls_slot(void)
                                             0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 slot = alloc_slot;
             } else {
+                TlsFree(alloc_slot);
                 slot = expected;
             }
         }

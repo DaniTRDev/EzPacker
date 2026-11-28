@@ -125,6 +125,7 @@ __declspec(dllimport) int __stdcall FindNextFileA(EZ_HANDLE hFindFile, EZ_WIN32_
 __declspec(dllimport) int __stdcall FindClose(EZ_HANDLE hFindFile);
 __declspec(dllimport) int __stdcall SetConsoleCtrlHandler(EZ_PHANDLER_ROUTINE HandlerRoutine, int Add);
 __declspec(dllimport) unsigned long __stdcall TlsAlloc(void);
+__declspec(dllimport) int __stdcall TlsFree(unsigned long dwTlsIndex);
 __declspec(dllimport) void *__stdcall TlsGetValue(unsigned long dwTlsIndex);
 __declspec(dllimport) int __stdcall TlsSetValue(unsigned long dwTlsIndex, void *lpTlsValue);
 
@@ -433,17 +434,14 @@ static long long win32_sys_getdents64(int fd, void *buf, size_t count)
         }
 
         int rc = pack_dirent(e, out, count, &pos, fd_data.cFileName, fd_data.dwFileAttributes);
-        if (rc < 0) {
-            return rc;
-        }
-        if (rc > 0) {
+        if (rc != 0) {
             size_t nlen = strlen(fd_data.cFileName);
             if (nlen >= sizeof(e->dir_pending_name)) nlen = sizeof(e->dir_pending_name) - 1;
             memcpy(e->dir_pending_name, fd_data.cFileName, nlen);
             e->dir_pending_name[nlen] = '\0';
             e->dir_pending_attr = fd_data.dwFileAttributes;
             e->dir_has_pending = 1;
-            return (long long)pos;
+            return (rc < 0) ? rc : (long long)pos;
         }
     }
 }
@@ -455,43 +453,70 @@ static long long win32_sys_getdents64(int fd, void *buf, size_t count)
 static struct k_sigaction g_sigactions[EZ_NSIG];
 static int g_ctrl_handler_installed = 0;
 static unsigned long g_sigmask_tls_slot = EZ_TLS_OUT_OF_INDEXES;
+static unsigned long g_sigpend_tls_slot = EZ_TLS_OUT_OF_INDEXES;
 static uint64_t g_fallback_sigmask = 0;
+static uint64_t g_fallback_sigpend = 0;
 
-static uint64_t get_thread_sigmask(void)
+static unsigned long ensure_syscall_tls_slot(unsigned long *slot_ptr)
 {
-    unsigned long slot = __atomic_load_n(&g_sigmask_tls_slot, __ATOMIC_ACQUIRE);
-    if (slot != EZ_TLS_OUT_OF_INDEXES) {
-        return (uint64_t)(uintptr_t)TlsGetValue(slot);
-    }
-    return g_fallback_sigmask;
-}
-
-static void set_thread_sigmask(uint64_t mask)
-{
-    unsigned long slot = __atomic_load_n(&g_sigmask_tls_slot, __ATOMIC_ACQUIRE);
+    unsigned long slot = __atomic_load_n(slot_ptr, __ATOMIC_ACQUIRE);
     if (slot == EZ_TLS_OUT_OF_INDEXES) {
         unsigned long alloc_slot = TlsAlloc();
         if (alloc_slot != EZ_TLS_OUT_OF_INDEXES) {
             unsigned long expected = EZ_TLS_OUT_OF_INDEXES;
-            if (__atomic_compare_exchange_n(&g_sigmask_tls_slot, &expected, alloc_slot,
+            if (__atomic_compare_exchange_n(slot_ptr, &expected, alloc_slot,
                                             0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 slot = alloc_slot;
             } else {
+                TlsFree(alloc_slot);
                 slot = expected;
             }
         }
     }
+    return slot;
+}
+
+static uint64_t get_thread_sigmask_slot(unsigned long *slot_ptr, uint64_t *fallback)
+{
+    unsigned long slot = __atomic_load_n(slot_ptr, __ATOMIC_ACQUIRE);
+    if (slot != EZ_TLS_OUT_OF_INDEXES) {
+        return (uint64_t)(uintptr_t)TlsGetValue(slot);
+    }
+    return *fallback;
+}
+
+static void set_thread_sigmask_slot(unsigned long *slot_ptr, uint64_t *fallback, uint64_t mask)
+{
+    unsigned long slot = ensure_syscall_tls_slot(slot_ptr);
     if (slot != EZ_TLS_OUT_OF_INDEXES) {
         TlsSetValue(slot, (void *)(uintptr_t)mask);
     } else {
-        g_fallback_sigmask = mask;
+        *fallback = mask;
     }
 }
 
-static int ez_win32_dispatch_signal(int sig)
+static uint64_t get_thread_sigmask(void)
 {
-    if (sig < 1 || sig >= EZ_NSIG) return -EINVAL;
+    return get_thread_sigmask_slot(&g_sigmask_tls_slot, &g_fallback_sigmask);
+}
 
+static void set_thread_sigmask(uint64_t mask)
+{
+    set_thread_sigmask_slot(&g_sigmask_tls_slot, &g_fallback_sigmask, mask);
+}
+
+static uint64_t get_thread_sigpend(void)
+{
+    return get_thread_sigmask_slot(&g_sigpend_tls_slot, &g_fallback_sigpend);
+}
+
+static void set_thread_sigpend(uint64_t mask)
+{
+    set_thread_sigmask_slot(&g_sigpend_tls_slot, &g_fallback_sigpend, mask);
+}
+
+static int ez_win32_deliver_signal_now(int sig)
+{
     struct k_sigaction act = g_sigactions[sig];
     if (act.handler == SIG_IGN) {
         return 0;
@@ -516,6 +541,22 @@ static int ez_win32_dispatch_signal(int sig)
         act.handler(sig);
     }
     return 0;
+}
+
+static int ez_win32_dispatch_signal(int sig)
+{
+    if (sig < 1 || sig >= EZ_NSIG) return -EINVAL;
+
+    if (sig != SIGKILL && sig != SIGSTOP) {
+        uint64_t bit = 1ULL << (sig - 1);
+        if ((get_thread_sigmask() & bit) != 0) {
+            if (g_sigactions[sig].handler != SIG_IGN) {
+                set_thread_sigpend(get_thread_sigpend() | bit);
+            }
+            return 0;
+        }
+    }
+    return ez_win32_deliver_signal_now(sig);
 }
 
 static int __stdcall ez_win32_ctrl_handler(unsigned long ctrl_type)
@@ -947,6 +988,17 @@ long long __ez_win32_syscall(long n,
             else return -EINVAL;
             cur &= ~((1ULL << (SIGKILL - 1)) | (1ULL << (SIGSTOP - 1)));
             set_thread_sigmask(cur);
+
+            uint64_t pend = get_thread_sigpend();
+            uint64_t ready = pend & ~cur;
+            if (ready) {
+                set_thread_sigpend(pend & ~ready);
+                for (int s = 1; s < EZ_NSIG; s++) {
+                    if (ready & (1ULL << (s - 1))) {
+                        ez_win32_deliver_signal_now(s);
+                    }
+                }
+            }
         }
         return 0;
     }

@@ -29,6 +29,9 @@ class X86_64RegisterAllocator : public MirRegisterAllocator
     /// Returns true when the instruction is a DALLOC that pins the frame pointer.
     bool isInstructionDAlloc(MirInstruction *instr) override;
 
+    /// Returns r11 (ID 11), which lowerDAlloc uses as scratch for 16-byte alignment.
+    std::optional<uint32_t> getDAllocScratchRegId() const override { return 11; }
+
     /// Returns true when the value produced by vreg can be recomputed instead of spilled.
     bool isRematerializable(MirRegister *vreg, MirInstruction *definingInst) override;
 

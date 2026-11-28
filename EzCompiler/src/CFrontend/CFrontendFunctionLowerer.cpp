@@ -1828,6 +1828,43 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
             MirOperand *rhs = lowerExpression(node->rhs);
 
+            if (node->ty && (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) &&
+                rhs && rhs->getMirType() && rhs->getMirType()->getKind() == MirTypeKind::Pointer)
+            {
+                MirType *structPtrType = m_tt->getPtr(mapType(m_tt, node->ty));
+                MirRegister *srcAddr = ensureRegister(rhs, structPtrType, "struct_src");
+                MirRegister *dstAddr = lowerAddr(node->lhs);
+                size_t sz = (node->ty->size > 0) ? static_cast<size_t>(node->ty->size) : 0;
+                if (sz > 0 && sz <= 64)
+                {
+                    MirInstructionBuilder inst(&m_bCtx, m_currentBlock, InsertionType::Append);
+                    size_t offset = 0;
+                    auto copyChunk = [&](MirType *chunkType, size_t chunkSize) {
+                        while (sz - offset >= chunkSize)
+                        {
+                            MirMemory *srcMem = m_opBuilder.buildMem(chunkType, srcAddr, FlexInt(static_cast<int64_t>(offset), 64));
+                            MirRegister *tmpVal = m_opBuilder.buildVReg(chunkType, "struct_cp");
+                            inst.LOAD(tmpVal, srcMem);
+                            MirMemory *dstMem = m_opBuilder.buildMem(chunkType, dstAddr, FlexInt(static_cast<int64_t>(offset), 64));
+                            inst.STORE(dstMem, tmpVal);
+                            offset += chunkSize;
+                        }
+                    };
+                    copyChunk(m_tt->i64(), 8);
+                    copyChunk(m_tt->i32(), 4);
+                    copyChunk(m_tt->i16(), 2);
+                    copyChunk(m_tt->i8(), 1);
+                }
+                else if (sz > 64)
+                {
+                    MirOperand *callee = m_opBuilder.buildRtSymbol(std::pmr::string("memcpy", m_bCtx.getGlobalAllocator()));
+                    MirOperand *lenOp = m_opBuilder.buildInt(m_tt->i64(), FlexInt(static_cast<int64_t>(sz), 64));
+                    MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                            .build(MirInstructionOpCode::CALL, nullptr, { dstAddr, callee, dstAddr, srcAddr, lenOp });
+                }
+                return dstAddr;
+            }
+
             if ((node->lhs->kind == ND_VAR || node->lhs->kind == ND_VLA_PTR) && node->lhs->var->is_local)
 
             {
