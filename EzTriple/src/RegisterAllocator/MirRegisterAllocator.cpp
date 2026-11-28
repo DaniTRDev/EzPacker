@@ -1298,7 +1298,13 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
             std::vector<DeferredSpill> postSpills;
 
             // Track rewritten registers for this instruction to prevent duplicate reload temporaries
-            std::pmr::unordered_map<MirRegisterRef, MirRegister *> reloadedTemps(ctx->m_scratchAlloc);
+            struct SpillTempState
+            {
+                MirRegister *tempReg{ nullptr };
+                bool reloaded{ false };
+                bool spilled{ false };
+            };
+            std::pmr::unordered_map<MirRegisterRef, SpillTempState> reloadedTemps(ctx->m_scratchAlloc);
 
             auto rewriteRegisterOp = [&](MirRegister *regOp, bool isRead, bool isWrite) -> MirRegister *
             {
@@ -1312,47 +1318,45 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
                 if (!isRead && !isWrite)
                     return nullptr;
 
-                MirRegister *tempVReg = nullptr;
                 auto cached = reloadedTemps.find(regRef);
-
-                if (cached != reloadedTemps.end())
+                if (cached == reloadedTemps.end())
                 {
-                    tempVReg = cached->second;
-                }
-                else
-                {
-                    tempVReg = opBuilder.buildVReg(regOp->getMirType(), "spill_tmp", srcRef, regRef.getClass());
+                    MirRegister *tempVReg =
+                            opBuilder.buildVReg(regOp->getMirType(), "spill_tmp", srcRef, regRef.getClass());
                     ctx->m_unspillableRegs.insert(tempVReg->getRef());
-                    reloadedTemps[regRef] = tempVReg;
-
-                    auto defIt = definingInstMap.find(regRef);
-                    MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
-                    bool remat = rematSpilled.contains(regRef);
-                    StackFrameObject *slot = ctx->m_spilledRegs.contains(regRef) ? ctx->m_spilledRegs[regRef] : nullptr;
-
-                    if (isRead)
-                    {
-                        if (remat)
-                        {
-                            auto log = ctx->m_ctx->getDiagCollector()->builder(Diag_Trace, "MirRegisterAllocator");
-                            log << "Rematerializing register";
-                            log.appendNote(srcRef, "Register: {}", MirPrinter::printToString(tempVReg));
-
-                            reMaterialize(ctx, block, it, srcRef, tempVReg, defInst);
-                        }
-                        else if (slot)
-                        {
-                            emitReload(ctx, block, it, srcRef, tempVReg, slot);
-                        }
-                    }
-
-                    if (isWrite && !remat && slot)
-                    {
-                        postSpills.push_back({ tempVReg, slot });
-                    }
+                    cached = reloadedTemps.emplace(regRef, SpillTempState{ tempVReg, false, false }).first;
                 }
 
-                return tempVReg;
+                SpillTempState &state = cached->second;
+                auto defIt = definingInstMap.find(regRef);
+                MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
+                bool remat = rematSpilled.contains(regRef);
+                StackFrameObject *slot = ctx->m_spilledRegs.contains(regRef) ? ctx->m_spilledRegs[regRef] : nullptr;
+
+                if (isRead && !state.reloaded)
+                {
+                    if (remat)
+                    {
+                        auto log = ctx->m_ctx->getDiagCollector()->builder(Diag_Trace, "MirRegisterAllocator");
+                        log << "Rematerializing register";
+                        log.appendNote(srcRef, "Register: {}", MirPrinter::printToString(state.tempReg));
+
+                        reMaterialize(ctx, block, it, srcRef, state.tempReg, defInst);
+                    }
+                    else if (slot)
+                    {
+                        emitReload(ctx, block, it, srcRef, state.tempReg, slot);
+                    }
+                    state.reloaded = true;
+                }
+
+                if (isWrite && !state.spilled && !remat && slot)
+                {
+                    postSpills.push_back({ state.tempReg, slot });
+                    state.spilled = true;
+                }
+
+                return state.tempReg;
             };
 
             for (size_t i = 0; i < operands.size(); ++i)

@@ -8,7 +8,10 @@
 #include "Builder/MirBuilderContext.h"
 #include "Block/MirBlock.h"
 #include "Type/MirType.h"
+#include <array>
+#include <cstddef>
 #include <limits>
+#include <memory_resource>
 
 namespace
 {
@@ -151,6 +154,53 @@ bool X86AddressingModeMatcher::canFold(MirInstruction *def) const
                 return false;
             }
         }
+    }
+
+    // Reject folding if def reads any physical register or any virtual register that is
+    // redefined between def and m_currentInst.
+    std::array<std::byte, 512> stackBuf;
+    std::pmr::monotonic_buffer_resource stackRes(stackBuf.data(), stackBuf.size());
+    std::pmr::vector<MirRegisterRef> uses(&stackRes);
+    def->getUsedRegisters(uses);
+    for (const auto &u : uses)
+    {
+        if (u.isPhysical())
+            return false;
+    }
+
+    if (m_currentInst && def->getOwner() == m_currentInst->getOwner() && !uses.empty())
+    {
+        std::pmr::vector<MirRegisterRef> interDefs(&stackRes);
+        bool seenDef = false;
+        bool reachedCurrent = false;
+        for (MirInstruction *inst : def->getOwner()->getInstructions())
+        {
+            if (inst == def)
+            {
+                seenDef = true;
+                continue;
+            }
+            if (!seenDef)
+                continue;
+            if (inst == m_currentInst)
+            {
+                reachedCurrent = true;
+                break;
+            }
+            inst->getDefinedRegisters(interDefs);
+            for (const auto &d : interDefs)
+            {
+                if (!d.isVirtual())
+                    continue;
+                for (const auto &u : uses)
+                {
+                    if (u == d)
+                        return false;
+                }
+            }
+        }
+        if (!reachedCurrent)
+            return false;
     }
 
     // Pure ALU address computations (ADD, SUB, SHL, MUL, IMUL) do not read memory and

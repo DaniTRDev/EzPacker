@@ -2,6 +2,7 @@
 #include "x86_64TargetInstructionTable.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
+#include "InstructionSelector/MirAddressingModeMatcher.h"
 #include "Operand/MirOperands.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirRegisterClass.h"
@@ -15,6 +16,7 @@
 #include "Function/MirFunctionRegisterInfo.h"
 #include "Function/CallingConvDesc.h"
 #include <map>
+#include <memory>
 
 namespace EzTargets::X86_64
 {
@@ -25,6 +27,7 @@ namespace EzTargets::X86_64
 X86_64TargetInstructionSelector::X86_64TargetInstructionSelector(TargetDesc *targetDesc) :
     x86_64InstructionSelector(targetDesc), m_targetDesc(targetDesc)
 {
+    setOwnedAddressingModeMatcher(std::make_unique<X86AddressingModeMatcher>(this));
 }
 
 /**

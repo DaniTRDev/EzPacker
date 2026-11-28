@@ -116,6 +116,13 @@ class MirInstructionSelector
     /// Resolves the active addressing-mode matcher (per-worker override, TargetDesc singleton, or owned).
     MirAddressingModeMatcher *resolveAddressingModeMatcher();
 
+    /// Transfers ownership of an addressing-mode matcher to this selector and activates it.
+    void setOwnedAddressingModeMatcher(std::unique_ptr<MirAddressingModeMatcher> matcher) noexcept
+    {
+        m_ownedMatcher = std::move(matcher);
+        m_addressingModeMatcher = m_ownedMatcher.get();
+    }
+
     TargetDesc *m_targetDesc{ nullptr };       ///< Target the selector is generating code for.
     MirBlock *m_currentBlock{ nullptr };       ///< Block currently being visited.
     MirFunction *m_currentFunction{ nullptr }; ///< Function currently being visited.
