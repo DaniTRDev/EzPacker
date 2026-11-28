@@ -111,6 +111,16 @@ class CodeSection
      */
     size_t getAlignment() const;
 
+    /**
+     * Returns the byte-order orientation of this section.
+     */
+    TargetEndianness getEndianness() const;
+
+    /**
+     * Returns the padding byte used when satisfying alignment directives.
+     */
+    uint8_t getPadByte() const;
+
     // Node Cursor Manipulation
 
     /**

@@ -22,6 +22,10 @@ SectionType CodeSection::getType() const { return m_type; }
 
 size_t CodeSection::getAlignment() const { return m_alignment; }
 
+TargetEndianness CodeSection::getEndianness() const { return m_endianness; }
+
+uint8_t CodeSection::getPadByte() const { return m_padByte; }
+
 SectionNode *CodeSection::getHead() const { return m_head; }
 
 SectionNode *CodeSection::getCursor() const { return m_cursor; }

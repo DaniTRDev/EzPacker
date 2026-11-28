@@ -50,11 +50,19 @@
 
 #include "FlexNumber/FlexFloat.h"
 
+#include "Concurrency/ThreadPool.h"
+
+#include "Concurrency/ParallelFor.h"
+
+#include <array>
+
 #include <filesystem>
 
 #include <fstream>
 
 #include <memory>
+
+#include <thread>
 
 #include <unordered_map>
 
@@ -448,134 +456,377 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
     // 2. Emit Functions (.text)
 
+    std::vector<MirFunction *> definedFuncs;
+    definedFuncs.reserve(mirCtx.getFunctions().size());
     for (MirFunction *func : mirCtx.getFunctions())
-
     {
-
         if (!func)
-
         {
-
             continue;
-
         }
-
-
-
         funcById[func->getId()] = func;
-
-
-
-        if (func->isDeclaration())
-
+        if (!func->isDeclaration())
         {
+            definedFuncs.push_back(func);
+        }
+    }
 
-            // Do not emit unreferenced function declarations into the object symbol table;
+    size_t requestedJobs = m_ctx.getOptions().jobs;
+    if (requestedJobs == 0)
+    {
+        requestedJobs = std::max<size_t>(1, std::thread::hardware_concurrency());
+    }
+    const size_t effectiveJobs = std::min(requestedJobs, std::max<size_t>(1, definedFuncs.size()));
 
-            // only declarations that are actually called or referenced in relocations will be emitted.
+    TargetRelocationResolver *relocResolver = targetDesc->getRelocationResolver();
+    std::unordered_map<MirId, uint64_t> crossFuncBlockLabels;
+    std::vector<CodeRelocation> parallelMergedRelocs;
+    bool usedParallelEmission = false;
 
-            continue;
+    if (effectiveJobs >= 2 && definedFuncs.size() >= 2)
+    {
+        usedParallelEmission = true;
 
+        struct RawDebugLineEntry
+        {
+            uint64_t relOffset{ 0 };
+            uint32_t rawSourceFileId{ 0 };
+            uint32_t line{ 0 };
+            uint32_t col{ 0 };
+            bool isPrologueEnd{ false };
+        };
+        struct PendingReloc
+        {
+            SectionType secType{ SectionType::Text };
+            uint64_t localAddress{ 0 };
+            MirReference *srcRef{ nullptr };
+            TargetCodeRelocationType relocType{ TargetCodeRelocationType::None };
+        };
+        struct PerFuncEmitResult
+        {
+            std::vector<uint8_t> bytes;
+            std::vector<std::pair<MirId, uint64_t>> blockLabelOffsets;
+            std::vector<PendingReloc> pendingRelocs;
+            uint32_t prologueSize{ 0 };
+            std::vector<RawDebugLineEntry> rawLineEntries;
+            std::string errorMsg;
+        };
+
+        std::vector<PerFuncEmitResult> results(definedFuncs.size());
+        EzCore::Concurrency::ThreadPool pool(effectiveJobs);
+        EzCore::Concurrency::parallelFor(
+                &pool,
+                0,
+                definedFuncs.size(),
+                [&](size_t fnIdx)
+                {
+                    MirFunction *func = definedFuncs[fnIdx];
+                    PerFuncEmitResult &res = results[fnIdx];
+
+                    std::array<std::byte, 64 * 1024> stackBuf;
+                    std::pmr::monotonic_buffer_resource localArena(
+                            stackBuf.data(), stackBuf.size(), std::pmr::new_delete_resource());
+
+                    CodeSection localText(textSection->getFlags(),
+                                          SectionType::Text,
+                                          textSection->getAlignment(),
+                                          textSection->getEndianness(),
+                                          textSection->getPadByte(),
+                                          textSection->getName(),
+                                          &localArena);
+
+                    std::pmr::unordered_map<SectionType, CodeSection *> localSections(&localArena);
+                    for (const auto &[secType, secPtr] : sections)
+                    {
+                        localSections[secType] = secPtr;
+                    }
+                    localSections[SectionType::Text] = &localText;
+
+                    ::CodeEmitterContext localCtx(nullptr, localSections, &localArena);
+                    std::unique_ptr<GenericCodeEmitter> localEmitter = targetDesc->createCodeEmitter();
+                    if (!localEmitter)
+                    {
+                        res.errorMsg = "Target did not provide a code emitter";
+                        return;
+                    }
+
+                    bool seenPrologueInst = false;
+                    bool emittedPrologueEnd = false;
+
+                    try
+                    {
+                        localEmitter->beginFunction(&localCtx, func);
+
+                        for (MirBlock *block : func->getBlocks())
+                        {
+                            if (!block)
+                            {
+                                continue;
+                            }
+                            localEmitter->bindLabel(block->getId());
+
+                            for (MirInstruction *inst : block->getInstructions())
+                            {
+                                if (!inst || !inst->getTargetDesc())
+                                {
+                                    continue;
+                                }
+
+                                const uint64_t instStartOffset = localText.getCurrentOffset();
+                                const auto &ops = inst->getOperands();
+                                localEmitter->emitInst(
+                                        inst->getTargetDesc(), std::span<MirOperand *const>(ops.data(), ops.size()));
+
+                                if (emitDebug && debugMeta)
+                                {
+                                    bool isPrologueEnd = false;
+                                    if (inst->isPrologue())
+                                    {
+                                        res.prologueSize = static_cast<uint32_t>(localText.getCurrentOffset());
+                                        seenPrologueInst = true;
+                                    }
+                                    else if (seenPrologueInst && !emittedPrologueEnd)
+                                    {
+                                        isPrologueEnd = true;
+                                        emittedPrologueEnd = true;
+                                    }
+
+                                    SourceReference *srcRef = inst->getSourceRef();
+                                    if (srcRef && srcRef->m_sourceFileId != 0 && m_ctx.getSourceManager())
+                                    {
+                                        const SourceLineRange *lr = m_ctx.getSourceManager()->getReferenceLine(srcRef);
+                                        if (lr && lr->m_lineNumber > 0)
+                                        {
+                                            const uint32_t line = static_cast<uint32_t>(lr->m_lineNumber);
+                                            const uint32_t col =
+                                                    (srcRef->m_beginOffset >= lr->m_beginOffset)
+                                                            ? static_cast<uint32_t>(
+                                                                      srcRef->m_beginOffset - lr->m_beginOffset + 1)
+                                                            : 1;
+                                            res.rawLineEntries.push_back(
+                                                    { .relOffset = instStartOffset,
+                                                      .rawSourceFileId = static_cast<uint32_t>(srcRef->m_sourceFileId),
+                                                      .line = line,
+                                                      .col = col,
+                                                      .isPrologueEnd = isPrologueEnd });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        localEmitter->endFunction(&localCtx, func);
+                    }
+                    catch (const std::exception &ex)
+                    {
+                        res.errorMsg = ex.what();
+                        return;
+                    }
+
+                    localText.finalize();
+
+                    std::span<uint8_t> localBytes = localText.getMutableData();
+                    const auto &localRelocs = localCtx.getRelocations();
+                    if (auto itLocal = localRelocs.find(&localText); itLocal != localRelocs.end())
+                    {
+                        for (CodeRelocation *reloc : itLocal->second)
+                        {
+                            if (!reloc || !reloc->m_srcRef)
+                            {
+                                continue;
+                            }
+                            MirReference *ref = reloc->m_srcRef;
+                            if (ref->isBlock())
+                            {
+                                if (CodeLabel *targetLabel = localCtx.findLabel(ref->getRefId()))
+                                {
+                                    if (relocResolver)
+                                    {
+                                        relocResolver->patch(
+                                                localBytes, *reloc, targetLabel->getAddress(), reloc->m_relocType);
+                                    }
+                                    continue;
+                                }
+                            }
+                            res.pendingRelocs.push_back(
+                                    { .secType = reloc->m_definingSection ? reloc->m_definingSection->getType()
+                                                                          : SectionType::Text,
+                                      .localAddress = reloc->m_address,
+                                      .srcRef = ref,
+                                      .relocType = reloc->m_relocType });
+                        }
+                    }
+
+                    for (MirBlock *block : func->getBlocks())
+                    {
+                        if (!block)
+                        {
+                            continue;
+                        }
+                        if (CodeLabel *lbl = localCtx.findLabel(block->getId()))
+                        {
+                            res.blockLabelOffsets.emplace_back(block->getId(), lbl->getAddress());
+                        }
+                    }
+
+                    const auto &finalData = localText.getData();
+                    res.bytes.assign(finalData.begin(), finalData.end());
+                });
+
+        for (size_t i = 0; i < definedFuncs.size(); ++i)
+        {
+            if (!results[i].errorMsg.empty())
+            {
+                m_ctx.getDiagCollector()->error("EzCompiler", results[i].errorMsg);
+                return false;
+            }
         }
 
-
-
-        // Honor the target's function alignment so consecutive functions do not share padding.
-
-        textSection->alignTo(binDesc->getFunctionAlignment());
-
-        uint64_t fnOffset = textSection->getCurrentOffset();
-
-        emitter->beginFunction(&emitterCtx, func);
-
-        bool seenPrologueInst = false;
-        bool emittedPrologueEnd = false;
-        uint32_t prologueSize = 0;
-        std::vector<EzCore::Debug::DebugLineEntry> fnLineEntries;
-
-        for (MirBlock *block : func->getBlocks())
-
+        for (size_t i = 0; i < definedFuncs.size(); ++i)
         {
+            MirFunction *func = definedFuncs[i];
+            PerFuncEmitResult &res = results[i];
 
-            if (!block)
-
+            textSection->alignTo(binDesc->getFunctionAlignment());
+            const uint64_t fnOffset = textSection->getCurrentOffset();
+            if (!res.bytes.empty())
             {
+                textSection->emitBytes(res.bytes.data(), res.bytes.size());
+            }
+            const uint64_t fnSize = res.bytes.size();
 
-                continue;
-
+            for (const auto &[blockId, localLabelOff] : res.blockLabelOffsets)
+            {
+                crossFuncBlockLabels[blockId] = fnOffset + localLabelOff;
             }
 
-            emitter->bindLabel(block->getId());
-
-
-
-            for (MirInstruction *inst : block->getInstructions())
-
+            for (const PendingReloc &p : res.pendingRelocs)
             {
+                CodeSection *defSec = binDesc->getSection(p.secType);
+                parallelMergedRelocs.push_back({ .m_relocType = p.relocType,
+                                                 .m_definingSection = defSec ? defSec : textSection,
+                                                 .m_srcRef = p.srcRef,
+                                                 .m_address = fnOffset + p.localAddress });
+            }
 
-                if (!inst)
-
+            if (emitDebug && debugMeta)
+            {
+                std::vector<EzCore::Debug::DebugLineEntry> fnLineEntries;
+                for (const RawDebugLineEntry &raw : res.rawLineEntries)
                 {
-
-                    continue;
-
+                    std::string_view fname = m_ctx.getSourceManager()->getSourceName(raw.rawSourceFileId);
+                    const uint32_t dbgFileId = debugMeta->compileUnit.addOrGetFile(fname);
+                    if (dbgFileId == 0)
+                    {
+                        continue;
+                    }
+                    if (fnLineEntries.empty())
+                    {
+                        fnLineEntries.push_back({ .codeOffset = raw.relOffset,
+                                                  .fileId = dbgFileId,
+                                                  .line = raw.line,
+                                                  .column = raw.col,
+                                                  .isStmt = true,
+                                                  .prologueEnd = raw.isPrologueEnd,
+                                                  .epilogueBegin = false });
+                    }
+                    else
+                    {
+                        auto &prev = fnLineEntries.back();
+                        if (prev.fileId != dbgFileId || prev.line != raw.line || prev.column != raw.col ||
+                            (raw.isPrologueEnd && !prev.prologueEnd))
+                        {
+                            fnLineEntries.push_back({ .codeOffset = raw.relOffset,
+                                                      .fileId = dbgFileId,
+                                                      .line = raw.line,
+                                                      .column = raw.col,
+                                                      .isStmt = true,
+                                                      .prologueEnd = raw.isPrologueEnd,
+                                                      .epilogueBegin = false });
+                        }
+                    }
                 }
 
-                if (inst->getTargetDesc())
+                emittedFuncs[func->getId()] = { .sectionOffset = fnOffset,
+                                                .codeSize = fnSize,
+                                                .prologueSize = res.prologueSize,
+                                                .lineEntries = std::move(fnLineEntries) };
+            }
 
+            symbols.push_back({ .m_name = func->getName(),
+                                .m_section = SectionType::Text,
+                                .m_offset = fnOffset,
+                                .m_size = fnSize,
+                                .m_isGlobal = (func->getLinkage() != MirLinkage::Internal),
+                                .m_isWeak = (func->getLinkage() == MirLinkage::Weak),
+                                .m_isFunction = true });
+        }
+    }
+    else
+    {
+        for (MirFunction *func : definedFuncs)
+        {
+            // Honor the target's function alignment so consecutive functions do not share padding.
+            textSection->alignTo(binDesc->getFunctionAlignment());
+            uint64_t fnOffset = textSection->getCurrentOffset();
+            emitter->beginFunction(&emitterCtx, func);
+
+            bool seenPrologueInst = false;
+            bool emittedPrologueEnd = false;
+            uint32_t prologueSize = 0;
+            std::vector<EzCore::Debug::DebugLineEntry> fnLineEntries;
+
+            for (MirBlock *block : func->getBlocks())
+            {
+                if (!block)
                 {
+                    continue;
+                }
+                emitter->bindLabel(block->getId());
 
-                    const uint64_t instStartOffset = textSection->getCurrentOffset();
-
-                    // getOperands() exposes const pointers; emitInst accepts that const span directly.
-
-                    const auto &ops = inst->getOperands();
-
-                    emitter->emitInst(inst->getTargetDesc(), std::span<MirOperand *const>(ops.data(), ops.size()));
-
-                    if (emitDebug && debugMeta)
+                for (MirInstruction *inst : block->getInstructions())
+                {
+                    if (!inst)
                     {
-                        bool isPrologueEnd = false;
-                        if (inst->isPrologue())
-                        {
-                            prologueSize = static_cast<uint32_t>(textSection->getCurrentOffset() - fnOffset);
-                            seenPrologueInst = true;
-                        }
-                        else if (seenPrologueInst && !emittedPrologueEnd)
-                        {
-                            isPrologueEnd = true;
-                            emittedPrologueEnd = true;
-                        }
+                        continue;
+                    }
+                    if (inst->getTargetDesc())
+                    {
+                        const uint64_t instStartOffset = textSection->getCurrentOffset();
+                        const auto &ops = inst->getOperands();
+                        emitter->emitInst(inst->getTargetDesc(), std::span<MirOperand *const>(ops.data(), ops.size()));
 
-                        SourceReference *srcRef = inst->getSourceRef();
-                        if (srcRef && srcRef->m_sourceFileId != 0 && m_ctx.getSourceManager())
+                        if (emitDebug && debugMeta)
                         {
-                            std::string_view fname = m_ctx.getSourceManager()->getSourceName(srcRef->m_sourceFileId);
-                            const uint32_t dbgFileId = debugMeta->compileUnit.addOrGetFile(fname);
-                            const SourceLineRange *lr = m_ctx.getSourceManager()->getReferenceLine(srcRef);
-                            if (dbgFileId != 0 && lr && lr->m_lineNumber > 0)
+                            bool isPrologueEnd = false;
+                            if (inst->isPrologue())
                             {
-                                const uint32_t line = static_cast<uint32_t>(lr->m_lineNumber);
-                                const uint32_t col = (srcRef->m_beginOffset >= lr->m_beginOffset)
-                                                             ? static_cast<uint32_t>(srcRef->m_beginOffset - lr->m_beginOffset + 1)
-                                                             : 1;
-                                const uint64_t relOffset = instStartOffset - fnOffset;
+                                prologueSize = static_cast<uint32_t>(textSection->getCurrentOffset() - fnOffset);
+                                seenPrologueInst = true;
+                            }
+                            else if (seenPrologueInst && !emittedPrologueEnd)
+                            {
+                                isPrologueEnd = true;
+                                emittedPrologueEnd = true;
+                            }
 
-                                if (fnLineEntries.empty())
+                            SourceReference *srcRef = inst->getSourceRef();
+                            if (srcRef && srcRef->m_sourceFileId != 0 && m_ctx.getSourceManager())
+                            {
+                                std::string_view fname = m_ctx.getSourceManager()->getSourceName(srcRef->m_sourceFileId);
+                                const uint32_t dbgFileId = debugMeta->compileUnit.addOrGetFile(fname);
+                                const SourceLineRange *lr = m_ctx.getSourceManager()->getReferenceLine(srcRef);
+                                if (dbgFileId != 0 && lr && lr->m_lineNumber > 0)
                                 {
-                                    fnLineEntries.push_back({ .codeOffset = relOffset,
-                                                              .fileId = dbgFileId,
-                                                              .line = line,
-                                                              .column = col,
-                                                              .isStmt = true,
-                                                              .prologueEnd = isPrologueEnd,
-                                                              .epilogueBegin = false });
-                                }
-                                else
-                                {
-                                    auto &prev = fnLineEntries.back();
-                                    if (prev.fileId != dbgFileId || prev.line != line || prev.column != col ||
-                                        (isPrologueEnd && !prev.prologueEnd))
+                                    const uint32_t line = static_cast<uint32_t>(lr->m_lineNumber);
+                                    const uint32_t col =
+                                            (srcRef->m_beginOffset >= lr->m_beginOffset)
+                                                    ? static_cast<uint32_t>(
+                                                              srcRef->m_beginOffset - lr->m_beginOffset + 1)
+                                                    : 1;
+                                    const uint64_t relOffset = instStartOffset - fnOffset;
+
+                                    if (fnLineEntries.empty())
                                     {
                                         fnLineEntries.push_back({ .codeOffset = relOffset,
                                                                   .fileId = dbgFileId,
@@ -585,47 +836,47 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                                                                   .prologueEnd = isPrologueEnd,
                                                                   .epilogueBegin = false });
                                     }
+                                    else
+                                    {
+                                        auto &prev = fnLineEntries.back();
+                                        if (prev.fileId != dbgFileId || prev.line != line || prev.column != col ||
+                                            (isPrologueEnd && !prev.prologueEnd))
+                                        {
+                                            fnLineEntries.push_back({ .codeOffset = relOffset,
+                                                                      .fileId = dbgFileId,
+                                                                      .line = line,
+                                                                      .column = col,
+                                                                      .isStmt = true,
+                                                                      .prologueEnd = isPrologueEnd,
+                                                                      .epilogueBegin = false });
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-
                 }
-
             }
 
+            emitter->endFunction(&emitterCtx, func);
+            uint64_t fnSize = textSection->getCurrentOffset() - fnOffset;
+
+            if (emitDebug)
+            {
+                emittedFuncs[func->getId()] = { .sectionOffset = fnOffset,
+                                                .codeSize = fnSize,
+                                                .prologueSize = prologueSize,
+                                                .lineEntries = std::move(fnLineEntries) };
+            }
+
+            symbols.push_back({ .m_name = func->getName(),
+                                .m_section = SectionType::Text,
+                                .m_offset = fnOffset,
+                                .m_size = fnSize,
+                                .m_isGlobal = (func->getLinkage() != MirLinkage::Internal),
+                                .m_isWeak = (func->getLinkage() == MirLinkage::Weak),
+                                .m_isFunction = true });
         }
-
-
-
-        emitter->endFunction(&emitterCtx, func);
-
-        uint64_t fnSize = textSection->getCurrentOffset() - fnOffset;
-
-        if (emitDebug)
-        {
-            emittedFuncs[func->getId()] = { .sectionOffset = fnOffset,
-                                            .codeSize = fnSize,
-                                            .prologueSize = prologueSize,
-                                            .lineEntries = std::move(fnLineEntries) };
-        }
-
-
-
-        symbols.push_back({ .m_name = func->getName(),
-
-                            .m_section = SectionType::Text,
-
-                            .m_offset = fnOffset,
-
-                            .m_size = fnSize,
-
-                            .m_isGlobal = (func->getLinkage() != MirLinkage::Internal),
-
-                            .m_isWeak = (func->getLinkage() == MirLinkage::Weak),
-
-                            .m_isFunction = true });
-
     }
 
 
@@ -658,74 +909,66 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
     std::span<uint8_t> textBytes = textSection->getMutableData();
 
-    // Target-owned hook that owns the opcode/displacement knowledge for in-place branch patching.
-
-    TargetRelocationResolver *relocResolver = targetDesc->getRelocationResolver();
-
     const auto &allRelocs = emitterCtx.getRelocations();
 
-
-
     // O(1) lookup of already-defined symbol names while discovering undefined callees. Keys are
-
     // views into MIR-context-owned names, which outlive this emission.
-
     std::unordered_set<std::string_view> definedSymbolNames;
-
     definedSymbolNames.reserve(symbols.size() * 2);
-
     for (const auto &sym : symbols)
-
     {
-
         definedSymbolNames.insert(sym.m_name);
-
     }
 
-
-
-    auto itTextRelocs = allRelocs.find(textSection);
-
-    if (itTextRelocs != allRelocs.end())
-
+    std::vector<const CodeRelocation *> textRelocPtrs;
+    if (usedParallelEmission)
     {
-
-        for (CodeRelocation *reloc : itTextRelocs->second)
-
+        textRelocPtrs.reserve(parallelMergedRelocs.size());
+        for (const CodeRelocation &r : parallelMergedRelocs)
         {
-
-            if (!reloc || !reloc->m_srcRef)
-
+            textRelocPtrs.push_back(&r);
+        }
+    }
+    else
+    {
+        auto itTextRelocs = allRelocs.find(textSection);
+        if (itTextRelocs != allRelocs.end())
+        {
+            textRelocPtrs.reserve(itTextRelocs->second.size());
+            for (CodeRelocation *r : itTextRelocs->second)
             {
+                textRelocPtrs.push_back(r);
+            }
+        }
+    }
 
+    if (!textRelocPtrs.empty())
+    {
+        for (const CodeRelocation *reloc : textRelocPtrs)
+        {
+            if (!reloc || !reloc->m_srcRef)
+            {
                 continue;
-
             }
 
-
-
             MirReference *ref = reloc->m_srcRef;
-
             const TargetCodeRelocationType relocType = reloc->m_relocType;
 
-
-
             if (ref->isBlock())
-
             {
-
-                CodeLabel *targetLabel = emitterCtx.findLabel(ref->getRefId());
-
-                if (targetLabel && relocResolver)
-
+                if (relocResolver)
                 {
-
-                    // Delegate the opcode sniff and displacement computation to the target.
-
-                    relocResolver->patch(textBytes, *reloc, targetLabel->getAddress(), relocType);
-
+                    if (CodeLabel *targetLabel = emitterCtx.findLabel(ref->getRefId()))
+                    {
+                        // Delegate the opcode sniff and displacement computation to the target.
+                        relocResolver->patch(textBytes, *reloc, targetLabel->getAddress(), relocType);
+                    }
+                    else if (auto itCross = crossFuncBlockLabels.find(ref->getRefId());
+                             itCross != crossFuncBlockLabels.end())
+                    {
+                        relocResolver->patch(textBytes, *reloc, itCross->second, relocType);
+                    }
                 }
-
             }
 
             else if (ref->isFunction())
