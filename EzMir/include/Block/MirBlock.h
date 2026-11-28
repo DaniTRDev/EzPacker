@@ -117,6 +117,11 @@ class MirBlock
      */
     void setPredecessors(std::pmr::vector<MirBlock *> predecessors) { m_predecessors = std::move(predecessors); }
 
+    /**
+     * Rebinds m_predecessors to the given worker arena.
+     */
+    void rebindArena(std::pmr::memory_resource *arena);
+
   private:
     /**
      * Sets the subsequent basic block in the intrusive list.

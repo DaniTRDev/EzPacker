@@ -1,5 +1,6 @@
 #include "Function/MirFunctionStackFrame.h"
 #include "Type/MirType.h"
+#include <memory>
 
 /**
  * Takes ownership of an existing arena-allocated list of stack frame objects.
@@ -74,3 +75,13 @@ StackFrameObject *MirFunctionStackFrame::getObjectFromId(MirId id)
  * Returns the full list of stack frame objects owned by this frame.
  */
 const std::pmr::vector<StackFrameObject *> &MirFunctionStackFrame::getObjects() const { return m_stackFrameObjects; }
+
+void MirFunctionStackFrame::rebindArena(std::pmr::memory_resource *arena)
+{
+    if (!arena || m_stackFrameObjects.get_allocator().resource() == arena)
+        return;
+
+    std::pmr::vector<StackFrameObject *> tmp(m_stackFrameObjects.begin(), m_stackFrameObjects.end(), arena);
+    std::destroy_at(&m_stackFrameObjects);
+    std::construct_at(&m_stackFrameObjects, std::move(tmp), arena);
+}

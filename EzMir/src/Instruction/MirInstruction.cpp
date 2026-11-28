@@ -1,4 +1,5 @@
 #include "Instruction/MirInstruction.h"
+#include <memory>
 #include "Block/MirBlock.h"
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionRegisterInfo.h"
@@ -325,6 +326,16 @@ void MirInstruction::eraseFromOwner()
 
     m_owner->m_instructions.remove(this);
     m_owner = nullptr;
+}
+
+void MirInstruction::rebindArena(std::pmr::memory_resource *arena)
+{
+    if (!arena || m_operands.get_allocator().resource() == arena)
+        return;
+
+    std::pmr::vector<MirOperand *> tmp(m_operands.begin(), m_operands.end(), arena);
+    std::destroy_at(&m_operands);
+    std::construct_at(&m_operands, std::move(tmp), arena);
 }
 
 /**

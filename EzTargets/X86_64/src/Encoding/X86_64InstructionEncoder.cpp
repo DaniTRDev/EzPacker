@@ -337,7 +337,8 @@ bool encodeModRMForm(const EncodingDesc &desc,
 
     // Byte registers SPL/BPL/SIL/DIL (encoding low nibble >= 4) need a REX prefix to be addressable.
     bool forceRex =
-            (sizeBytes == 1 && desc.m_byteRex && (low4(regOp->m_reg) >= 4 || (!rmIsMemory && low4(rmOp->m_reg) >= 4)));
+            (sizeBytes == 1 && (low4(regOp->m_reg) >= 4 || (!rmIsMemory && low4(rmOp->m_reg) >= 4))) ||
+            (!rmIsMemory && rmOp->m_sizeBytes == 1 && low4(rmOp->m_reg) >= 4);
 
     emitLegacyPrefixes(out, useSse ? desc.m_ssePrefixes : desc.m_prefixes, !useSse && sizeBytes == 2);
     if (rex.isNeeded() || forceRex)

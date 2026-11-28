@@ -236,6 +236,11 @@ class MirInstruction
      */
     void eraseFromOwner();
 
+    /**
+     * Rebinds m_operands to the given worker arena.
+     */
+    void rebindArena(std::pmr::memory_resource *arena);
+
   private:
     /**
      * Sets the preceding instruction in the block's intrusive list.

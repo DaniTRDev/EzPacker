@@ -72,6 +72,11 @@ class MirFunctionStackFrame
      */
     const std::pmr::vector<StackFrameObject *> &getObjects() const;
 
+    /**
+     * Rebinds m_stackFrameObjects to the given worker arena.
+     */
+    void rebindArena(std::pmr::memory_resource *arena);
+
   private:
     std::pmr::vector<StackFrameObject *> m_stackFrameObjects; // Allocated objects; index doubles as their ID.
 };

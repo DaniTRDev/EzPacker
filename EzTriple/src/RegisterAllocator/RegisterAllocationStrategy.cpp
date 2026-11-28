@@ -502,8 +502,29 @@ bool LinearScanStrategy::allocate(MirFunction *func,
     }
 
     // 6. Linear-scan allocation.
-    // Reserve up to 2 non-reserved, non-fixed registers per bank as spill/reload scratch registers
-    // so step 8 always has collision-free scratch registers when spilling occurs.
+    // Sort register-class descriptors by m_id so iteration never depends on unordered_map bucket order.
+    std::pmr::unordered_map<MirRegisterClass *, std::pmr::vector<MirRegisterDescriptor *>> sortedRegsCache(&scratch);
+    auto getSortedClassRegs = [&](MirRegisterClass *cls) -> const std::pmr::vector<MirRegisterDescriptor *> &
+    {
+        auto it = sortedRegsCache.find(cls);
+        if (it != sortedRegsCache.end())
+            return it->second;
+
+        auto &vec = sortedRegsCache.try_emplace(cls).first->second;
+        const auto &regs = cls->getRegs();
+        vec.reserve(regs.size());
+        for (const auto &[name, desc] : regs)
+        {
+            vec.push_back(desc);
+        }
+        std::sort(vec.begin(),
+                  vec.end(),
+                  [](const MirRegisterDescriptor *a, const MirRegisterDescriptor *b) { return a->m_name < b->m_name; });
+        return vec;
+    };
+
+    // Reserve up to 3 non-reserved, non-fixed registers per bank as spill/reload scratch registers
+    // so step 8 always has collision-free scratch registers even for 3-operand instructions.
     std::pmr::unordered_map<MirRegisterBank *, std::pmr::unordered_set<size_t>> scratchPhysByBank(&scratch);
     for (LiveInterval *iv : vregIntervals)
     {
@@ -515,10 +536,10 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             continue;
 
         auto &scratchSet = scratchPhysByBank.try_emplace(bank).first->second;
-        const auto &regs = cls->getRegs();
+        const auto &sortedRegs = getSortedClassRegs(cls);
         std::pmr::vector<MirRegisterDescriptor *> cands(&scratch);
-        cands.reserve(regs.size());
-        for (const auto &[name, desc] : regs)
+        cands.reserve(sortedRegs.size());
+        for (MirRegisterDescriptor *desc : sortedRegs)
         {
             if (reservedRegs.contains(MirRegisterRef::preg(desc)))
                 continue;
@@ -539,8 +560,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 cands.push_back(desc);
             }
         }
-        // Keep at least 4 allocatable registers; reserve up to 2 from the tail as scratch.
-        for (size_t k = 0; k < 2 && cands.size() > 4 + k; ++k)
+        // Keep at least 4 allocatable registers; reserve up to 3 from the tail as scratch.
+        for (size_t k = 0; k < 3 && cands.size() > 4 + k; ++k)
         {
             scratchSet.insert(cands[cands.size() - 1 - k]->m_id);
         }
@@ -597,8 +618,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
         }
 
         MirRegisterRef chosenPhys;
-        const auto &regs = regClass->getRegs();
-        for (const auto &[name, regDesc] : regs)
+        const auto &sortedRegs = getSortedClassRegs(regClass);
+        for (MirRegisterDescriptor *regDesc : sortedRegs)
         {
             MirRegisterRef cand = MirRegisterRef::preg(regDesc);
             if (reservedRegs.contains(cand))
@@ -808,8 +829,15 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     MirRegister *scratchReg;
                     StackFrameObject *slot;
                 };
+                struct SpillTempState
+                {
+                    MirRegister *scratchReg{ nullptr };
+                    bool reloaded{ false };
+                    bool spilled{ false };
+                };
                 std::vector<DeferredSpill> postSpills;
-                std::pmr::unordered_map<MirRegisterRef, MirRegister *> reloadedTemps(&scratch);
+                std::pmr::unordered_map<MirRegisterRef, SpillTempState> reloadedTemps(&scratch);
+                bool spillFailed = false;
 
                 auto pickScratchPhys = [&](MirRegister *origReg, bool isRead, bool isWrite) -> MirRegister *
                 {
@@ -821,74 +849,83 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     if (!isRead && !isWrite)
                         return nullptr;
 
-                    if (auto cached = reloadedTemps.find(ref); cached != reloadedTemps.end())
+                    auto cached = reloadedTemps.find(ref);
+                    if (cached == reloadedTemps.end())
                     {
-                        return cached->second;
-                    }
-
-                    MirRegisterClass *cls = ref.getClass();
-                    if (!cls)
-                        return nullptr;
-                    MirRegisterBank *bank = cls->getBank();
-                    auto busyIt = busyPhysByBank.find(bank);
-
-                    MirRegisterDescriptor *chosenDesc = nullptr;
-                    for (const auto &[name, regDesc] : cls->getRegs())
-                    {
-                        MirRegisterRef cand = MirRegisterRef::preg(regDesc);
-                        if (reservedRegs.contains(cand))
-                            continue;
-                        if (busyIt != busyPhysByBank.end() && busyIt->second.contains(regDesc->m_id))
-                            continue;
-                        chosenDesc = regDesc;
-                        markBusy(bank, regDesc->m_id);
-                        break;
-                    }
-                    if (!chosenDesc)
-                    {
-                        ctx->getDiagCollector()->error("LinearScanStrategy",
-                                                       "No scratch physical register available for spill reload");
-                        return nullptr;
-                    }
-
-                    if (cc)
-                    {
-                        const auto &calleeSaved = cc->getCalleeSavedRegs(cls);
-                        for (const auto &csReg : calleeSaved)
+                        MirRegisterClass *cls = ref.getClass();
+                        if (!cls)
                         {
-                            if (csReg.getId() == chosenDesc->m_id)
+                            spillFailed = true;
+                            return nullptr;
+                        }
+                        MirRegisterBank *bank = cls->getBank();
+                        auto busyIt = busyPhysByBank.find(bank);
+
+                        MirRegisterDescriptor *chosenDesc = nullptr;
+                        for (MirRegisterDescriptor *regDesc : getSortedClassRegs(cls))
+                        {
+                            MirRegisterRef cand = MirRegisterRef::preg(regDesc);
+                            if (reservedRegs.contains(cand))
+                                continue;
+                            if (busyIt != busyPhysByBank.end() && busyIt->second.contains(regDesc->m_id))
+                                continue;
+                            chosenDesc = regDesc;
+                            markBusy(bank, regDesc->m_id);
+                            break;
+                        }
+                        if (!chosenDesc)
+                        {
+                            ctx->getDiagCollector()->error("LinearScanStrategy",
+                                                           "No scratch physical register available for spill reload");
+                            spillFailed = true;
+                            return nullptr;
+                        }
+
+                        if (cc)
+                        {
+                            const auto &calleeSaved = cc->getCalleeSavedRegs(cls);
+                            for (const auto &csReg : calleeSaved)
                             {
-                                fBuilder.addPhysRegUse(func, csReg);
-                                break;
+                                if (csReg.getId() == chosenDesc->m_id)
+                                {
+                                    fBuilder.addPhysRegUse(func, csReg);
+                                    break;
+                                }
                             }
                         }
+
+                        MirRegister *scratchReg = opBuilder.buildPhysReg(
+                                origReg->getMirType(), chosenDesc->m_id, chosenDesc->m_name, cls, srcRef);
+                        cached = reloadedTemps.emplace(ref, SpillTempState{ scratchReg, false, false }).first;
                     }
 
-                    MirRegister *scratchReg =
-                            opBuilder.buildPhysReg(origReg->getMirType(), chosenDesc->m_id, chosenDesc->m_name, cls, srcRef);
-                    reloadedTemps[ref] = scratchReg;
-
+                    SpillTempState &state = cached->second;
                     auto defIt = definingInstMap.find(ref);
                     MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
                     bool remat = regAllocator->isRematerializable(origReg, defInst);
                     StackFrameObject *slot = spilledVRegs[ref];
 
-                    if (isRead)
+                    if (isRead && !state.reloaded)
                     {
                         if (remat)
                         {
-                            regAllocator->reMaterialize(raCtx, block, it, srcRef, scratchReg, defInst);
+                            regAllocator->reMaterialize(raCtx, block, it, srcRef, state.scratchReg, defInst);
                         }
                         else if (slot)
                         {
-                            regAllocator->emitReload(raCtx, block, it, srcRef, scratchReg, slot);
+                            regAllocator->emitReload(raCtx, block, it, srcRef, state.scratchReg, slot);
                         }
+                        state.reloaded = true;
                     }
-                    if (isWrite && !remat && slot)
+                    if (isWrite && !state.spilled)
                     {
-                        postSpills.push_back({ scratchReg, slot });
+                        if (!remat && slot)
+                        {
+                            postSpills.push_back({ state.scratchReg, slot });
+                        }
+                        state.spilled = true;
                     }
-                    return scratchReg;
+                    return state.scratchReg;
                 };
 
                 for (size_t i = 0; i < operands.size(); ++i)
@@ -926,6 +963,10 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 for (const auto &spill : postSpills)
                 {
                     regAllocator->emitSpill(raCtx, block, it, srcRef, spill.slot, spill.scratchReg);
+                }
+                if (spillFailed)
+                {
+                    return false;
                 }
                 it = nextIt;
             }

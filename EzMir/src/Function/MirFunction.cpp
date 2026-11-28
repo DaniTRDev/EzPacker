@@ -2,6 +2,7 @@
 #include "Function/CallingConvDesc.h"
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionStackFrame.h"
+#include "Instruction/MirInstruction.h"
 #include "Operand/MirOperands.h"
 #include "SourceManager/SourceManager.h"
 #include "Type/MirType.h"
@@ -186,7 +187,8 @@ void MirFunction::setPrev(MirFunction *prev) { m_prev = prev; }
 
 MirId MirFunction::allocateLocalId()
 {
-    return (static_cast<MirId>(m_id) << 32) | static_cast<MirId>(m_nextLocalId++);
+    const uint64_t highId = (m_id == 0) ? 0xFFFF'FFFFULL : static_cast<uint64_t>(m_id);
+    return (highId << 32) | static_cast<MirId>(m_nextLocalId++);
 }
 
 void MirFunction::rebindWorkerArena(std::pmr::memory_resource *arena)
@@ -209,5 +211,31 @@ void MirFunction::rebindWorkerArena(std::pmr::memory_resource *arena)
                 m_usedCalleeSavedRegs.begin(), m_usedCalleeSavedRegs.end(), arena);
         std::destroy_at(&m_usedCalleeSavedRegs);
         std::construct_at(&m_usedCalleeSavedRegs, std::move(newCalleeSaved), arena);
+    }
+
+    if (m_parameters.get_allocator().resource() != arena)
+    {
+        std::pmr::list<MirRegister *> newParams(m_parameters.begin(), m_parameters.end(), arena);
+        std::destroy_at(&m_parameters);
+        std::construct_at(&m_parameters, std::move(newParams), arena);
+    }
+
+    if (m_stackFrame)
+    {
+        m_stackFrame->rebindArena(arena);
+    }
+
+    for (MirBlock *block : m_blocks)
+    {
+        if (!block)
+            continue;
+        block->rebindArena(arena);
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            if (inst)
+            {
+                inst->rebindArena(arena);
+            }
+        }
     }
 }

@@ -460,7 +460,7 @@ void CompilationPipeline::recordPassTelemetry(std::string_view passName,
         }
     }
     rec.instructionCount = instCount;
-    rec.mirDump = (t_telemetryBuffer && func) ? MirPrinter::printToString(func, MirPrinterDetail::General) : dumpCurrentMir();
+    rec.mirDump = func ? MirPrinter::printToString(func, MirPrinterDetail::General) : dumpCurrentMir();
 
     if (t_telemetryBuffer)
     {

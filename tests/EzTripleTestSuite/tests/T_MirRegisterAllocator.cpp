@@ -849,3 +849,146 @@ TEST_F(MirRegisterAllocatorTest, TestLazySpillCostComputedOnceOnOptimisticSpill)
     EXPECT_TRUE(regCtx.m_scratch->m_spillCostsValid);
     EXPECT_FALSE(regCtx.m_scratch->m_spillCosts.empty());
 }
+
+// Verifies LinearScanStrategy handles high register pressure (>16 live vregs), calls, and loop
+// back-edges without leaving any unallocated virtual registers.
+TEST_F(MirRegisterAllocatorTest, TestLinearScanHighPressureCallAndLoop)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("linear_scan_pressure", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+    auto *callee = createTestFunction("helper_fn", typeTable->i64());
+
+    MirBlockBuilder bb(ctx, func);
+    auto *loopBlock = bb.build(nullptr, "loop");
+    auto *exitBlock = bb.build(nullptr, "exit");
+
+    auto *gpr = getTargetDesc()->getGprClass();
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+
+    constexpr size_t kNumLive = 20;
+    auto *seed = ob.buildVReg(typeTable->i64(), "seed", nullptr, gpr);
+    ib.MOV(seed, ob.buildInt(typeTable->i64(), FlexInt(1)));
+    std::vector<MirRegister *> regs;
+    regs.reserve(kNumLive);
+    for (size_t i = 0; i < kNumLive; ++i)
+    {
+        auto *r = ob.buildVReg(typeTable->i64(), "v" + std::to_string(i), nullptr, gpr);
+        regs.push_back(r);
+        ib.ADD(r, seed, ob.buildInt(typeTable->i64(), FlexInt(static_cast<int64_t>(i + 1))));
+    }
+    ib.JMP(ob.buildRef(loopBlock, nullptr));
+
+    // Loop block: CALL across live ranges + accumulate + conditional back-edge.
+    MirInstructionBuilder lib(ctx, loopBlock, InsertionType::Append);
+    auto *callRet = ob.buildVReg(typeTable->i64(), "call_ret", nullptr, gpr);
+    lib.CALL(ob.buildRef(callee, nullptr), callRet);
+    for (size_t i = 0; i < kNumLive; ++i)
+    {
+        lib.ADD(regs[0], regs[0], regs[i]);
+    }
+    lib.ADD(regs[0], regs[0], callRet);
+    auto *cond = ob.buildVReg(typeTable->i64(), "cond", nullptr, gpr);
+    lib.SUB(cond, regs[0], ob.buildInt(typeTable->i64(), FlexInt(100)));
+    lib.BR_COND(cond, ob.buildRef(loopBlock, nullptr), ob.buildRef(exitBlock, nullptr));
+
+    MirInstructionBuilder eib(ctx, exitBlock, InsertionType::Append);
+    eib.RET(regs[0]);
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    passManager.addPass<CodeFlowAnalysisPass>(ctx);
+    passManager.addPass<LivenessAnalysisPass>(ctx);
+
+    MirRegisterAllocatorPass raPass(ctx, getTargetDesc(), false, RegAllocStrategyKind::LinearScan);
+    auto res = raPass.run(ctx->getFunctions().to_iterator(func), &passManager);
+    EXPECT_TRUE(res.m_succeeded);
+    EXPECT_GT(func->getStackFrame()->getObjects().size(), 0u);
+
+    // Every virtual register operand (including memory base/index) must be rewritten to physical.
+    for (MirBlock *block : func->getBlocks())
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            for (MirOperand *op : inst->getOperands())
+            {
+                if (auto *reg = op->get<MirRegister>())
+                {
+                    EXPECT_FALSE(reg->isVirtual()) << "Unrewritten vreg in LinearScan output";
+                }
+                else if (auto *mem = op->get<MirMemory>())
+                {
+                    if (mem->hasBaseReg())
+                        EXPECT_FALSE(mem->getBase()->isVirtual());
+                    if (mem->hasIndexReg())
+                        EXPECT_FALSE(mem->getIndex()->isVirtual());
+                }
+            }
+        }
+    }
+}
+
+// Verifies LinearScanStrategy properly reloads AND spills when the same spilled vreg is both
+// read and written in a single instruction.
+TEST_F(MirRegisterAllocatorTest, TestLinearScanSameInstructionReadWriteSpill)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("linear_scan_rw_spill", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    auto *alloc = ctx->getGlobalAllocator();
+    std::pmr::polymorphic_allocator<> pAlloc(alloc);
+    auto *tinyBank = pAlloc.new_object<MirRegisterBank>("TinyBankLS", alloc);
+    auto *tinyClass = pAlloc.new_object<MirRegisterClass>("Tiny5_LS", tinyBank, alloc);
+    tinyBank->addClass("Tiny5_LS", tinyClass);
+    for (int i = 0; i < 5; ++i)
+    {
+        tinyClass->addRegister("r" + std::to_string(i), 64, 0, {});
+    }
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+
+    // Force >5 simultaneously live non-rematerializable vregs so at least one spills.
+    auto *seed = ob.buildVReg(typeTable->i64(), "seed", nullptr, tinyClass);
+    ib.MOV(seed, ob.buildInt(typeTable->i64(), FlexInt(1)));
+    std::vector<MirRegister *> regs;
+    for (int i = 0; i < 7; ++i)
+    {
+        auto *r = ob.buildVReg(typeTable->i64(), "v" + std::to_string(i), nullptr, tinyClass);
+        regs.push_back(r);
+        ib.ADD(r, seed, ob.buildInt(typeTable->i64(), FlexInt(i + 1)));
+    }
+    // Read and write the same register in one instruction: v6 = v6 + v0
+    ib.ADD(regs[6], regs[6], regs[0]);
+    for (int i = 1; i < 6; ++i)
+    {
+        ib.ADD(regs[6], regs[6], regs[i]);
+    }
+    ib.RET(regs[6]);
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    passManager.addPass<CodeFlowAnalysisPass>(ctx);
+    passManager.addPass<LivenessAnalysisPass>(ctx);
+
+    MirRegisterAllocatorPass raPass(ctx, getTargetDesc(), false, RegAllocStrategyKind::LinearScan);
+    auto res = raPass.run(ctx->getFunctions().to_iterator(func), &passManager);
+    EXPECT_TRUE(res.m_succeeded);
+    EXPECT_GT(func->getStackFrame()->getObjects().size(), 0u);
+
+    for (MirBlock *block : func->getBlocks())
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            for (MirOperand *op : inst->getOperands())
+            {
+                if (auto *reg = op->get<MirRegister>())
+                {
+                    EXPECT_FALSE(reg->isVirtual());
+                }
+            }
+        }
+    }
+}

@@ -248,3 +248,150 @@ entry:
     // -O2 should eliminate copies, leading to fewer instructions
     EXPECT_LT(countLines(asmO2), countLines(asmO0));
 }
+
+// Verifies byte-for-byte identical assembly output between -j 1 and -j 4 across -O0, -O2,
+// -O2 -g2 (ELF), and -O0 (Windows PE/COFF) on a multi-function module with loops and spills.
+TEST_F(EzCompilerTestSuite, TestParallelPipelineDeterminism_J1VsJ4)
+{
+    const std::string cPath = "test_parallel_determinism.c";
+    if (std::filesystem::exists(cPath))
+    {
+        std::filesystem::remove(cPath);
+    }
+
+    std::string_view cContent = R"c(
+long long leaf_helper(long long x, long long y) {
+    return (x + y) * 3LL + (x ^ y);
+}
+
+long long loop_pressure(long long n, long long seed) {
+    long long v0 = seed + 1, v1 = seed + 2, v2 = seed + 3, v3 = seed + 4;
+    long long v4 = seed + 5, v5 = seed + 6, v6 = seed + 7, v7 = seed + 8;
+    long long v8 = seed + 9, v9 = seed + 10, v10 = seed + 11, v11 = seed + 12;
+    long long v12 = seed + 13, v13 = seed + 14, v14 = seed + 15, v15 = seed + 16;
+    long long v16 = seed + 17, v17 = seed + 18, v18 = seed + 19, v19 = seed + 20;
+    long long acc = 0;
+    for (long long i = 0; i < n; ++i) {
+        long long c = leaf_helper(v0 + i, v1 - i);
+        acc += v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9
+             + v10 + v11 + v12 + v13 + v14 + v15 + v16 + v17 + v18 + v19 + c;
+    }
+    return acc;
+}
+
+long long f_third(long long a) {
+    return loop_pressure(a, 7);
+}
+
+long long f_fourth(long long a, long long b) {
+    long long x = f_third(a);
+    return leaf_helper(x, b);
+}
+)c";
+
+    {
+        std::ofstream out(cPath);
+        out << cContent;
+    }
+
+    auto compileWith = [&](const std::string &triple, OptimizationLevel opt, EzCore::Debug::DebugLevel dbg, size_t jobs) -> std::string
+    {
+        CommandLineOptions options;
+        options.inputFilePath = cPath;
+        options.target = TargetTriple::parse(triple);
+        options.optLevel = opt;
+        options.debugLevel = dbg;
+        options.emissionStage = EmissionStage::Assembly;
+        options.jobs = jobs;
+
+        DriverContext ctx(options);
+        if (!ctx.initialize())
+            return {};
+        MirModuleLoader loader;
+        if (!loader.compileSourceToMir(ctx, cPath, *ctx.getBuilderContext()))
+            return {};
+
+        CompilationPipeline pipeline(ctx);
+        if (!pipeline.runPipeline())
+            return {};
+        return pipeline.dumpAssembly();
+    };
+
+    struct Case
+    {
+        std::string triple;
+        OptimizationLevel opt;
+        EzCore::Debug::DebugLevel dbg;
+    };
+    const Case cases[] = {
+        { "x86_64-unknown-linux-gnu", OptimizationLevel::O0, EzCore::Debug::DebugLevel::None },
+        { "x86_64-unknown-linux-gnu", OptimizationLevel::O2, EzCore::Debug::DebugLevel::None },
+        { "x86_64-unknown-linux-gnu", OptimizationLevel::O2, EzCore::Debug::DebugLevel::Full },
+        { "x86_64-windows-msvc", OptimizationLevel::O0, EzCore::Debug::DebugLevel::None },
+    };
+
+    for (const auto &c : cases)
+    {
+        std::string asmJ1 = compileWith(c.triple, c.opt, c.dbg, 1);
+        std::string asmJ4 = compileWith(c.triple, c.opt, c.dbg, 4);
+        ASSERT_FALSE(asmJ1.empty());
+        EXPECT_EQ(asmJ1, asmJ4) << "Non-deterministic output for " << c.triple;
+    }
+
+    std::filesystem::remove(cPath);
+}
+
+// Verifies parallel pipeline handles verification failures gracefully without races or crashes.
+TEST_F(EzCompilerTestSuite, TestParallelPipelineErrorPathDeterminism)
+{
+    const std::string mirPath = "test_parallel_error_path.mir";
+    if (std::filesystem::exists(mirPath))
+    {
+        std::filesystem::remove(mirPath);
+    }
+
+    // %bad has a type/size mismatch (i32 vs i64) to trigger input verification failure in parallel.
+    std::string_view mirContent = R"mir(
+fn @ok_fn1(i64 %a) -> i64 {
+entry:
+    %r = ADD i64 %a, 1;
+    RET i64 %r;
+}
+
+fn @bad_fn(i32 %a) -> i64 {
+entry:
+    %r = ADD i64 %a, 1;
+    RET i64 %r;
+}
+
+fn @ok_fn2(i64 %b) -> i64 {
+entry:
+    %r = MUL i64 %b, 2;
+    RET i64 %r;
+}
+)mir";
+
+    {
+        std::ofstream out(mirPath);
+        out << mirContent;
+    }
+
+    for (size_t jobs : { 1u, 4u })
+    {
+        CommandLineOptions options;
+        options.inputFilePath = mirPath;
+        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.optLevel = OptimizationLevel::O0;
+        options.emissionStage = EmissionStage::Assembly;
+        options.jobs = jobs;
+
+        DriverContext ctx(options);
+        ASSERT_TRUE(ctx.initialize());
+        ASSERT_TRUE(MirModuleLoader::loadMirFile(ctx, mirPath, *ctx.getBuilderContext()));
+
+        CompilationPipeline pipeline(ctx);
+        EXPECT_FALSE(pipeline.runPipeline());
+    }
+
+    std::filesystem::remove(mirPath);
+}
