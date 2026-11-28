@@ -493,3 +493,122 @@ TEST_F(EzCompilerTestSuite, RealLinuxExecutableGdbDebugSession)
     std::filesystem::remove(objPath);
     std::filesystem::remove(exePath);
 }
+
+TEST(DebugInfoEmission, ParallelEmissionDeterminismMultiFileDebugAndTargets)
+{
+    const std::filesystem::path ezcExe = getEzcExecutablePath();
+    const std::filesystem::path tmpDir =
+            std::filesystem::temp_directory_path() / "ezpacker_parallel_emit_determinism_test";
+    std::filesystem::create_directories(tmpDir);
+
+    const std::filesystem::path hdrPath = tmpDir / "par_helper.h";
+    {
+        std::ofstream hdr(hdrPath);
+        hdr << "static int par_helper(int n) {\n"
+            << "    int s = 0;\n"
+            << "    for (int i = 0; i < n; ++i) {\n"
+            << "        if (i & 1) s += i;\n"
+            << "        else s -= i;\n"
+            << "    }\n"
+            << "    return s;\n"
+            << "}\n";
+    }
+
+    const std::filesystem::path srcPath = tmpDir / "par_multifile.c";
+    {
+        std::ofstream src(srcPath);
+        src << "#include \"par_helper.h\"\n"
+            << "extern int ext_sym(int);\n"
+            << "#line 100 \"virt_a.c\"\n"
+            << "int fn_a(int a, int b) {\n"
+            << "    int acc = 0;\n"
+            << "    for (int i = 0; i < a; ++i) {\n"
+            << "        if (i == b) continue;\n"
+            << "        acc += i;\n"
+            << "    }\n"
+            << "    return acc;\n"
+            << "}\n"
+            << "#line 200 \"virt_b.c\"\n"
+            << "int fn_b(int x) {\n"
+            << "    if (x <= 0) return 0;\n"
+            << "    return fn_a(x, 2) + ext_sym(x);\n"
+            << "}\n"
+            << "#line 300 \"virt_c.c\"\n"
+            << "void fn_empty(void) {}\n"
+            << "int fn_c(int k) {\n"
+            << "    if (k == 0) return 10;\n"
+            << "    return fn_b(k + 1);\n"
+            << "}\n";
+    }
+
+    const std::filesystem::path emptySrcPath = tmpDir / "par_empty.c";
+    {
+        std::ofstream src(emptySrcPath);
+        src << "extern int decl_only(int);\nvoid empty_body(void) {}\n";
+    }
+
+    struct TargetCase
+    {
+        std::string triple;
+        std::string extraFlags;
+        std::string tag;
+    };
+    const std::vector<TargetCase> cases = {
+        { "x86_64-linux-gnu", "-g", "x86_elf_g" },
+        { "x86_64-windows-msvc", "-g", "x86_coff_g" },
+        { "riscv64-linux-gnu", "-g", "rv64_g" },
+        { "riscv64-linux-gnu", "", "rv64_nog" },
+    };
+
+    for (const auto &tc : cases)
+    {
+        std::vector<uint8_t> baselineBytes;
+        for (int jobs : { 1, 2, 4 })
+        {
+            const std::filesystem::path outObj = tmpDir / (tc.tag + "_j" + std::to_string(jobs) + ".o");
+            std::string cmd = "\"" + ezcExe.string() + "\" \"" + srcPath.string() + "\" --target=" + tc.triple +
+                              " -O2 -j " + std::to_string(jobs) + " -I \"" + tmpDir.string() + "\" " + tc.extraFlags +
+                              " -o \"" + outObj.string() + "\"";
+            int exitCode = -1;
+            std::string out = runShellCapture(cmd, exitCode);
+            ASSERT_EQ(exitCode, 0) << "Failed for " << tc.tag << " -j " << jobs << ": " << out;
+
+            std::vector<uint8_t> bytes;
+            ASSERT_TRUE(readBinaryFile(outObj, bytes));
+            ASSERT_FALSE(bytes.empty());
+
+            if (jobs == 1)
+            {
+                baselineBytes = std::move(bytes);
+            }
+            else
+            {
+                EXPECT_EQ(bytes, baselineBytes)
+                        << "Non-deterministic output between -j 1 and -j " << jobs << " for " << tc.tag;
+            }
+        }
+
+        // Also verify degenerate/empty-body module under -j 1 and -j 4
+        std::vector<uint8_t> emptyBase;
+        for (int jobs : { 1, 4 })
+        {
+            const std::filesystem::path outObj = tmpDir / (tc.tag + "_empty_j" + std::to_string(jobs) + ".o");
+            std::string cmd = "\"" + ezcExe.string() + "\" \"" + emptySrcPath.string() + "\" --target=" + tc.triple +
+                              " -O2 -j " + std::to_string(jobs) + " " + tc.extraFlags + " -o \"" + outObj.string() +
+                              "\"";
+            int exitCode = -1;
+            std::string out = runShellCapture(cmd, exitCode);
+            ASSERT_EQ(exitCode, 0) << "Failed empty module for " << tc.tag << " -j " << jobs << ": " << out;
+
+            std::vector<uint8_t> bytes;
+            ASSERT_TRUE(readBinaryFile(outObj, bytes));
+            if (jobs == 1)
+                emptyBase = std::move(bytes);
+            else
+                EXPECT_EQ(bytes, emptyBase);
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+}

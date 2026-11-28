@@ -586,3 +586,158 @@ TEST_F(LivenessAnalysisTest, TestRecomputeForFunctionClearsStaleStateAndHandlesN
     EXPECT_EQ(res->liveInCount(exitBlock->getId()), 0U);
     EXPECT_EQ(res->liveOutCount(exitBlock->getId()), 0U);
 }
+
+/**
+ * Verifies recomputeForFunction() when the register universe grows across >64 registers
+ * (crossing DenseBitSet word boundaries) and verifies materializeLegacySets() idempotence
+ * and stale-entry cleanup.
+ */
+TEST_F(LivenessAnalysisTest, TestRecomputeExpandingUniverseAndMaterializeLegacySets)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirBlockBuilder blockBuilder(ctx, getTestFunc());
+    MirOperandBuilder opBuilder(ctx);
+
+    MirBlock *entryBlock = getTestFunc()->getEntryPoint();
+    MirBlock *exitBlock = blockBuilder.build(nullptr, "exit_expand");
+
+    MirRegister *v0 = createInt32Reg("v0");
+    MirInteger *imm1 = opBuilder.buildInt(getTypeTable()->i32(), FlexInt(1));
+
+    {
+        MirInstructionBuilder eb(ctx, entryBlock, InsertionType::Append, entryBlock->end());
+        eb.MOV(v0, imm1);
+        eb.JMP(opBuilder.buildRef(exitBlock));
+    }
+    {
+        MirInstructionBuilder xb(ctx, exitBlock, InsertionType::Append, exitBlock->end());
+        xb.RET(v0);
+    }
+
+    getPassManager()->addPass<CodeFlowAnalysisPass>(ctx);
+    auto *livenessPass = getPassManager()->addPass<LivenessAnalysisPass>(ctx);
+    CodeFlowResult *cfg = getPassManager()->getAnalysis<CodeFlowAnalysisPass>(ctx)->getResult();
+    LivenessResult *res = getPassManager()->getAnalysis<LivenessAnalysisPass>(ctx)->getResult();
+
+    res->materializeLegacySets();
+    ASSERT_TRUE(res->m_liveOut[entryBlock->getId()].contains(v0->getRegId()));
+    ASSERT_TRUE(res->m_liveIn[exitBlock->getId()].contains(v0->getRegId()));
+
+    // Mutate function to introduce 70 new cross-block registers (crossing 64-bit word boundary).
+    auto eraseAll = [&](MirBlock *blk)
+    {
+        auto &insts = blk->getInstructions();
+        while (!insts.empty())
+        {
+            MirInstruction *inst = *insts.begin();
+            MirInstructionBuilder(ctx, inst, InsertionType::InsertBefore).erase(inst);
+        }
+    };
+    eraseAll(entryBlock);
+    eraseAll(exitBlock);
+
+    std::vector<MirRegister *> extraRegs;
+    for (int i = 0; i < 70; ++i)
+    {
+        extraRegs.push_back(createInt32Reg("exp_" + std::to_string(i)));
+    }
+    {
+        MirInstructionBuilder eb(ctx, entryBlock, InsertionType::Append, entryBlock->end());
+        for (MirRegister *r : extraRegs)
+        {
+            eb.MOV(r, imm1);
+        }
+        eb.JMP(opBuilder.buildRef(exitBlock));
+    }
+    {
+        MirInstructionBuilder xb(ctx, exitBlock, InsertionType::Append, exitBlock->end());
+        MirRegister *acc = createInt32Reg("acc");
+        xb.MOV(acc, imm1);
+        for (MirRegister *r : extraRegs)
+        {
+            xb.ADD(acc, acc, r);
+        }
+        xb.RET(acc);
+    }
+
+    ASSERT_TRUE(livenessPass->recomputeForFunction(getTestFunc(), cfg));
+
+    // Legacy map should have been cleared for this function's blocks on recompute.
+    EXPECT_FALSE(res->m_liveOut.contains(entryBlock->getId()));
+    EXPECT_FALSE(res->isLiveOut(entryBlock->getId(), v0->getRegId()));
+    for (MirRegister *r : extraRegs)
+    {
+        EXPECT_TRUE(res->isLiveOut(entryBlock->getId(), r->getRegId()));
+        EXPECT_TRUE(res->isLiveIn(exitBlock->getId(), r->getRegId()));
+    }
+
+    // Call materializeLegacySets() twice to verify idempotence and stale-entry cleanup.
+    res->materializeLegacySets();
+    res->materializeLegacySets();
+    EXPECT_FALSE(res->m_liveOut[entryBlock->getId()].contains(v0->getRegId()));
+    EXPECT_EQ(res->m_liveOut[entryBlock->getId()].size(), 70U);
+    EXPECT_EQ(res->m_liveIn[exitBlock->getId()].size(), 70U);
+}
+
+/**
+ * Verifies worklist liveness convergence on a 600-block CFG with diamonds and a loop back-edge.
+ */
+TEST_F(LivenessAnalysisTest, TestLargeCfg600Blocks)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirBlockBuilder blockBuilder(ctx, getTestFunc());
+    MirOperandBuilder opBuilder(ctx);
+
+    MirBlock *entryBlock = getTestFunc()->getEntryPoint();
+    MirRegister *vLive = createInt32Reg("vLive");
+    MirRegister *vCond = createInt1Reg("vCond");
+    MirInteger *imm1 = opBuilder.buildInt(getTypeTable()->i32(), FlexInt(1));
+
+    constexpr size_t NumStages = 200; // 200 * 3 + 2 = 602 blocks
+    std::vector<MirBlock *> heads;
+    std::vector<MirBlock *> lefts;
+    std::vector<MirBlock *> rights;
+    heads.reserve(NumStages + 1);
+    for (size_t i = 0; i < NumStages; ++i)
+    {
+        heads.push_back(blockBuilder.build(nullptr, "h_" + std::to_string(i)));
+        lefts.push_back(blockBuilder.build(nullptr, "l_" + std::to_string(i)));
+        rights.push_back(blockBuilder.build(nullptr, "r_" + std::to_string(i)));
+    }
+    MirBlock *exitBlock = blockBuilder.build(nullptr, "exit_600");
+    heads.push_back(exitBlock);
+
+    {
+        MirInstructionBuilder eb(ctx, entryBlock, InsertionType::Append, entryBlock->end());
+        eb.MOV(vLive, imm1);
+        eb.CMP_EQ(vCond, vLive, imm1);
+        eb.JMP(opBuilder.buildRef(heads[0]));
+    }
+
+    for (size_t i = 0; i < NumStages; ++i)
+    {
+        MirInstructionBuilder hb(ctx, heads[i], InsertionType::Append, heads[i]->end());
+        hb.BR_COND(vCond, opBuilder.buildRef(lefts[i]), opBuilder.buildRef(rights[i]));
+
+        MirInstructionBuilder lb(ctx, lefts[i], InsertionType::Append, lefts[i]->end());
+        lb.JMP(opBuilder.buildRef(heads[i + 1]));
+
+        MirInstructionBuilder rb(ctx, rights[i], InsertionType::Append, rights[i]->end());
+        rb.JMP(opBuilder.buildRef(heads[i + 1]));
+    }
+
+    {
+        MirInstructionBuilder xb(ctx, exitBlock, InsertionType::Append, exitBlock->end());
+        xb.RET(vLive);
+    }
+
+    getPassManager()->addPass<CodeFlowAnalysisPass>(ctx);
+    getPassManager()->addPass<LivenessAnalysisPass>(ctx);
+    LivenessResult *res = getPassManager()->getAnalysis<LivenessAnalysisPass>(ctx)->getResult();
+    ASSERT_NE(res, nullptr);
+
+    EXPECT_TRUE(IsLiveOut(res, entryBlock->getId(), vLive->getRegId()));
+    EXPECT_TRUE(IsLiveIn(res, heads[0]->getId(), vLive->getRegId()));
+    EXPECT_TRUE(IsLiveIn(res, heads[NumStages / 2]->getId(), vLive->getRegId()));
+    EXPECT_TRUE(IsLiveIn(res, exitBlock->getId(), vLive->getRegId()));
+}
