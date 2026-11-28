@@ -306,3 +306,54 @@ TEST_F(OperandTest, Memory)
     // buildMem should enforce the pointer rule and return nullptr
     EXPECT_EQ(badMemOp, nullptr);
 }
+
+/**
+ * Verifies MirTypeTable::getStruct() structural interning, member metadata,
+ * error guards, and collision-free getPtr/getArray interning for distinct structs.
+ */
+TEST_F(OperandTest, MirTypeTableStructInterning)
+{
+    MirTypeTable *types = getTypeTable();
+
+    std::vector<MirType *> m1 = { types->i32(), types->i64() };
+    std::vector<size_t> off1 = { 0, 8 };
+    MirType *s1 = types->getStruct(m1, off1, 16, 8, "struct S1");
+    ASSERT_NE(s1, nullptr);
+    EXPECT_TRUE(s1->isStruct());
+    EXPECT_EQ(s1->getKind(), MirTypeKind::Struct);
+    EXPECT_EQ(s1->getMemberCount(), 2u);
+    EXPECT_EQ(s1->getMemberType(0), types->i32());
+    EXPECT_EQ(s1->getMemberType(1), types->i64());
+    EXPECT_EQ(s1->getMemberOffset(0), 0u);
+    EXPECT_EQ(s1->getMemberOffset(1), 8u);
+    EXPECT_EQ(s1->getTotalSizeInBits(), 16u * 8u);
+    EXPECT_EQ(s1->getMaxAlignmentInBits(), 8u * 8u);
+    EXPECT_EQ(s1->getMemberType(2), nullptr);
+    EXPECT_EQ(s1->getMemberOffset(2), 0u);
+
+    // Structurally identical with different diagnostic name -> interns to same MirType*
+    MirType *s1Alias = types->getStruct(m1, off1, 16, 8, "struct S1Alias");
+    EXPECT_EQ(s1Alias, s1);
+
+    // Non-power-of-two size and distinct anonymous struct with same size/align
+    std::vector<MirType *> mAnonA = { types->i32(), types->i32(), types->i32() };
+    std::vector<size_t> offAnonA = { 0, 4, 8 };
+    MirType *anonA = types->getStruct(mAnonA, offAnonA, 12, 4);
+
+    std::vector<MirType *> mAnonB = { types->f32(), types->i32(), types->i32() };
+    std::vector<size_t> offAnonB = { 0, 4, 8 };
+    MirType *anonB = types->getStruct(mAnonB, offAnonB, 12, 4);
+
+    ASSERT_NE(anonA, nullptr);
+    ASSERT_NE(anonB, nullptr);
+    EXPECT_NE(anonA, anonB);
+    EXPECT_EQ(anonA->getTotalSizeInBits(), 12u * 8u);
+    EXPECT_NE(types->getPtr(anonA), types->getPtr(anonB));
+    EXPECT_NE(types->getArray(anonA, 4), types->getArray(anonB, 4));
+
+    // Mismatched member/offset spans or null member type must return nullptr
+    std::vector<size_t> shortOff = { 0 };
+    EXPECT_EQ(types->getStruct(m1, shortOff, 16, 8), nullptr);
+    std::vector<MirType *> nullMember = { types->i32(), nullptr };
+    EXPECT_EQ(types->getStruct(nullMember, off1, 16, 8), nullptr);
+}

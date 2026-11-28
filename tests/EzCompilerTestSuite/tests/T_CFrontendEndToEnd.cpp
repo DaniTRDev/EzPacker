@@ -2,6 +2,11 @@
 #include "FrontendAdapter.h"
 #include "CompilationPipeline.h"
 #include "EmissionEngine.h"
+#include "Block/MirBlock.h"
+#include "Function/MirFunction.h"
+#include "Function/MirFunctionStackFrame.h"
+#include "Instruction/MirInstruction.h"
+#include "Type/MirType.h"
 #include <fstream>
 #include <filesystem>
 #include <vector>
@@ -509,4 +514,84 @@ TEST_F(CFrontendEndToEndTest, TestFullCompilationHostedMuslFeaturesToElf64)
     EXPECT_EQ(header[3], 'F');
     EXPECT_EQ(header[4], 2);
     EXPECT_EQ(header[5], 1);
+}
+
+TEST_F(CFrontendEndToEndTest, CFrontendNativeStructAndDynamicAllocsMir)
+{
+    const std::string cPath = "test_struct_vla_mir.c";
+    registerCleanup(cPath);
+
+    {
+        std::ofstream out(cPath);
+        out << R"c(
+            struct Node {
+                struct Node *next;
+                int val;
+            };
+
+            int sum_nodes(struct Node *head, int n) {
+                struct Node local = { head, n };
+                char vla[n];
+                vla[0] = (char)local.val;
+                return local.val + vla[0];
+            }
+        )c";
+    }
+
+    CommandLineOptions options;
+    options.inputFilePath = cPath;
+    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.optLevel = OptimizationLevel::O0;
+    options.freestanding = true;
+    options.noStdLib = true;
+
+    DriverContext ctx(options);
+    ASSERT_TRUE(ctx.initialize());
+
+    MirModuleLoader loader;
+    ASSERT_TRUE(loader.compileSourceToMir(ctx, cPath, *ctx.getBuilderContext()));
+
+    auto *mirCtx = ctx.getBuilderContext();
+    MirFunction *fn = nullptr;
+    for (MirFunction *f : mirCtx->getFunctions())
+    {
+        if (f && f->getName() == "sum_nodes")
+        {
+            fn = f;
+            break;
+        }
+    }
+    ASSERT_NE(fn, nullptr);
+    ASSERT_NE(fn->getAnalysisData(), nullptr);
+    EXPECT_TRUE(fn->getAnalysisData()->m_hasDynamicAllocs);
+
+    bool sawStructStackObj = false;
+    if (fn->getStackFrame())
+    {
+        for (const auto *obj : fn->getStackFrame()->getObjects())
+        {
+            if (obj && obj->m_type && obj->m_type->isStruct())
+            {
+                sawStructStackObj = true;
+                EXPECT_EQ(obj->m_type->getMemberCount(), 2u);
+                EXPECT_EQ(obj->m_type->getMemberOffset(0), 0u);
+                EXPECT_EQ(obj->m_type->getMemberOffset(1), 8u);
+                EXPECT_EQ(obj->m_type->getTotalSizeInBits(), 16u * 8u);
+            }
+        }
+    }
+    EXPECT_TRUE(sawStructStackObj);
+
+    bool sawDAlloc = false;
+    for (MirBlock *b : fn->getBlocks())
+    {
+        for (MirInstruction *inst : b->getInstructions())
+        {
+            if (inst && std::string_view(inst->getOpCodeName()) == "DALLOC")
+            {
+                sawDAlloc = true;
+            }
+        }
+    }
+    EXPECT_TRUE(sawDAlloc);
 }

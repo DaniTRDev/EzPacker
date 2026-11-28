@@ -303,6 +303,7 @@ set(C11_HOSTED_TESTS
     test_string_mem
     test_ctype_errno
     test_time_assert
+    test_aggregates_vla_alloca
 )
 
 set(EZLD_BIN "$<TARGET_FILE:ez-ld>")
