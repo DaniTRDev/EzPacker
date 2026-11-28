@@ -4,13 +4,16 @@
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionRegisterInfo.h"
 #include "Instruction/MirInstruction.h"
+#include "Instruction/MirInstructionBuilder.h"
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Descriptors/TargetDesc.h"
 #include "InstructionSelector/MirAddressingModeMatcher.h"
 #include "InstructionSelector/MirInstructionSelector.h"
+#include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
 #include "Operand/MirRegisterBank.h"
 #include "Operand/MirRegisterClass.h"
+#include "Type/MirTypeTable.h"
 
 /**
  * Looks up a target register class by name, building a bank/class cache on first use.
@@ -100,6 +103,69 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
 
         if (!curr->isSelected() && curr->getTargetDesc() == nullptr)
         {
+            const auto opCode = curr->getOpCode();
+            const bool isMemOp =
+                    (opCode == MirInstructionOpCode::LOAD || opCode == MirInstructionOpCode::STORE ||
+                     opCode == MirInstructionOpCode::VLOAD || opCode == MirInstructionOpCode::VSTORE);
+            if (isMemOp && resolveAddressingModeMatcher() != nullptr)
+            {
+                const size_t addrOpIdx =
+                        (opCode == MirInstructionOpCode::LOAD || opCode == MirInstructionOpCode::VLOAD) ? 1 : 0;
+                if (curr->getOperandCount() > addrOpIdx)
+                {
+                    MirOperand *addrOp = curr->getOperand(addrOpIdx);
+                    if (addrOp && (addrOp->isOfType<MirRegister>() || addrOp->isOfType<MirMemory>()))
+                    {
+                        MatchedAddressingMode mode;
+                        if (foldAddressingMode(ctx, addrOp, mode, curr) &&
+                            !mode.m_foldedInstructions.empty() && (mode.m_base || mode.m_index))
+                        {
+                            MirOperandBuilder opBuilder(ctx);
+                            MirInteger *dispImm = opBuilder.buildInt(ctx->getTypeTable()->i32(),
+                                                                     FlexInt(static_cast<int32_t>(mode.m_disp)),
+                                                                     curr->getSourceRef());
+                            MirType *memType = addrOp->getMirType() ? addrOp->getMirType() : ctx->getTypeTable()->i64();
+                            MirMemory *memOp = opBuilder.buildMem(memType,
+                                                                  mode.m_base,
+                                                                  dispImm,
+                                                                  mode.m_index,
+                                                                  mode.m_scale,
+                                                                  curr->getSourceRef());
+                            MirInstructionBuilder ib(ctx, m_currentBlock, InsertionType::Append);
+                            ib.swapOperand(curr, memOp, addrOpIdx);
+
+                            // Erase folded instructions whose destination register now has zero uses,
+                            // iterating until fixpoint so inner definitions become dead after outer users.
+                            MirFunctionRegisterInfo *regInfo =
+                                    m_currentFunction ? m_currentFunction->getRegisterInfo() : nullptr;
+                            bool erasedAny = true;
+                            while (erasedAny)
+                            {
+                                erasedAny = false;
+                                for (auto it = mode.m_foldedInstructions.rbegin();
+                                     it != mode.m_foldedInstructions.rend();
+                                     ++it)
+                                {
+                                    MirInstruction *foldedInst = *it;
+                                    if (!foldedInst || foldedInst->isErased())
+                                        continue;
+                                    auto *dstReg = foldedInst->getOperandCount() > 0
+                                            ? foldedInst->getOpAs<MirRegister>(0)
+                                            : nullptr;
+                                    if (!regInfo || !dstReg || regInfo->getUseCount(dstReg->getRegId()) == 0)
+                                    {
+                                        foldedInst->eraseFromOwner();
+                                        erasedAny = true;
+                                    }
+                                }
+                            }
+                            onAddressingModeFolded(mode.m_foldedInstructions.size());
+                            prev = curr->getPrev();
+                        }
+                    }
+                }
+            }
+
             MirInstruction *after = curr->getNext();
             SourceReference *origRef = curr->getSourceRef();
             if (!select(ctx, curr))
@@ -195,7 +261,7 @@ void MirInstructionSelector::assignRegisterClasses(MirInstruction *inst)
             auto *mem = op->get<MirMemory>();
             if (mem)
             {
-                MirRegisterClass *addrClass = reqClass ? reqClass : defaultGpr;
+                MirRegisterClass *addrClass = defaultGpr ? defaultGpr : reqClass;
                 if (mem->getBase() && mem->getBase()->isVirtual() && !mem->getBase()->getRegClass() && addrClass)
                 {
                     mem->getBase()->setClass(addrClass);
@@ -209,6 +275,21 @@ void MirInstructionSelector::assignRegisterClasses(MirInstruction *inst)
     }
 }
 
+MirAddressingModeMatcher *MirInstructionSelector::resolveAddressingModeMatcher()
+{
+    if (m_addressingModeMatcher)
+        return m_addressingModeMatcher;
+    if (m_targetDesc)
+    {
+        if (auto *matcher = m_targetDesc->getAddressingModeMatcher())
+            return matcher;
+        if (!m_ownedMatcher)
+            m_ownedMatcher = m_targetDesc->createAddressingModeMatcher();
+        return m_ownedMatcher.get();
+    }
+    return nullptr;
+}
+
 /**
  * Asks the target addressing mode matcher to fold addrOp into a hardware addressing mode,
  * passing the selector as context so the matcher can inspect register definitions.
@@ -218,9 +299,7 @@ bool MirInstructionSelector::foldAddressingMode(MirBuilderContext *ctx,
                                                 MatchedAddressingMode &outMode,
                                                 MirInstruction *rootInst)
 {
-    MirAddressingModeMatcher *matcher = m_addressingModeMatcher
-            ? m_addressingModeMatcher
-            : (m_targetDesc ? m_targetDesc->getAddressingModeMatcher() : nullptr);
+    MirAddressingModeMatcher *matcher = resolveAddressingModeMatcher();
     if (!matcher)
         return false;
 

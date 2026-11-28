@@ -116,6 +116,8 @@ class MockInstructionSelector : public MirInstructionSelector
     // Selects a target instruction for inst, folding memory operands where possible.
     bool select(MirBuilderContext *ctx, MirInstruction *inst) override;
 
+    void onAddressingModeFolded(size_t foldedCount) override { m_foldedCount += foldedCount; }
+
     // Counters used by tests to assert how many instructions were selected/folded.
     size_t m_selectedCount{ 0 };
     size_t m_foldedCount{ 0 };

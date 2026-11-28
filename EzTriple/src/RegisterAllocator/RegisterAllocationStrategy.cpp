@@ -21,6 +21,7 @@
 #include "RegisterAllocator/MirRegisterAllocator.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory_resource>
@@ -39,6 +40,7 @@ struct LiveInterval
     uint32_t denseId{ 0 };
     uint32_t start{ kInvalidIdx };
     uint32_t end{ 0 };
+    double spillCost{ 0.0 };
     bool crossesCall{ false };
     bool spilled{ false };
     MirRegisterRef assignedPhys;
@@ -117,6 +119,8 @@ bool GraphColoringStrategy::allocate(MirFunction *func,
             raCtx->endIteration();
             return false;
         }
+
+        raCtx->m_cfg = cfgPass ? cfgPass->getResult() : nullptr;
 
         if (!regAllocator->buildInterferenceGraph(result, raCtx))
         {
@@ -270,6 +274,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
     std::pmr::vector<MirRegisterRef> regUniverse(&scratch);
     std::pmr::unordered_map<MirRegisterRef, uint32_t> regToIdx(&scratch);
     std::pmr::unordered_map<MirRegisterRef, MirInstruction *> definingInstMap(&scratch);
+    std::pmr::unordered_map<MirRegisterRef, size_t> defCount(&scratch);
 
     auto getOrAddReg = [&](const MirRegisterRef &ref) -> uint32_t
     {
@@ -294,7 +299,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 getOrAddReg(d);
                 if (d.isVirtual())
                 {
-                    definingInstMap.try_emplace(d, inst);
+                    defCount[d]++;
+                    definingInstMap[d] = inst;
                 }
             }
             inst->getUsedRegisters(uses);
@@ -439,6 +445,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
         const uint32_t bStart = blockRanges[bIdx].start;
         const uint32_t bEnd = blockRanges[bIdx].end;
         const bool hasInsts = !blockList[bIdx]->getInstructions().empty();
+        const size_t depth = cfg ? cfg->getLoopDepth(blockList[bIdx]->getId()) : 0;
+        const double weight = std::pow(10.0, static_cast<double>(std::min<size_t>(depth, 4)));
 
         if (hasInsts)
         {
@@ -451,14 +459,53 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             inst->getUsedRegisters(uses);
             for (const auto &u : uses)
             {
-                extendRange(regToIdx[u], instPos);
+                const uint32_t idx = regToIdx[u];
+                extendRange(idx, instPos);
+                intervals[idx].spillCost += weight;
             }
             inst->getDefinedRegisters(defs);
             for (const auto &d : defs)
             {
-                extendRange(regToIdx[d], instPos);
+                const uint32_t idx = regToIdx[d];
+                extendRange(idx, instPos);
+                intervals[idx].spillCost += weight;
             }
             ++instPos;
+        }
+    }
+
+    auto isSoundRematerializable = [&](const MirRegisterRef &regRef, MirRegister *vreg) -> bool
+    {
+        if (!vreg)
+            return false;
+        auto countIt = defCount.find(regRef);
+        if (countIt == defCount.end() || countIt->second != 1)
+            return false;
+
+        auto defIt = definingInstMap.find(regRef);
+        MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
+        if (!defInst || !regAllocator->isRematerializable(vreg, defInst))
+            return false;
+
+        defInst->getUsedRegisters(uses);
+        for (const auto &u : uses)
+        {
+            if (u.isVirtual())
+                return false;
+        }
+        return true;
+    };
+
+    for (const auto &[regRef, count] : defCount)
+    {
+        if (count != 1)
+            continue;
+        MirRegister *vreg = func->getRegisterInfo() ? func->getRegisterInfo()->getRegister(regRef.getId()) : nullptr;
+        if (!vreg)
+            vreg = ctx->getRegisterById(regRef.getId());
+        if (isSoundRematerializable(regRef, vreg))
+        {
+            intervals[regToIdx[regRef]].spillCost *= 0.5;
         }
     }
 
@@ -665,7 +712,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             continue;
         }
 
-        // Spill: check if an active interval in the same bank ends later than cur.
+        // Spill: prefer spilling lower-weight (outer) intervals over deeply nested loop intervals,
+        // breaking ties by choosing the active interval that ends latest.
         LiveInterval *spillCandidate = nullptr;
         for (LiveInterval *a : active)
         {
@@ -678,13 +726,17 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 continue;
             if (isFixedConflict(bank, a->assignedPhys.getId(), cur->start, cur->end))
                 continue;
-            if (!spillCandidate || a->end > spillCandidate->end)
+            if (!spillCandidate ||
+                a->spillCost < spillCandidate->spillCost ||
+                (a->spillCost == spillCandidate->spillCost && a->end > spillCandidate->end))
             {
                 spillCandidate = a;
             }
         }
 
-        if (spillCandidate && spillCandidate->end > cur->end)
+        if (spillCandidate &&
+            (spillCandidate->spillCost < cur->spillCost ||
+             (spillCandidate->spillCost == cur->spillCost && spillCandidate->end > cur->end)))
         {
             cur->assignedPhys = spillCandidate->assignedPhys;
             allocatedVRegs[cur->reg] = cur->assignedPhys;
@@ -772,6 +824,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
     if (!spilledVRegs.empty())
     {
         MirOperandBuilder opBuilder(ctx);
+        std::pmr::unordered_set<MirRegisterRef> rematSpilled(&scratch);
         for (auto &[spillRef, slotPtr] : spilledVRegs)
         {
             MirRegister *vreg = func->getRegisterInfo() ? func->getRegisterInfo()->getRegister(spillRef.getId()) : nullptr;
@@ -779,10 +832,12 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             {
                 vreg = ctx->getRegisterById(spillRef.getId());
             }
-            auto defIt = definingInstMap.find(spillRef);
-            MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
 
-            if (vreg && !regAllocator->isRematerializable(vreg, defInst))
+            if (isSoundRematerializable(spillRef, vreg))
+            {
+                rematSpilled.insert(spillRef);
+            }
+            else if (vreg)
             {
                 slotPtr = stackFrame->createStackSpill(vreg->getMirType());
                 analysisData->m_vregToLocation[spillRef.getId()] = {
@@ -802,6 +857,18 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             {
                 auto nextIt = std::next(it);
                 MirInstruction *inst = *it;
+
+                inst->getDefinedRegisters(defs);
+                if (defs.size() == 1 && defs[0].isVirtual() && rematSpilled.contains(defs[0]))
+                {
+                    auto defIt = definingInstMap.find(defs[0]);
+                    if (defIt != definingInstMap.end() && defIt->second == inst)
+                    {
+                        inst->eraseFromOwner();
+                        it = nextIt;
+                        continue;
+                    }
+                }
                 SourceReference *srcRef = inst->getSourceRef();
                 auto &operands = inst->getOperands();
 
@@ -921,7 +988,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     SpillTempState &state = cached->second;
                     auto defIt = definingInstMap.find(ref);
                     MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
-                    bool remat = regAllocator->isRematerializable(origReg, defInst);
+                    bool remat = rematSpilled.contains(ref);
                     StackFrameObject *slot = spilledVRegs[ref];
 
                     if (isRead && !state.reloaded)

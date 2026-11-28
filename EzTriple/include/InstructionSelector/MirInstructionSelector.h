@@ -3,6 +3,7 @@
 
 #include "InstructionSelector/MirAddressingModeMatcher.h"
 #include <list>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -109,6 +110,19 @@ class MirInstructionSelector
      */
     MirRegisterClass *findClass(std::string_view name);
 
+    /// Optional hook notified when selectBlock() folds addressing-mode instructions.
+    virtual void onAddressingModeFolded(size_t /*foldedCount*/) {}
+
+    /// Resolves the active addressing-mode matcher (per-worker override, TargetDesc singleton, or owned).
+    MirAddressingModeMatcher *resolveAddressingModeMatcher();
+
+    /// Transfers ownership of an addressing-mode matcher to this selector and activates it.
+    void setOwnedAddressingModeMatcher(std::unique_ptr<MirAddressingModeMatcher> matcher) noexcept
+    {
+        m_ownedMatcher = std::move(matcher);
+        m_addressingModeMatcher = m_ownedMatcher.get();
+    }
+
     TargetDesc *m_targetDesc{ nullptr };       ///< Target the selector is generating code for.
     MirBlock *m_currentBlock{ nullptr };       ///< Block currently being visited.
     MirFunction *m_currentFunction{ nullptr }; ///< Function currently being visited.
@@ -117,6 +131,7 @@ class MirInstructionSelector
     std::unordered_map<std::string_view, MirRegisterClass *> m_classLookup; ///< Cached class-name lookup.
     bool m_classLookupBuilt{ false };                                       ///< Whether the cache was built.
     class MirAddressingModeMatcher *m_addressingModeMatcher{ nullptr };     ///< Optional per-worker matcher override.
+    std::unique_ptr<MirAddressingModeMatcher> m_ownedMatcher;               ///< Lazily created fallback matcher.
 };
 
 #endif // EZTRIPLE_MIR_INSTRUCTION_SELECTOR_H

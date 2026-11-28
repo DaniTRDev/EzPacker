@@ -3,6 +3,7 @@
 #include "Block/MirBlock.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
+#include "Instruction/MirTargetInstructionDesc.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
 #include "Type/MirType.h"
@@ -23,16 +24,45 @@ bool X86_64RegisterAllocator::isInstructionDAlloc(MirInstruction *instr)
  */
 bool X86_64RegisterAllocator::isRematerializable(MirRegister *vreg, MirInstruction *definingInst)
 {
-    if (!definingInst)
+    (void)vreg;
+    if (!definingInst || definingInst->getOperands().size() < 2)
     {
         return false;
     }
 
-    if (definingInst->getOpCode() == MirInstructionOpCode::MOV && definingInst->getOperands().size() >= 2)
+    auto *srcOp = definingInst->getOperands()[1];
+    if (!srcOp)
     {
-        auto *srcOp = definingInst->getOperands()[1];
-        return srcOp &&
-                (srcOp->getType() == MirOperandType::Integer || srcOp->getType() == MirOperandType::FloatingPoint);
+        return false;
+    }
+
+    if (const MirTargetInstructionDesc *desc = definingInst->getTargetDesc())
+    {
+        switch (desc->getId())
+        {
+            case x86_64TargetInst::MOV8ri:
+            case x86_64TargetInst::MOV16ri:
+            case x86_64TargetInst::MOV32ri:
+            case x86_64TargetInst::MOV64ri:
+                return srcOp->getType() == MirOperandType::Integer;
+            case x86_64TargetInst::LEA64r:
+            {
+                auto *ref = srcOp->get<MirReference>();
+                return ref && (ref->isStackFrameObject() || ref->isGlobalVar());
+            }
+            default:
+                return false;
+        }
+    }
+
+    if (definingInst->getOpCode() == MirInstructionOpCode::MOV)
+    {
+        return srcOp->getType() == MirOperandType::Integer || srcOp->getType() == MirOperandType::FloatingPoint;
+    }
+    if (definingInst->getOpCode() == MirInstructionOpCode::MOV_ADDR)
+    {
+        auto *ref = srcOp->get<MirReference>();
+        return ref && (ref->isStackFrameObject() || ref->isGlobalVar());
     }
     return false;
 }
