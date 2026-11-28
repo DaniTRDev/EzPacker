@@ -84,6 +84,8 @@ void LivenessAnalysisPass::reset()
     m_result.m_use.clear();
     m_result.m_liveIn.clear();
     m_result.m_liveOut.clear();
+    m_result.m_functionData.clear();
+    m_result.m_blockToFuncId.clear();
 }
 
 /**
@@ -123,19 +125,40 @@ bool LivenessAnalysisPass::computeGlobalLiveness(MirFunction *func, CodeFlowResu
     if (!func || !cfg)
         return false;
 
+    const MirId funcId = func->getId();
     const auto &blocks = func->getBlocks();
     const size_t numBlocks = blocks.size();
+
+    // Clear any prior compact or legacy entries for this function before any early return
+    // so recomputeForFunction across spill iterations never leaks stale bits.
+    if (auto prevIt = m_result.m_functionData.find(funcId); prevIt != m_result.m_functionData.end())
+    {
+        for (const auto &[oldBlockId, oldIdx] : prevIt->second.m_blockIdToIdx)
+        {
+            m_result.m_blockToFuncId.erase(oldBlockId);
+            if (!m_result.m_def.empty())
+                m_result.m_def.erase(oldBlockId);
+            if (!m_result.m_use.empty())
+                m_result.m_use.erase(oldBlockId);
+            if (!m_result.m_liveIn.empty())
+                m_result.m_liveIn.erase(oldBlockId);
+            if (!m_result.m_liveOut.empty())
+                m_result.m_liveOut.erase(oldBlockId);
+        }
+        m_result.m_functionData.erase(prevIt);
+    }
+
     if (numBlocks == 0)
         return true;
 
     // Function-scoped scratch arena for all ephemeral bitsets, maps, and CFG indices;
-    // m_result (m_def, m_use, m_liveIn, m_liveOut) remains in m_arena.
+    // FunctionLivenessData remains in m_arena.
     std::array<std::byte, 32 * 1024> scratchBuf;
     std::pmr::monotonic_buffer_resource scratchArena(
             scratchBuf.data(), scratchBuf.size(), std::pmr::new_delete_resource());
 
     // -------------------------------------------------------------------------
-    // 1. Assign Contiguous [0, numBlocks) Indices to Basic Blocks & Clear Prior Results
+    // 1. Assign Contiguous [0, numBlocks) Indices to Basic Blocks
     // -------------------------------------------------------------------------
     std::pmr::vector<const MirBlock *> blockList(&scratchArena);
     blockList.reserve(numBlocks);
@@ -148,206 +171,266 @@ bool LivenessAnalysisPass::computeGlobalLiveness(MirFunction *func, CodeFlowResu
         blockList.push_back(block);
         MirId bId = block->getId();
         blockIdToDenseIdx.emplace(bId, bIdx++);
+        m_result.m_blockToFuncId[bId] = funcId;
 
-        // Clear any stale entries from previous spill iterations before any early return.
-        m_result.m_def.try_emplace(bId, std::pmr::unordered_set<MirRegisterRef>(m_arena)).first->second.clear();
-        m_result.m_use.try_emplace(bId, std::pmr::unordered_set<MirRegisterRef>(m_arena)).first->second.clear();
-        m_result.m_liveIn.try_emplace(bId, std::pmr::unordered_set<MirRegisterRef>(m_arena)).first->second.clear();
-        m_result.m_liveOut.try_emplace(bId, std::pmr::unordered_set<MirRegisterRef>(m_arena)).first->second.clear();
-    }
-
-    const auto *regInfo = func->getRegisterInfo();
-
-    // -------------------------------------------------------------------------
-    // 2. Compute Exact Block-Local Def / Use Sets (Upward Exposed Uses)
-    // -------------------------------------------------------------------------
-    for (size_t i = 0; i < numBlocks; ++i)
-    {
-        const MirBlock *block = blockList[i];
-        MirId blockId = block->getId();
-        auto &defSet = m_result.m_def[blockId];
-        auto &useSet = m_result.m_use[blockId];
-
-        std::pmr::vector<MirRegisterRef> readRegs(&scratchArena);
-        std::pmr::vector<MirRegisterRef> writtenRegs(&scratchArena);
-
-        for (const MirInstruction *instr : block->getInstructions())
-        {
-            // Upward-exposed use: register read before defined in this block
-            instr->getUsedRegisters(readRegs);
-            for (const auto &reg : readRegs)
-            {
-                if (!defSet.contains(reg))
-                    useSet.insert(reg);
-            }
-
-            // Defs kill upward uses for subsequent instructions
-            instr->getDefinedRegisters(writtenRegs);
-            for (const auto &reg : writtenRegs)
-            {
-                defSet.insert(reg);
-            }
-        }
+        if (!m_result.m_def.empty())
+            m_result.m_def.erase(bId);
+        if (!m_result.m_use.empty())
+            m_result.m_use.erase(bId);
+        if (!m_result.m_liveIn.empty())
+            m_result.m_liveIn.erase(bId);
+        if (!m_result.m_liveOut.empty())
+            m_result.m_liveOut.erase(bId);
     }
 
     // -------------------------------------------------------------------------
-    // 3. Build Global Register Universe
+    // 2. Index All Registers in Function into Scratch Universe
     // -------------------------------------------------------------------------
-    std::pmr::vector<MirRegisterRef> globalRegUniverse(&scratchArena);
-    std::pmr::unordered_map<MirRegisterRef, uint32_t> globalRegToIdx(&scratchArena);
+    std::pmr::vector<MirRegisterRef> tempRegUniverse(&scratchArena);
+    std::pmr::unordered_map<MirRegisterRef, uint32_t> tempRegToIdx(&scratchArena);
+    std::pmr::vector<MirRegisterRef> readRegs(&scratchArena);
+    std::pmr::vector<MirRegisterRef> writtenRegs(&scratchArena);
 
-    auto getOrAddGlobalReg = [&](const MirRegisterRef &reg) -> uint32_t
+    auto getOrAddTempReg = [&](const MirRegisterRef &reg) -> uint32_t
     {
-        auto [it, inserted] = globalRegToIdx.emplace(reg, static_cast<uint32_t>(globalRegUniverse.size()));
+        auto [it, inserted] = tempRegToIdx.emplace(reg, static_cast<uint32_t>(tempRegUniverse.size()));
         if (inserted)
-            globalRegUniverse.push_back(reg);
+            tempRegUniverse.push_back(reg);
         return it->second;
     };
 
-    // Upward-exposed uses are live-in across block boundaries
     for (size_t i = 0; i < numBlocks; ++i)
     {
-        MirId blockId = blockList[i]->getId();
-        for (const auto &reg : m_result.m_use[blockId])
+        for (const MirInstruction *instr : blockList[i]->getInstructions())
         {
-            getOrAddGlobalReg(reg);
+            instr->getUsedRegisters(readRegs);
+            for (const auto &reg : readRegs)
+                getOrAddTempReg(reg);
+
+            instr->getDefinedRegisters(writtenRegs);
+            for (const auto &reg : writtenRegs)
+                getOrAddTempReg(reg);
         }
     }
 
-    // Registers defined in one block and used in another
+    const size_t totalRegs = tempRegUniverse.size();
+
+    // -------------------------------------------------------------------------
+    // 3. Compute Block-Local Def / Upward-Exposed Use BitSets (No unordered_set)
+    // -------------------------------------------------------------------------
+    std::pmr::vector<DenseBitSet> tempDefBits(&scratchArena);
+    std::pmr::vector<DenseBitSet> tempUseBits(&scratchArena);
+    tempDefBits.reserve(numBlocks);
+    tempUseBits.reserve(numBlocks);
+    for (size_t i = 0; i < numBlocks; ++i)
+    {
+        tempDefBits.emplace_back(totalRegs);
+        tempUseBits.emplace_back(totalRegs);
+    }
+
+    DenseBitSet isCrossBlock(totalRegs, &scratchArena);
+    for (size_t i = 0; i < numBlocks; ++i)
+    {
+        auto &defBits = tempDefBits[i];
+        auto &useBits = tempUseBits[i];
+
+        for (const MirInstruction *instr : blockList[i]->getInstructions())
+        {
+            instr->getUsedRegisters(readRegs);
+            for (const auto &reg : readRegs)
+            {
+                const uint32_t rIdx = tempRegToIdx.at(reg);
+                if (!defBits.test(rIdx))
+                {
+                    useBits.set(rIdx);
+                    isCrossBlock.set(rIdx);
+                }
+            }
+
+            instr->getDefinedRegisters(writtenRegs);
+            for (const auto &reg : writtenRegs)
+            {
+                const uint32_t rIdx = tempRegToIdx.at(reg);
+                defBits.set(rIdx);
+            }
+        }
+    }
+
+    // Identify defs that are physical or used outside their defining block.
+    const auto *regInfo = func->getRegisterInfo();
     if (regInfo)
     {
         for (size_t i = 0; i < numBlocks; ++i)
         {
-            MirId blockId = blockList[i]->getId();
-            for (const auto &reg : m_result.m_def[blockId])
-            {
-                if (!reg.isVirtual())
-                {
-                    getOrAddGlobalReg(reg);
-                    continue;
-                }
-
-                auto usesOpt = regInfo->getUses(reg.getId());
-                if (usesOpt && !usesOpt->empty())
-                {
-                    for (const auto &use : *usesOpt)
+            tempDefBits[i].forEachSetBit(
+                    [&](size_t rIdx)
                     {
-                        if (use.m_userInst && use.m_userInst->getOwner() != blockList[i])
+                        if (isCrossBlock.test(rIdx))
+                            return;
+                        const MirRegisterRef &reg = tempRegUniverse[rIdx];
+                        if (!reg.isVirtual())
                         {
-                            getOrAddGlobalReg(reg);
-                            break;
+                            isCrossBlock.set(rIdx);
+                            return;
                         }
-                    }
-                }
-            }
+                        auto usesOpt = regInfo->getUses(reg.getId());
+                        if (usesOpt && !usesOpt->empty())
+                        {
+                            for (const auto &use : *usesOpt)
+                            {
+                                if (use.m_userInst && use.m_userInst->getOwner() != blockList[i])
+                                {
+                                    isCrossBlock.set(rIdx);
+                                    return;
+                                }
+                            }
+                        }
+                    });
         }
     }
 
-    const size_t numGlobalBits = globalRegUniverse.size();
-    if (numGlobalBits == 0)
+    // -------------------------------------------------------------------------
+    // 4. Partition Register Universe: [0, numGlobalRegs) Global, [numGlobalRegs, totalRegs) Local
+    // -------------------------------------------------------------------------
+    auto [fnIt, _] = m_result.m_functionData.try_emplace(funcId, m_arena);
+    FunctionLivenessData &fnData = fnIt->second;
+    fnData.m_funcId = funcId;
+    fnData.m_regUniverse.reserve(totalRegs);
+    fnData.m_regToIdx.reserve(totalRegs * 2);
+    fnData.m_blockIdToIdx.reserve(numBlocks * 2);
+    for (size_t i = 0; i < numBlocks; ++i)
+    {
+        fnData.m_blockIdToIdx.emplace(blockList[i]->getId(), static_cast<uint32_t>(i));
+    }
+
+    std::pmr::vector<uint32_t> tempToFinalIdx(totalRegs, 0, &scratchArena);
+    for (size_t rIdx = 0; rIdx < totalRegs; ++rIdx)
+    {
+        if (isCrossBlock.test(rIdx))
+        {
+            const uint32_t finalIdx = static_cast<uint32_t>(fnData.m_regUniverse.size());
+            tempToFinalIdx[rIdx] = finalIdx;
+            fnData.m_regUniverse.push_back(tempRegUniverse[rIdx]);
+            fnData.m_regToIdx.emplace(tempRegUniverse[rIdx], finalIdx);
+        }
+    }
+    const size_t numGlobalRegs = fnData.m_regUniverse.size();
+    fnData.m_numGlobalRegs = numGlobalRegs;
+
+    for (size_t rIdx = 0; rIdx < totalRegs; ++rIdx)
+    {
+        if (!isCrossBlock.test(rIdx))
+        {
+            const uint32_t finalIdx = static_cast<uint32_t>(fnData.m_regUniverse.size());
+            tempToFinalIdx[rIdx] = finalIdx;
+            fnData.m_regUniverse.push_back(tempRegUniverse[rIdx]);
+            fnData.m_regToIdx.emplace(tempRegUniverse[rIdx], finalIdx);
+        }
+    }
+
+    fnData.m_defBits.reserve(numBlocks);
+    fnData.m_useBits.reserve(numBlocks);
+    fnData.m_liveInBits.reserve(numBlocks);
+    fnData.m_liveOutBits.reserve(numBlocks);
+
+    std::pmr::vector<DenseBitSet> globalDefBits(&scratchArena);
+    std::pmr::vector<DenseBitSet> globalUseBits(&scratchArena);
+    globalDefBits.reserve(numBlocks);
+    globalUseBits.reserve(numBlocks);
+
+    for (size_t i = 0; i < numBlocks; ++i)
+    {
+        fnData.m_defBits.emplace_back(totalRegs);
+        fnData.m_useBits.emplace_back(totalRegs);
+        fnData.m_liveInBits.emplace_back(numGlobalRegs);
+        fnData.m_liveOutBits.emplace_back(numGlobalRegs);
+
+        globalDefBits.emplace_back(numGlobalRegs);
+        globalUseBits.emplace_back(numGlobalRegs);
+
+        tempDefBits[i].forEachSetBit(
+                [&](size_t tempIdx)
+                {
+                    const uint32_t finalIdx = tempToFinalIdx[tempIdx];
+                    fnData.m_defBits[i].set(finalIdx);
+                    if (finalIdx < numGlobalRegs)
+                        globalDefBits[i].set(finalIdx);
+                });
+
+        tempUseBits[i].forEachSetBit(
+                [&](size_t tempIdx)
+                {
+                    const uint32_t finalIdx = tempToFinalIdx[tempIdx];
+                    fnData.m_useBits[i].set(finalIdx);
+                    if (finalIdx < numGlobalRegs)
+                        globalUseBits[i].set(finalIdx);
+                });
+    }
+
+    if (numGlobalRegs == 0)
         return true;
 
     // -------------------------------------------------------------------------
-    // 4. Populate Compact Global Def/Use BitSets
-    // -------------------------------------------------------------------------
-    std::pmr::vector<DenseBitSet> globalDefBits(&scratchArena);
-    std::pmr::vector<DenseBitSet> globalUseBits(&scratchArena);
-    std::pmr::vector<DenseBitSet> globalLiveInBits(&scratchArena);
-    std::pmr::vector<DenseBitSet> globalLiveOutBits(&scratchArena);
-
-    globalDefBits.reserve(numBlocks);
-    globalUseBits.reserve(numBlocks);
-    globalLiveInBits.reserve(numBlocks);
-    globalLiveOutBits.reserve(numBlocks);
-
-    for (size_t i = 0; i < numBlocks; ++i)
-    {
-        globalDefBits.emplace_back(numGlobalBits);
-        globalUseBits.emplace_back(numGlobalBits);
-        globalLiveInBits.emplace_back(numGlobalBits);
-        globalLiveOutBits.emplace_back(numGlobalBits);
-
-        MirId blockId = blockList[i]->getId();
-
-        for (const auto &reg : m_result.m_def[blockId])
-        {
-            auto it = globalRegToIdx.find(reg);
-            if (it != globalRegToIdx.end())
-                globalDefBits[i].set(it->second);
-        }
-
-        for (const auto &reg : m_result.m_use[blockId])
-        {
-            auto it = globalRegToIdx.find(reg);
-            if (it != globalRegToIdx.end())
-                globalUseBits[i].set(it->second);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 5. Flatten CFG Successor Indices
+    // 5. Build Dense CFG Successors & Predecessors
     // -------------------------------------------------------------------------
     std::pmr::vector<std::pmr::vector<uint32_t>> denseSuccessors(numBlocks, &scratchArena);
+    std::pmr::vector<std::pmr::vector<uint32_t>> densePredecessors(numBlocks, &scratchArena);
     for (size_t i = 0; i < numBlocks; ++i)
     {
         MirId blockId = blockList[i]->getId();
-
         const std::span<const MirId> successors = cfg->getSuccessors(blockId);
         denseSuccessors[i].reserve(successors.size());
         for (MirId succId : successors)
         {
             auto succIt = blockIdToDenseIdx.find(succId);
             if (succIt != blockIdToDenseIdx.end())
-                denseSuccessors[i].push_back(succIt->second);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // 6. Fixed-Point Solver Loop (Backwards CFG Iteration)
-    // -------------------------------------------------------------------------
-    bool changed = true;
-    while (changed)
-    {
-        changed = false;
-
-        for (int64_t i = static_cast<int64_t>(numBlocks) - 1; i >= 0; --i)
-        {
-            auto &liveOut = globalLiveOutBits[i];
-            auto &liveIn = globalLiveInBits[i];
-
-            // LiveOut[B] = Union of LiveIn[S] for all Successors S
-            for (uint32_t succIdx : denseSuccessors[i])
             {
-                if (liveOut.unionWith(globalLiveInBits[succIdx]))
-                    changed = true;
+                const uint32_t sIdx = succIt->second;
+                denseSuccessors[i].push_back(sIdx);
+                densePredecessors[sIdx].push_back(static_cast<uint32_t>(i));
             }
-
-            // LiveIn[B] = Use[B] | (LiveOut[B] & ~Def[B])
-            if (liveIn.computeLiveIn(globalUseBits[i], liveOut, globalDefBits[i]))
-                changed = true;
         }
     }
 
     // -------------------------------------------------------------------------
-    // 7. Materialize Global LiveIn / LiveOut Sets
+    // 6. Backward Worklist Solver
     // -------------------------------------------------------------------------
-    for (size_t i = 0; i < numBlocks; ++i)
+    std::pmr::vector<uint32_t> worklist(&scratchArena);
+    worklist.reserve(numBlocks * 2);
+    DenseBitSet inWorklist(numBlocks, &scratchArena);
+    for (uint32_t i = 0; i < static_cast<uint32_t>(numBlocks); ++i)
     {
-        MirId blockId = blockList[i]->getId();
-        auto &inSet = m_result.m_liveIn[blockId];
-        auto &outSet = m_result.m_liveOut[blockId];
+        worklist.push_back(i);
+        inWorklist.set(i);
+    }
 
-        const auto &inBits = globalLiveInBits[i];
-        const auto &outBits = globalLiveOutBits[i];
+    while (!worklist.empty())
+    {
+        const uint32_t b = worklist.back();
+        worklist.pop_back();
+        inWorklist.clearBit(b);
 
-        if (const size_t inPop = inBits.count(); inPop > 0)
-            inSet.reserve(inPop);
-        if (const size_t outPop = outBits.count(); outPop > 0)
-            outSet.reserve(outPop);
+        auto &liveOut = fnData.m_liveOutBits[b];
+        auto &liveIn = fnData.m_liveInBits[b];
 
-        inBits.forEachSetBit([&](size_t bit) { inSet.insert(globalRegUniverse[bit]); });
-        outBits.forEachSetBit([&](size_t bit) { outSet.insert(globalRegUniverse[bit]); });
+        // LiveOut[B] = Union of LiveIn[S] for all Successors S
+        for (uint32_t succIdx : denseSuccessors[b])
+        {
+            liveOut.unionWith(fnData.m_liveInBits[succIdx]);
+        }
+
+        // LiveIn[B] = Use[B] | (LiveOut[B] & ~Def[B])
+        if (liveIn.computeLiveIn(globalUseBits[b], liveOut, globalDefBits[b]))
+        {
+            for (uint32_t predIdx : densePredecessors[b])
+            {
+                if (!inWorklist.test(predIdx))
+                {
+                    inWorklist.set(predIdx);
+                    worklist.push_back(predIdx);
+                }
+            }
+        }
     }
 
     return true;
@@ -365,8 +448,41 @@ void LivenessAnalysisPass::printResult()
 
     const auto *res = getResult();
     auto log = diag->trace(getName(), "Final Liveness Analysis");
-    log.appendNote("Def\n{}", printMirRegMap(m_ctx, res->m_def));
-    log.appendNote("Use\n{}", printMirRegMap(m_ctx, res->m_use));
-    log.appendNote("LiveIn\n{}", printMirRegMap(m_ctx, res->m_liveIn));
-    log.appendNote("LiveOut\n{}", printMirRegMap(m_ctx, res->m_liveOut));
+
+    if (res->m_functionData.empty())
+    {
+        log.appendNote("Def\n{}", printMirRegMap(m_ctx, res->m_def));
+        log.appendNote("Use\n{}", printMirRegMap(m_ctx, res->m_use));
+        log.appendNote("LiveIn\n{}", printMirRegMap(m_ctx, res->m_liveIn));
+        log.appendNote("LiveOut\n{}", printMirRegMap(m_ctx, res->m_liveOut));
+        return;
+    }
+
+    auto formatKind = [&](const char *title, auto fn)
+    {
+        std::string out;
+        for (const auto &[funcId, fnData] : res->m_functionData)
+        {
+            for (const auto &[blockId, bIdx] : fnData.m_blockIdToIdx)
+            {
+                MirBlock *block = m_ctx->getBlockById(blockId);
+                out += MirPrinter::printToString(block, MirPrinterDetail::General);
+                bool any = false;
+                fn(blockId,
+                   [&](const MirRegisterRef &reg)
+                   {
+                       any = true;
+                       out += "\t" + MirPrinter::printToString(reg) + "\n";
+                   });
+                if (!any)
+                    out += "\tempty\n";
+            }
+        }
+        log.appendNote("{}\n{}", title, out);
+    };
+
+    formatKind("Def", [&](MirId bId, auto &&cb) { res->forEachDef(bId, cb); });
+    formatKind("Use", [&](MirId bId, auto &&cb) { res->forEachUse(bId, cb); });
+    formatKind("LiveIn", [&](MirId bId, auto &&cb) { res->forEachLiveIn(bId, cb); });
+    formatKind("LiveOut", [&](MirId bId, auto &&cb) { res->forEachLiveOut(bId, cb); });
 }

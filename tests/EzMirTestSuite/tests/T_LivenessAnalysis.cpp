@@ -40,20 +40,10 @@ namespace
 {
 
 /**
- * Checks whether a given virtual register ID is present or absent in a per-block register set map.
+ * Formats an assertion result for register membership in a per-block liveness set.
  */
-::testing::AssertionResult CheckSet(const std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirRegisterRef>> *map,
-                                    size_t blockId,
-                                    size_t regId,
-                                    bool expected,
-                                    const char *setName)
+::testing::AssertionResult CheckMembership(bool contains, size_t blockId, size_t regId, bool expected, const char *setName)
 {
-    if (!map)
-        return ::testing::AssertionFailure() << "Map pointer is null";
-
-    auto it = map->find(blockId);
-    bool contains = (it != map->end() && it->second.contains(MirRegisterRef::vreg(regId)));
-
     if (contains != expected)
     {
         return ::testing::AssertionFailure()
@@ -70,7 +60,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_def, blockId, regId, true, "DEF");
+    return CheckMembership(res->isDef(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "DEF");
 }
 
 /**
@@ -80,7 +70,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_def, blockId, regId, false, "DEF");
+    return CheckMembership(res->isDef(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "DEF");
 }
 
 /**
@@ -90,7 +80,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_use, blockId, regId, true, "USE");
+    return CheckMembership(res->isUse(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "USE");
 }
 
 /**
@@ -100,7 +90,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_use, blockId, regId, false, "USE");
+    return CheckMembership(res->isUse(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "USE");
 }
 
 /**
@@ -110,7 +100,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveIn, blockId, regId, true, "LIVE-IN");
+    return CheckMembership(res->isLiveIn(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "LIVE-IN");
 }
 
 /**
@@ -120,7 +110,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveIn, blockId, regId, false, "LIVE-IN");
+    return CheckMembership(res->isLiveIn(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "LIVE-IN");
 }
 
 /**
@@ -130,7 +120,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveOut, blockId, regId, true, "LIVE-OUT");
+    return CheckMembership(res->isLiveOut(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "LIVE-OUT");
 }
 
 /**
@@ -140,7 +130,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveOut, blockId, regId, false, "LIVE-OUT");
+    return CheckMembership(res->isLiveOut(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "LIVE-OUT");
 }
 
 /**
@@ -152,15 +142,8 @@ HasLiveCounts(const LivenessResult *res, size_t blockId, size_t expectedIn, size
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
 
-    size_t actualIn = 0, actualOut = 0;
-
-    auto itIn = res->m_liveIn.find(blockId);
-    if (itIn != res->m_liveIn.end())
-        actualIn = itIn->second.size();
-
-    auto itOut = res->m_liveOut.find(blockId);
-    if (itOut != res->m_liveOut.end())
-        actualOut = itOut->second.size();
+    size_t actualIn = res->liveInCount(blockId);
+    size_t actualOut = res->liveOutCount(blockId);
 
     if (actualIn != expectedIn || actualOut != expectedOut)
     {
@@ -588,12 +571,18 @@ TEST_F(LivenessAnalysisTest, TestRecomputeForFunctionClearsStaleStateAndHandlesN
     eraseAll(exitBlock);
 
     EXPECT_TRUE(livenessPass->recomputeForFunction(getTestFunc(), cfg));
-    EXPECT_TRUE(res->m_def[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_use[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveIn[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveOut[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_def[exitBlock->getId()].empty());
-    EXPECT_TRUE(res->m_use[exitBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveIn[exitBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveOut[exitBlock->getId()].empty());
+    auto countSet = [](auto &&forEachFn, MirId bId)
+    {
+        size_t c = 0;
+        forEachFn(bId, [&](const MirRegisterRef &) { ++c; });
+        return c;
+    };
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachDef(b, fn); }, entryBlock->getId()), 0U);
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachUse(b, fn); }, entryBlock->getId()), 0U);
+    EXPECT_EQ(res->liveInCount(entryBlock->getId()), 0U);
+    EXPECT_EQ(res->liveOutCount(entryBlock->getId()), 0U);
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachDef(b, fn); }, exitBlock->getId()), 0U);
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachUse(b, fn); }, exitBlock->getId()), 0U);
+    EXPECT_EQ(res->liveInCount(exitBlock->getId()), 0U);
+    EXPECT_EQ(res->liveOutCount(exitBlock->getId()), 0U);
 }

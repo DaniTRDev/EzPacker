@@ -752,11 +752,11 @@ TEST_F(MirRegisterAllocatorTest, TestRecomputeForFunctionPreservesOtherFunctionL
     LivenessResult *livenessRes = passManager.getAnalysis<LivenessAnalysisPass>(ctx)->getResult();
 
     size_t entryBId = funcB->getEntryPoint()->getId();
-    ASSERT_TRUE(livenessRes->m_def[entryBId].contains(b0->getRef()));
+    ASSERT_TRUE(livenessRes->isDef(entryBId, b0->getRef()));
 
     // Recomputing liveness for funcA must preserve funcB's liveness entries
     EXPECT_TRUE(livenessPass->recomputeForFunction(funcA, cfg));
-    EXPECT_TRUE(livenessRes->m_def[entryBId].contains(b0->getRef()));
+    EXPECT_TRUE(livenessRes->isDef(entryBId, b0->getRef()));
 
     // Full MirRegisterAllocatorPass run on module with passManager
     auto *allocPass = passManager.addPass<MirRegisterAllocatorPass>(ctx, getTargetDesc(), true);
