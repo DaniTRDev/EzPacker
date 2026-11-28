@@ -40,20 +40,10 @@ namespace
 {
 
 /**
- * Checks whether a given virtual register ID is present or absent in a per-block register set map.
+ * Formats an assertion result for register membership in a per-block liveness set.
  */
-::testing::AssertionResult CheckSet(const std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirRegisterRef>> *map,
-                                    size_t blockId,
-                                    size_t regId,
-                                    bool expected,
-                                    const char *setName)
+::testing::AssertionResult CheckMembership(bool contains, size_t blockId, size_t regId, bool expected, const char *setName)
 {
-    if (!map)
-        return ::testing::AssertionFailure() << "Map pointer is null";
-
-    auto it = map->find(blockId);
-    bool contains = (it != map->end() && it->second.contains(MirRegisterRef::vreg(regId)));
-
     if (contains != expected)
     {
         return ::testing::AssertionFailure()
@@ -70,7 +60,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_def, blockId, regId, true, "DEF");
+    return CheckMembership(res->isDef(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "DEF");
 }
 
 /**
@@ -80,7 +70,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_def, blockId, regId, false, "DEF");
+    return CheckMembership(res->isDef(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "DEF");
 }
 
 /**
@@ -90,7 +80,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_use, blockId, regId, true, "USE");
+    return CheckMembership(res->isUse(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "USE");
 }
 
 /**
@@ -100,7 +90,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_use, blockId, regId, false, "USE");
+    return CheckMembership(res->isUse(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "USE");
 }
 
 /**
@@ -110,7 +100,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveIn, blockId, regId, true, "LIVE-IN");
+    return CheckMembership(res->isLiveIn(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "LIVE-IN");
 }
 
 /**
@@ -120,7 +110,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveIn, blockId, regId, false, "LIVE-IN");
+    return CheckMembership(res->isLiveIn(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "LIVE-IN");
 }
 
 /**
@@ -130,7 +120,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveOut, blockId, regId, true, "LIVE-OUT");
+    return CheckMembership(res->isLiveOut(blockId, MirRegisterRef::vreg(regId)), blockId, regId, true, "LIVE-OUT");
 }
 
 /**
@@ -140,7 +130,7 @@ namespace
 {
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
-    return CheckSet(&res->m_liveOut, blockId, regId, false, "LIVE-OUT");
+    return CheckMembership(res->isLiveOut(blockId, MirRegisterRef::vreg(regId)), blockId, regId, false, "LIVE-OUT");
 }
 
 /**
@@ -152,15 +142,8 @@ HasLiveCounts(const LivenessResult *res, size_t blockId, size_t expectedIn, size
     if (!res)
         return ::testing::AssertionFailure() << "LivenessResult is null";
 
-    size_t actualIn = 0, actualOut = 0;
-
-    auto itIn = res->m_liveIn.find(blockId);
-    if (itIn != res->m_liveIn.end())
-        actualIn = itIn->second.size();
-
-    auto itOut = res->m_liveOut.find(blockId);
-    if (itOut != res->m_liveOut.end())
-        actualOut = itOut->second.size();
+    size_t actualIn = res->liveInCount(blockId);
+    size_t actualOut = res->liveOutCount(blockId);
 
     if (actualIn != expectedIn || actualOut != expectedOut)
     {
@@ -588,12 +571,173 @@ TEST_F(LivenessAnalysisTest, TestRecomputeForFunctionClearsStaleStateAndHandlesN
     eraseAll(exitBlock);
 
     EXPECT_TRUE(livenessPass->recomputeForFunction(getTestFunc(), cfg));
-    EXPECT_TRUE(res->m_def[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_use[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveIn[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveOut[entryBlock->getId()].empty());
-    EXPECT_TRUE(res->m_def[exitBlock->getId()].empty());
-    EXPECT_TRUE(res->m_use[exitBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveIn[exitBlock->getId()].empty());
-    EXPECT_TRUE(res->m_liveOut[exitBlock->getId()].empty());
+    auto countSet = [](auto &&forEachFn, MirId bId)
+    {
+        size_t c = 0;
+        forEachFn(bId, [&](const MirRegisterRef &) { ++c; });
+        return c;
+    };
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachDef(b, fn); }, entryBlock->getId()), 0U);
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachUse(b, fn); }, entryBlock->getId()), 0U);
+    EXPECT_EQ(res->liveInCount(entryBlock->getId()), 0U);
+    EXPECT_EQ(res->liveOutCount(entryBlock->getId()), 0U);
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachDef(b, fn); }, exitBlock->getId()), 0U);
+    EXPECT_EQ(countSet([&](MirId b, auto &&fn) { res->forEachUse(b, fn); }, exitBlock->getId()), 0U);
+    EXPECT_EQ(res->liveInCount(exitBlock->getId()), 0U);
+    EXPECT_EQ(res->liveOutCount(exitBlock->getId()), 0U);
+}
+
+/**
+ * Verifies recomputeForFunction() when the register universe grows across >64 registers
+ * (crossing DenseBitSet word boundaries) and verifies materializeLegacySets() idempotence
+ * and stale-entry cleanup.
+ */
+TEST_F(LivenessAnalysisTest, TestRecomputeExpandingUniverseAndMaterializeLegacySets)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirBlockBuilder blockBuilder(ctx, getTestFunc());
+    MirOperandBuilder opBuilder(ctx);
+
+    MirBlock *entryBlock = getTestFunc()->getEntryPoint();
+    MirBlock *exitBlock = blockBuilder.build(nullptr, "exit_expand");
+
+    MirRegister *v0 = createInt32Reg("v0");
+    MirInteger *imm1 = opBuilder.buildInt(getTypeTable()->i32(), FlexInt(1));
+
+    {
+        MirInstructionBuilder eb(ctx, entryBlock, InsertionType::Append, entryBlock->end());
+        eb.MOV(v0, imm1);
+        eb.JMP(opBuilder.buildRef(exitBlock));
+    }
+    {
+        MirInstructionBuilder xb(ctx, exitBlock, InsertionType::Append, exitBlock->end());
+        xb.RET(v0);
+    }
+
+    getPassManager()->addPass<CodeFlowAnalysisPass>(ctx);
+    auto *livenessPass = getPassManager()->addPass<LivenessAnalysisPass>(ctx);
+    CodeFlowResult *cfg = getPassManager()->getAnalysis<CodeFlowAnalysisPass>(ctx)->getResult();
+    LivenessResult *res = getPassManager()->getAnalysis<LivenessAnalysisPass>(ctx)->getResult();
+
+    res->materializeLegacySets();
+    ASSERT_TRUE(res->m_liveOut[entryBlock->getId()].contains(v0->getRegId()));
+    ASSERT_TRUE(res->m_liveIn[exitBlock->getId()].contains(v0->getRegId()));
+
+    // Mutate function to introduce 70 new cross-block registers (crossing 64-bit word boundary).
+    auto eraseAll = [&](MirBlock *blk)
+    {
+        auto &insts = blk->getInstructions();
+        while (!insts.empty())
+        {
+            MirInstruction *inst = *insts.begin();
+            MirInstructionBuilder(ctx, inst, InsertionType::InsertBefore).erase(inst);
+        }
+    };
+    eraseAll(entryBlock);
+    eraseAll(exitBlock);
+
+    std::vector<MirRegister *> extraRegs;
+    for (int i = 0; i < 70; ++i)
+    {
+        extraRegs.push_back(createInt32Reg("exp_" + std::to_string(i)));
+    }
+    {
+        MirInstructionBuilder eb(ctx, entryBlock, InsertionType::Append, entryBlock->end());
+        for (MirRegister *r : extraRegs)
+        {
+            eb.MOV(r, imm1);
+        }
+        eb.JMP(opBuilder.buildRef(exitBlock));
+    }
+    {
+        MirInstructionBuilder xb(ctx, exitBlock, InsertionType::Append, exitBlock->end());
+        MirRegister *acc = createInt32Reg("acc");
+        xb.MOV(acc, imm1);
+        for (MirRegister *r : extraRegs)
+        {
+            xb.ADD(acc, acc, r);
+        }
+        xb.RET(acc);
+    }
+
+    ASSERT_TRUE(livenessPass->recomputeForFunction(getTestFunc(), cfg));
+
+    // Legacy map should have been cleared for this function's blocks on recompute.
+    EXPECT_FALSE(res->m_liveOut.contains(entryBlock->getId()));
+    EXPECT_FALSE(res->isLiveOut(entryBlock->getId(), v0->getRegId()));
+    for (MirRegister *r : extraRegs)
+    {
+        EXPECT_TRUE(res->isLiveOut(entryBlock->getId(), r->getRegId()));
+        EXPECT_TRUE(res->isLiveIn(exitBlock->getId(), r->getRegId()));
+    }
+
+    // Call materializeLegacySets() twice to verify idempotence and stale-entry cleanup.
+    res->materializeLegacySets();
+    res->materializeLegacySets();
+    EXPECT_FALSE(res->m_liveOut[entryBlock->getId()].contains(v0->getRegId()));
+    EXPECT_EQ(res->m_liveOut[entryBlock->getId()].size(), 70U);
+    EXPECT_EQ(res->m_liveIn[exitBlock->getId()].size(), 70U);
+}
+
+/**
+ * Verifies worklist liveness convergence on a 600-block CFG with diamonds and a loop back-edge.
+ */
+TEST_F(LivenessAnalysisTest, TestLargeCfg600Blocks)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirBlockBuilder blockBuilder(ctx, getTestFunc());
+    MirOperandBuilder opBuilder(ctx);
+
+    MirBlock *entryBlock = getTestFunc()->getEntryPoint();
+    MirRegister *vLive = createInt32Reg("vLive");
+    MirRegister *vCond = createInt1Reg("vCond");
+    MirInteger *imm1 = opBuilder.buildInt(getTypeTable()->i32(), FlexInt(1));
+
+    constexpr size_t NumStages = 200; // 200 * 3 + 2 = 602 blocks
+    std::vector<MirBlock *> heads;
+    std::vector<MirBlock *> lefts;
+    std::vector<MirBlock *> rights;
+    heads.reserve(NumStages + 1);
+    for (size_t i = 0; i < NumStages; ++i)
+    {
+        heads.push_back(blockBuilder.build(nullptr, "h_" + std::to_string(i)));
+        lefts.push_back(blockBuilder.build(nullptr, "l_" + std::to_string(i)));
+        rights.push_back(blockBuilder.build(nullptr, "r_" + std::to_string(i)));
+    }
+    MirBlock *exitBlock = blockBuilder.build(nullptr, "exit_600");
+    heads.push_back(exitBlock);
+
+    {
+        MirInstructionBuilder eb(ctx, entryBlock, InsertionType::Append, entryBlock->end());
+        eb.MOV(vLive, imm1);
+        eb.CMP_EQ(vCond, vLive, imm1);
+        eb.JMP(opBuilder.buildRef(heads[0]));
+    }
+
+    for (size_t i = 0; i < NumStages; ++i)
+    {
+        MirInstructionBuilder hb(ctx, heads[i], InsertionType::Append, heads[i]->end());
+        hb.BR_COND(vCond, opBuilder.buildRef(lefts[i]), opBuilder.buildRef(rights[i]));
+
+        MirInstructionBuilder lb(ctx, lefts[i], InsertionType::Append, lefts[i]->end());
+        lb.JMP(opBuilder.buildRef(heads[i + 1]));
+
+        MirInstructionBuilder rb(ctx, rights[i], InsertionType::Append, rights[i]->end());
+        rb.JMP(opBuilder.buildRef(heads[i + 1]));
+    }
+
+    {
+        MirInstructionBuilder xb(ctx, exitBlock, InsertionType::Append, exitBlock->end());
+        xb.RET(vLive);
+    }
+
+    getPassManager()->addPass<CodeFlowAnalysisPass>(ctx);
+    getPassManager()->addPass<LivenessAnalysisPass>(ctx);
+    LivenessResult *res = getPassManager()->getAnalysis<LivenessAnalysisPass>(ctx)->getResult();
+    ASSERT_NE(res, nullptr);
+
+    EXPECT_TRUE(IsLiveOut(res, entryBlock->getId(), vLive->getRegId()));
+    EXPECT_TRUE(IsLiveIn(res, heads[0]->getId(), vLive->getRegId()));
+    EXPECT_TRUE(IsLiveIn(res, heads[NumStages / 2]->getId(), vLive->getRegId()));
+    EXPECT_TRUE(IsLiveIn(res, exitBlock->getId(), vLive->getRegId()));
 }

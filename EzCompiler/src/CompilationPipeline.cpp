@@ -549,24 +549,16 @@ void CompilationPipeline::captureFunctionTelemetry(MirFunction *func,
             lbt.blockId = block->getId();
             lbt.blockName = std::string(block->getName());
 
-            auto fillRegSet = [](const std::pmr::unordered_set<MirRegisterRef> &src, std::vector<std::string> &dst) {
-                for (const auto &ref : src)
-                {
-                    dst.push_back(MirPrinter::printToString(ref));
-                }
-            };
-
-            auto itDef = lres->m_def.find(block->getId());
-            if (itDef != lres->m_def.end()) fillRegSet(itDef->second, lbt.def);
-
-            auto itUse = lres->m_use.find(block->getId());
-            if (itUse != lres->m_use.end()) fillRegSet(itUse->second, lbt.use);
-
-            auto itLiveIn = lres->m_liveIn.find(block->getId());
-            if (itLiveIn != lres->m_liveIn.end()) fillRegSet(itLiveIn->second, lbt.liveIn);
-
-            auto itLiveOut = lres->m_liveOut.find(block->getId());
-            if (itLiveOut != lres->m_liveOut.end()) fillRegSet(itLiveOut->second, lbt.liveOut);
+            lres->forEachDef(block->getId(),
+                             [&](const MirRegisterRef &ref) { lbt.def.push_back(MirPrinter::printToString(ref)); });
+            lres->forEachUse(block->getId(),
+                             [&](const MirRegisterRef &ref) { lbt.use.push_back(MirPrinter::printToString(ref)); });
+            lres->forEachLiveIn(
+                    block->getId(),
+                    [&](const MirRegisterRef &ref) { lbt.liveIn.push_back(MirPrinter::printToString(ref)); });
+            lres->forEachLiveOut(
+                    block->getId(),
+                    [&](const MirRegisterRef &ref) { lbt.liveOut.push_back(MirPrinter::printToString(ref)); });
 
             ft.liveness.push_back(std::move(lbt));
         }

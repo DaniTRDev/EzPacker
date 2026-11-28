@@ -26,10 +26,14 @@ struct RegisterAllocatorCtx
      */
     struct ScratchState
     {
+        static constexpr size_t SparseGraphThreshold = 1024; ///< Node count threshold above which adjacency switches to sparse edge storage.
+
         size_t m_adjCapacity{ 0 };
+        bool m_sparseGraph{ false }; ///< True when using m_sparseEdges instead of dense m_adjBits.
         std::pmr::vector<MirRegisterRef> m_idToReg;
         std::pmr::unordered_map<MirRegisterRef, uint32_t> m_regToId;
         std::pmr::vector<DenseBitSet> m_adjBits;
+        std::pmr::unordered_set<uint64_t> m_sparseEdges; ///< Packed undirected edges used when m_sparseGraph is true.
         std::pmr::vector<std::pmr::vector<uint32_t>> m_adjList;
         std::pmr::vector<uint32_t> m_degree;
         std::pmr::vector<uint32_t> m_leader;
@@ -45,11 +49,21 @@ struct RegisterAllocatorCtx
         std::pmr::unordered_map<MirRegisterRef, double> m_spillCosts;
         bool m_spillCostsValid{ false };
 
+        /**
+         * Packs an undirected node pair (a, b) into a canonical 64-bit edge key.
+         */
+        static constexpr uint64_t packEdge(uint32_t a, uint32_t b)
+        {
+            const uint32_t lo = std::min(a, b);
+            const uint32_t hi = std::max(a, b);
+            return (static_cast<uint64_t>(lo) << 32U) | static_cast<uint64_t>(hi);
+        }
+
         explicit ScratchState(std::pmr::memory_resource *alloc) :
-            m_idToReg(alloc), m_regToId(alloc), m_adjBits(alloc), m_adjList(alloc), m_degree(alloc), m_leader(alloc),
-            m_removed(alloc), m_coalescedAway(alloc), m_reservedDense(alloc), m_unspillableDense(alloc),
-            m_selectStack(alloc), m_affinity(alloc), m_classToIdx(alloc), m_classColorLimits(alloc),
-            m_nodeClassIdx(alloc), m_spillCosts(alloc)
+            m_idToReg(alloc), m_regToId(alloc), m_adjBits(alloc), m_sparseEdges(alloc), m_adjList(alloc),
+            m_degree(alloc), m_leader(alloc), m_removed(alloc), m_coalescedAway(alloc), m_reservedDense(alloc),
+            m_unspillableDense(alloc), m_selectStack(alloc), m_affinity(alloc), m_classToIdx(alloc),
+            m_classColorLimits(alloc), m_nodeClassIdx(alloc), m_spillCosts(alloc)
         {
         }
     };
@@ -98,6 +112,7 @@ struct RegisterAllocatorCtx
 
     /**
      * Ensures capacity for at least targetCap dense nodes across all bitsets.
+     * Switches to sparse edge storage when capacity exceeds SparseGraphThreshold.
      */
     void ensureNodeCapacity(size_t targetCap)
     {
@@ -113,8 +128,27 @@ struct RegisterAllocatorCtx
         m_scratch->m_coalescedAway.resize(newCap);
         m_scratch->m_reservedDense.resize(newCap);
         m_scratch->m_unspillableDense.resize(newCap);
-        for (auto &bits : m_scratch->m_adjBits)
-            bits.resize(newCap);
+
+        if (!m_scratch->m_sparseGraph && newCap > ScratchState::SparseGraphThreshold)
+        {
+            m_scratch->m_sparseGraph = true;
+            const size_t n = m_scratch->m_adjList.size();
+            for (uint32_t u = 0; u < n; ++u)
+            {
+                for (uint32_t v : m_scratch->m_adjList[u])
+                {
+                    if (u < v)
+                        m_scratch->m_sparseEdges.insert(ScratchState::packEdge(u, v));
+                }
+            }
+            m_scratch->m_adjBits.clear();
+            m_scratch->m_adjBits.shrink_to_fit();
+        }
+        else if (!m_scratch->m_sparseGraph)
+        {
+            for (auto &bits : m_scratch->m_adjBits)
+                bits.resize(newCap);
+        }
     }
 
     /**
@@ -131,7 +165,8 @@ struct RegisterAllocatorCtx
         ensureNodeCapacity(id + 1);
 
         s.m_idToReg.push_back(reg);
-        s.m_adjBits.emplace_back(s.m_adjCapacity);
+        if (!s.m_sparseGraph)
+            s.m_adjBits.emplace_back(s.m_adjCapacity);
         s.m_adjList.emplace_back();
         s.m_degree.push_back(0);
         s.m_leader.push_back(id);
@@ -159,13 +194,25 @@ struct RegisterAllocatorCtx
 
     [[nodiscard]] bool hasNode(MirRegisterRef reg) const { return findNode(reg) != InvalidNode; }
 
+    /**
+     * Returns true if an interference edge exists between dense node IDs idA and idB.
+     */
+    [[nodiscard]] bool hasEdgeNodes(uint32_t idA, uint32_t idB) const
+    {
+        if (idA == idB)
+            return false;
+        if (m_scratch->m_sparseGraph)
+            return m_scratch->m_sparseEdges.contains(ScratchState::packEdge(idA, idB));
+        return m_scratch->m_adjBits[idA].test(idB);
+    }
+
     [[nodiscard]] bool hasEdge(MirRegisterRef a, MirRegisterRef b) const
     {
         uint32_t idA = findNode(a);
         uint32_t idB = findNode(b);
         if (idA == InvalidNode || idB == InvalidNode)
             return false;
-        return m_scratch->m_adjBits[idA].test(idB);
+        return hasEdgeNodes(idA, idB);
     }
 
     /**
@@ -174,10 +221,20 @@ struct RegisterAllocatorCtx
     void addEdge(uint32_t a, uint32_t b)
     {
         auto &s = *m_scratch;
-        if (a == b || s.m_adjBits[a].test(b))
+        if (a == b)
             return;
-        s.m_adjBits[a].set(b);
-        s.m_adjBits[b].set(a);
+        if (s.m_sparseGraph)
+        {
+            if (!s.m_sparseEdges.insert(ScratchState::packEdge(a, b)).second)
+                return;
+        }
+        else
+        {
+            if (s.m_adjBits[a].test(b))
+                return;
+            s.m_adjBits[a].set(b);
+            s.m_adjBits[b].set(a);
+        }
         s.m_adjList[a].push_back(b);
         s.m_adjList[b].push_back(a);
     }
@@ -188,10 +245,20 @@ struct RegisterAllocatorCtx
     void removeEdge(uint32_t a, uint32_t b)
     {
         auto &s = *m_scratch;
-        if (!s.m_adjBits[a].test(b))
+        if (a == b)
             return;
-        s.m_adjBits[a].clearBit(b);
-        s.m_adjBits[b].clearBit(a);
+        if (s.m_sparseGraph)
+        {
+            if (s.m_sparseEdges.erase(ScratchState::packEdge(a, b)) == 0)
+                return;
+        }
+        else
+        {
+            if (!s.m_adjBits[a].test(b))
+                return;
+            s.m_adjBits[a].clearBit(b);
+            s.m_adjBits[b].clearBit(a);
+        }
         auto swapErase = [](std::pmr::vector<uint32_t> &vec, uint32_t target)
         {
             for (size_t i = 0; i < vec.size(); ++i)

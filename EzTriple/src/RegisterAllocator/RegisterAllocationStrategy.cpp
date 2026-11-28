@@ -357,6 +357,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
     CodeFlowResult *cfg = cfgPass ? cfgPass->getResult() : nullptr;
 
     std::pmr::vector<std::pmr::vector<uint32_t>> denseSuccs(numBlocks, &scratch);
+    std::pmr::vector<std::pmr::vector<uint32_t>> densePreds(numBlocks, &scratch);
     if (cfg)
     {
         for (size_t bIdx = 0; bIdx < numBlocks; ++bIdx)
@@ -368,29 +369,47 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 auto it = blockToIdx.find(sId);
                 if (it != blockToIdx.end())
                 {
-                    denseSuccs[bIdx].push_back(it->second);
+                    const uint32_t sIdx = it->second;
+                    denseSuccs[bIdx].push_back(sIdx);
+                    densePreds[sIdx].push_back(static_cast<uint32_t>(bIdx));
                 }
             }
         }
     }
 
-    bool changed = true;
-    while (changed)
+    std::pmr::vector<uint32_t> worklist(&scratch);
+    worklist.reserve(numBlocks * 2);
+    DenseBitSet inWorklist(numBlocks, &scratch);
+    for (uint32_t bIdx = 0; bIdx < static_cast<uint32_t>(numBlocks); ++bIdx)
     {
-        changed = false;
-        for (size_t rev = numBlocks; rev-- > 0;)
+        worklist.push_back(bIdx);
+        inWorklist.set(bIdx);
+    }
+
+    while (!worklist.empty())
+    {
+        const uint32_t b = worklist.back();
+        worklist.pop_back();
+        inWorklist.clearBit(b);
+
+        auto &liveOut = liveOutBits[b];
+        auto &liveIn = liveInBits[b];
+
+        for (uint32_t succIdx : denseSuccs[b])
         {
-            auto &liveOut = liveOutBits[rev];
-            auto &liveIn = liveInBits[rev];
+            liveOut.unionWith(liveInBits[succIdx]);
+        }
 
-            for (uint32_t succIdx : denseSuccs[rev])
+        if (liveIn.computeLiveIn(useBits[b], liveOut, defBits[b]))
+        {
+            for (uint32_t predIdx : densePreds[b])
             {
-                if (liveOut.unionWith(liveInBits[succIdx]))
-                    changed = true;
+                if (!inWorklist.test(predIdx))
+                {
+                    inWorklist.set(predIdx);
+                    worklist.push_back(predIdx);
+                }
             }
-
-            if (liveIn.computeLiveIn(useBits[rev], liveOut, defBits[rev]))
-                changed = true;
         }
     }
 

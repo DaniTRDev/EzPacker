@@ -92,17 +92,48 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
     std::pmr::vector<MirRegisterRef> defs(ctx->m_scratchAlloc);
     std::pmr::vector<MirRegisterRef> uses(ctx->m_scratchAlloc);
 
+    const FunctionLivenessData *fnLiveness = liveness ? liveness->getFunctionData(func->getId()) : nullptr;
+    std::pmr::vector<uint32_t> livenessIdxToRaNode(ctx->m_scratchAlloc);
+    if (fnLiveness)
+    {
+        const size_t callerSavedCount = cc ? cc->getAllCallerSavedRegs().size() : 0;
+        ctx->ensureNodeCapacity(fnLiveness->m_regUniverse.size() + callerSavedCount + 16);
+        livenessIdxToRaNode.resize(fnLiveness->m_regUniverse.size(), RegisterAllocatorCtx::InvalidNode);
+        for (size_t idx = 0; idx < fnLiveness->m_regUniverse.size(); ++idx)
+        {
+            livenessIdxToRaNode[idx] = addNode(fnLiveness->m_regUniverse[idx], ctx);
+        }
+    }
+
     for (MirBlock *block : blockList)
     {
         size_t blockId = block->getId();
-        const auto &liveOutSet = liveness->m_liveOut[blockId];
 
         live.reset();
-        for (MirRegisterRef regRef : liveOutSet)
+        live.resize(s.m_adjCapacity);
+        if (fnLiveness)
         {
-            uint32_t id = addNode(regRef, ctx);
-            live.resize(s.m_adjCapacity);
-            live.set(id);
+            auto bIt = fnLiveness->m_blockIdToIdx.find(blockId);
+            if (bIt != fnLiveness->m_blockIdToIdx.end())
+            {
+                fnLiveness->m_liveOutBits[bIt->second].forEachSetBit(
+                        [&](size_t livenessBit)
+                        {
+                            const uint32_t raId = livenessIdxToRaNode[livenessBit];
+                            if (raId != RegisterAllocatorCtx::InvalidNode)
+                                live.set(raId);
+                        });
+            }
+        }
+        else if (liveness)
+        {
+            liveness->forEachLiveOut(blockId,
+                                     [&](const MirRegisterRef &regRef)
+                                     {
+                                         uint32_t id = addNode(regRef, ctx);
+                                         live.resize(s.m_adjCapacity);
+                                         live.set(id);
+                                     });
         }
 
         const auto &instructions = block->getInstructions();
@@ -294,7 +325,9 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
         (void)ctx->getColorLimit(s.m_idToReg[id].getClass());
     }
 
-    DenseBitSet combinedNeighbors(s.m_adjCapacity, ctx->m_scratchAlloc);
+    DenseBitSet combinedNeighbors(s.m_sparseGraph ? 0 : s.m_adjCapacity, ctx->m_scratchAlloc);
+    std::pmr::vector<uint32_t> visitedStamp(s.m_sparseGraph ? s.m_idToReg.size() : 0, 0, ctx->m_scratchAlloc);
+    uint32_t stamp = 0;
     std::pmr::vector<uint32_t> neighborsOfV(ctx->m_scratchAlloc);
 
     bool anyCoalesced = false;
@@ -342,7 +375,7 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
             }
 
             // If they interfere, they cannot be coalesced
-            if (s.m_adjBits[u].test(v))
+            if (ctx->hasEdgeNodes(u, v))
             {
                 continue;
             }
@@ -356,7 +389,7 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
                 bool satisfiesGeorge = true;
                 for (uint32_t t : s.m_adjList[v])
                 {
-                    if (t == u || s.m_adjBits[u].test(t))
+                    if (t == u || ctx->hasEdgeNodes(u, t))
                     {
                         continue;
                     }
@@ -382,30 +415,67 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
                 // Both are virtual: Briggs' criterion
                 // Number of combined neighbors with significant degree (>= K_t) must be < K_u
                 const size_t Ku = s.m_classColorLimits[s.m_nodeClassIdx[u]];
-
-                combinedNeighbors.copyOr(s.m_adjBits[u], s.m_adjBits[v]);
-                combinedNeighbors.clearBit(u);
-                combinedNeighbors.clearBit(v);
-
                 size_t significantDegreeCount = 0;
-                combinedNeighbors.forEachSetBit(
-                        [&](size_t bit)
-                        {
-                            const uint32_t t = static_cast<uint32_t>(bit);
-                            if (s.m_idToReg[t].isPhysical())
+
+                if (!s.m_sparseGraph)
+                {
+                    combinedNeighbors.copyOr(s.m_adjBits[u], s.m_adjBits[v]);
+                    combinedNeighbors.clearBit(u);
+                    combinedNeighbors.clearBit(v);
+
+                    combinedNeighbors.forEachSetBit(
+                            [&](size_t bit)
                             {
-                                significantDegreeCount++;
-                            }
-                            else
-                            {
-                                const size_t degT = s.m_adjList[t].size();
-                                const size_t Kt = s.m_classColorLimits[s.m_nodeClassIdx[t]];
-                                if (degT >= Kt)
+                                const uint32_t t = static_cast<uint32_t>(bit);
+                                if (s.m_idToReg[t].isPhysical())
                                 {
                                     significantDegreeCount++;
                                 }
+                                else
+                                {
+                                    const size_t degT = s.m_adjList[t].size();
+                                    const size_t Kt = s.m_classColorLimits[s.m_nodeClassIdx[t]];
+                                    if (degT >= Kt)
+                                    {
+                                        significantDegreeCount++;
+                                    }
+                                }
+                            });
+                }
+                else
+                {
+                    if (++stamp == 0)
+                    {
+                        std::fill(visitedStamp.begin(), visitedStamp.end(), 0);
+                        stamp = 1;
+                    }
+                    if (visitedStamp.size() < s.m_idToReg.size())
+                        visitedStamp.resize(s.m_idToReg.size(), 0);
+
+                    auto countNeighbor = [&](uint32_t t)
+                    {
+                        if (t == u || t == v || visitedStamp[t] == stamp)
+                            return;
+                        visitedStamp[t] = stamp;
+                        if (s.m_idToReg[t].isPhysical())
+                        {
+                            significantDegreeCount++;
+                        }
+                        else
+                        {
+                            const size_t degT = s.m_adjList[t].size();
+                            const size_t Kt = s.m_classColorLimits[s.m_nodeClassIdx[t]];
+                            if (degT >= Kt)
+                            {
+                                significantDegreeCount++;
                             }
-                        });
+                        }
+                    };
+                    for (uint32_t t : s.m_adjList[u])
+                        countNeighbor(t);
+                    for (uint32_t t : s.m_adjList[v])
+                        countNeighbor(t);
+                }
 
                 canCoalesce = (significantDegreeCount < Ku);
             }

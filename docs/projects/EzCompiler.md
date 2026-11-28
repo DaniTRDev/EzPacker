@@ -366,9 +366,9 @@ public:
 
 
 
-1. Obtains the target's `GenericCodeEmitter` via `TargetDesc::createCodeEmitter()`.
+1. Obtains the target's `GenericCodeEmitter` via `TargetDesc::createCodeEmitter()` (or per-worker emitters when parallel emission is enabled via `-j`).
 
-2. Emits instruction machine bytes into `CodeSection` node buffers.
+2. Emits instruction machine bytes into `CodeSection` node buffers (emitting functions concurrently into isolated per-function buffers and merging deterministically in module order when `-j > 1`).
 
 3. Invokes `CodeSection::finalize()` to calculate label offsets and resolve alignment directives.
 

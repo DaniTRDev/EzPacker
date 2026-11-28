@@ -752,11 +752,11 @@ TEST_F(MirRegisterAllocatorTest, TestRecomputeForFunctionPreservesOtherFunctionL
     LivenessResult *livenessRes = passManager.getAnalysis<LivenessAnalysisPass>(ctx)->getResult();
 
     size_t entryBId = funcB->getEntryPoint()->getId();
-    ASSERT_TRUE(livenessRes->m_def[entryBId].contains(b0->getRef()));
+    ASSERT_TRUE(livenessRes->isDef(entryBId, b0->getRef()));
 
     // Recomputing liveness for funcA must preserve funcB's liveness entries
     EXPECT_TRUE(livenessPass->recomputeForFunction(funcA, cfg));
-    EXPECT_TRUE(livenessRes->m_def[entryBId].contains(b0->getRef()));
+    EXPECT_TRUE(livenessRes->isDef(entryBId, b0->getRef()));
 
     // Full MirRegisterAllocatorPass run on module with passManager
     auto *allocPass = passManager.addPass<MirRegisterAllocatorPass>(ctx, getTargetDesc(), true);
@@ -977,6 +977,102 @@ TEST_F(MirRegisterAllocatorTest, TestLinearScanSameInstructionReadWriteSpill)
     auto res = raPass.run(ctx->getFunctions().to_iterator(func), &passManager);
     EXPECT_TRUE(res.m_succeeded);
     EXPECT_GT(func->getStackFrame()->getObjects().size(), 0u);
+
+    for (MirBlock *block : func->getBlocks())
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            for (MirOperand *op : inst->getOperands())
+            {
+                if (auto *reg = op->get<MirRegister>())
+                {
+                    EXPECT_FALSE(reg->isVirtual());
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Verifies RegisterAllocatorCtx dense-to-sparse transition (>1024 nodes) and
+ * end-to-end GraphColoring allocation on a function with >1100 virtual registers.
+ */
+TEST_F(MirRegisterAllocatorTest, TestSparseInterferenceGraphTransitionAndColoring)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirTypeTable *typeTable = ctx->getTypeTable();
+    MirFunction *func = createTestFunction("sparse_transition_test", typeTable->i64());
+    MirBlock *entry = func->getEntryPoint();
+
+    auto *alloc = ctx->getGlobalAllocator();
+    std::pmr::polymorphic_allocator<> pAlloc(alloc);
+    auto *bank = pAlloc.new_object<MirRegisterBank>("SparseBank", alloc);
+    auto *regClass = pAlloc.new_object<MirRegisterClass>("SparseGPR", bank, alloc);
+    bank->addClass("SparseGPR", regClass);
+    for (int i = 0; i < 8; ++i)
+    {
+        regClass->addRegister("sr" + std::to_string(i), 64, 0, {});
+    }
+
+    // 1. Direct RegisterAllocatorCtx dense -> sparse transition test (crossing 1024 threshold mid-build)
+    {
+        std::pmr::monotonic_buffer_resource scratchRes;
+        RegisterAllocatorCtx raCtx(ctx, func, getTargetDesc(), alloc, &scratchRes);
+        raCtx.beginIteration(&scratchRes);
+
+        MirOperandBuilder ob(ctx);
+        std::vector<uint32_t> nodeIds;
+        nodeIds.reserve(1100);
+
+        for (int i = 0; i < 1100; ++i)
+        {
+            auto *v = ob.buildVReg(typeTable->i64(), "sp_" + std::to_string(i), nullptr, regClass);
+            uint32_t id = raCtx.getOrAddNode(v->getRef());
+            nodeIds.push_back(id);
+            if (i > 0 && i < 600)
+            {
+                raCtx.addEdge(nodeIds[0], id);
+            }
+            if (i == 1050)
+            {
+                // Added after SparseGraphThreshold (1024) crossed
+                raCtx.addEdge(nodeIds[10], id);
+            }
+        }
+
+        EXPECT_TRUE(raCtx.m_scratch->m_sparseGraph);
+        EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[1]));
+        EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[599]));
+        EXPECT_FALSE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[600]));
+        EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[10], nodeIds[1050]));
+
+        raCtx.removeEdge(nodeIds[0], nodeIds[1]);
+        EXPECT_FALSE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[1]));
+    }
+
+    // 2. Full GraphColoring allocation on >1100 sequential non-interfering vregs (with moves for Briggs coalescing)
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+    MirRegister *acc = ob.buildVReg(typeTable->i64(), "acc", nullptr, regClass);
+    ib.MOV(acc, ob.buildInt(typeTable->i64(), FlexInt(0)));
+
+    for (int i = 0; i < 1100; ++i)
+    {
+        MirRegister *tmp = ob.buildVReg(typeTable->i64(), "t_" + std::to_string(i), nullptr, regClass);
+        MirRegister *cpy = ob.buildVReg(typeTable->i64(), "c_" + std::to_string(i), nullptr, regClass);
+        ib.ADD(tmp, acc, ob.buildInt(typeTable->i64(), FlexInt(1)));
+        ib.MOV(cpy, tmp);
+        acc = cpy;
+    }
+    ib.RET(acc);
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    passManager.addPass<CodeFlowAnalysisPass>(ctx);
+    passManager.addPass<LivenessAnalysisPass>(ctx);
+
+    MirRegisterAllocatorPass raPass(ctx, getTargetDesc(), false, RegAllocStrategyKind::GraphColoring);
+    auto res = raPass.run(ctx->getFunctions().to_iterator(func), &passManager);
+    EXPECT_TRUE(res.m_succeeded);
 
     for (MirBlock *block : func->getBlocks())
     {
