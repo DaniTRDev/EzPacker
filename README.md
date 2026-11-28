@@ -25,7 +25,7 @@ All comprehensive documentation resides in the [`docs/`](docs/) directory:
 - ⚡ **[Performance Benchmarks](docs/performance_benchmarks.md)** - Stage-by-stage timing breakdown, scaling analysis, and comparisons against GCC/LLVM/TCC.
 
 ### Subproject Documentation
-- **[EzCore](docs/projects/EzCore.md)** - PMR memory allocators, diagnostic engine, `FlexInt`/`FlexFloat`, `DenseBitSet`, `IntrusiveLinkedList`.
+- **[EzCore](docs/projects/EzCore.md)** - PMR memory allocators, diagnostic engine, `FlexInt`/`FlexFloat`, `DenseBitSet`, `IntrusiveLinkedList`, and `EzCore::Concurrency` (`ThreadPool`, `parallelFor`).
 - **[EzMir](docs/projects/EzMir.md)** - Intermediate representation: functions, blocks, instructions, operands, SSA pass pipeline.
 - **[EzDsl](docs/projects/EzDsl.md)** - Meta-compiler toolkit and `EzDslCli` driver for all 10 DSL dialects.
 - **[EzCodeEmitter](docs/projects/EzCodeEmitter.md)** - Binary machine code emission, section management, ELF64, and PE/COFF writers.

@@ -19,6 +19,8 @@ set(EZCORE_FILES_LIST
         "include/SourceManager/SourceManager.h"
         "include/Rtti/RttiDescriptor.h"
         "include/Debug/DebugInfo.h"
+        "include/Concurrency/ThreadPool.h"
+        "include/Concurrency/ParallelFor.h"
 
         "src/Diagnostics/DiagnosticBuilder.cpp"
         "src/Diagnostics/DiagnosticCollector.cpp"
@@ -30,6 +32,7 @@ set(EZCORE_FILES_LIST
         "src/HelperClasses/DenseBitSet.cpp"
         "src/SourceManager/SourceManager.cpp"
         "src/Debug/DebugInfo.cpp"
+        "src/Concurrency/ThreadPool.cpp"
 )
 
 EzCMK_ConfigureLib(NAME "EzCore"
@@ -38,6 +41,8 @@ EzCMK_ConfigureLib(NAME "EzCore"
         LINKED_LIBRARIES "EzLogger;libtommath;LibBF"
         INCLUDED_DIRS "include"
 )
+
+target_compile_definitions(EzCore PRIVATE EZCORE_EXPORTS)
 
 if (EZPACKER_BUILD_TESTS)
     message(STATUS "Building tests for EzCore")
@@ -82,5 +87,12 @@ if (EZPACKER_BUILD_TESTS)
             "EzCore"
             "gtest;GTest::gtest_main"
             "tests/T_DebugInfo.cpp"
+    )
+
+    EzPacker_AddTest(
+            "T_Concurrency"
+            "EzCore"
+            "gtest;GTest::gtest_main"
+            "tests/T_Concurrency.cpp"
     )
 endif ()

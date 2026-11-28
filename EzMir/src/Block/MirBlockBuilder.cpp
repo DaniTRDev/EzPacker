@@ -22,20 +22,20 @@ MirBlock *MirBlockBuilder::build(SourceReference *sourceRef, const std::string_v
 
     // Construct in-place without node wrapper allocations
     std::pmr::string pmrName(name, arena);
-    MirBlock *block = alloc.new_object<MirBlock>(m_ctx->createId(), sourceRef, m_ownerFunc, arena, std::move(pmrName));
+    const MirId blockId = m_ownerFunc ? m_ctx->createId(m_ownerFunc) : m_ctx->createId();
+    MirBlock *block = alloc.new_object<MirBlock>(blockId, sourceRef, m_ownerFunc, arena, std::move(pmrName));
 
     m_ctx->getDiagCollector()->trace("MirBlockBuilder", "Built block with id: {}", block->getId()) << sourceRef;
 
-    if (m_ctx->appendBlock(block))
+    const bool appended = (MirBuilderContext::getActiveFunction() != nullptr && m_ownerFunc != nullptr)
+            ? m_ownerFunc->appendBlock(block)
+            : (m_ctx->appendBlock(block) && (!m_ownerFunc || m_ownerFunc->appendBlock(block)));
+
+    if (appended)
     {
         m_insertPoint = { .m_type = InsertionType::Append,
                           .m_block = block,
                           .m_iterator = block->getInstructions().end() };
-
-        if (m_ownerFunc)
-        {
-            m_ownerFunc->appendBlock(block);
-        }
 
         setBuildResult(block);
 

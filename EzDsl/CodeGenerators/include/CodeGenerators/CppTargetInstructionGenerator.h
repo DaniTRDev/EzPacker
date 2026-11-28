@@ -10,7 +10,7 @@ namespace CodeGenerators
 
 /**
  * Synthesizes the target instruction descriptor table header and implementation files
- * (<Target>TargetInstructionTable.h and .cpp) from EzDSL .idf semantic definitions.
+ * (`<Target>TargetInstructionTable.h` and `.cpp`) from EzDSL .idf semantic definitions.
  * Emits target opcode enums, MirTargetInstructionDesc tables, operand flags and register class bindings.
  */
 class CppTargetInstructionGenerator : public CodeGenerator

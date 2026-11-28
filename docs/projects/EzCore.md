@@ -148,8 +148,16 @@ public:
     // Commit a message directly
     void onDiag(DiagnosticMessage message);
 
+    // Per-thread deterministic buffering for parallel workers
+    static void setThreadBuffer(std::pmr::vector<DiagnosticMessage> *buffer) noexcept;
+    static std::pmr::vector<DiagnosticMessage> *getThreadBuffer() noexcept;
+    void flushBufferedMessages(std::pmr::vector<DiagnosticMessage> &messages);
+
     std::pmr::memory_resource *getAllocator();
 };
+
+// RAII guard binding a thread-local buffer on the current worker thread
+class EZ_CORE_API DiagnosticThreadBufferGuard { /* ... */ };
 ```
 
 ### 3.4 Diagnostic Builder (`DiagnosticBuilder.h`)
@@ -542,12 +550,24 @@ See the **[Debugging Information Guide](../debug_information.md)** for full arch
 
 ---
 
-## 8. Header & Class Index
+## 8. Concurrency Primitives (`include/Concurrency/`)
+
+`EzCore::Concurrency` provides lightweight, portable C++20 parallel execution primitives used by `EzCompiler` to parallelize per-function backend passes:
+- **`ThreadPool` (`Concurrency/ThreadPool.h`)**: Fixed-size worker thread pool with RAII shutdown/join and future-based `submit()` task dispatch (`threadCount == 0` auto-detects `std::thread::hardware_concurrency()`).
+- **`parallelFor` (`Concurrency/ParallelFor.h`)**: Parallel range loop `parallelFor(pool, begin, end, fn)` and convenience overload `parallelFor(jobs, begin, end, fn)`. Automatically uses a zero-overhead serial fast-path when `total <= 1`, `pool == nullptr`, or `jobs == 1`. On worker failure, unstarted iterations are cancelled, in-flight tasks are joined, and the first captured exception is rethrown on the calling thread.
+- **`EZ_CORE_API` (`EzCoreCommon.h`)**: Symbol visibility macro (`__declspec(dllexport)` / `__attribute__((visibility("default")))`) applied to exported `EzCore` classes such as `ThreadPool` and `DiagnosticThreadBufferGuard`.
+
+---
+
+## 9. Header & Class Index
 
 | Component | Header Location | Key Classes / Structs |
 |---|---|---|
+| Common & Exports | `EzCore/include/EzCoreCommon.h` | `EZ_CORE_API`, `g_logger` |
+| Concurrency | `EzCore/include/Concurrency/ThreadPool.h` | `EzCore::Concurrency::ThreadPool` |
+| Concurrency | `EzCore/include/Concurrency/ParallelFor.h` | `EzCore::Concurrency::parallelFor` |
 | Diagnostics | `EzCore/include/Diagnostics/DiagnosticMessage.h` | `DiagnosticMessageType`, `DiagnosticNote`, `DiagnosticMessage` |
-| Diagnostics | `EzCore/include/Diagnostics/DiagnosticCollector.h` | `DiagnosticCollector` |
+| Diagnostics | `EzCore/include/Diagnostics/DiagnosticCollector.h` | `DiagnosticCollector`, `DiagnosticThreadBufferGuard` |
 | Diagnostics | `EzCore/include/Diagnostics/DiagnosticBuilder.h` | `DiagnosticBuilder` |
 | Diagnostics | `EzCore/include/Diagnostics/DiagnosticListener.h` | `DiagnosticListener` |
 | Diagnostics | `EzCore/include/Diagnostics/DiagnosticLogger.h` | `DiagnosticLogger` |

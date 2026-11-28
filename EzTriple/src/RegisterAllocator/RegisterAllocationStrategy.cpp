@@ -1,0 +1,978 @@
+#include "RegisterAllocator/RegisterAllocationStrategy.h"
+#include "Block/MirBlock.h"
+#include "Builder/MirBuilderContext.h"
+#include "Descriptors/TargetDesc.h"
+#include "Diagnostics/DiagnosticCollector.h"
+#include "Function/CallingConvDesc.h"
+#include "Function/MirFunction.h"
+#include "Function/MirFunctionBuilder.h"
+#include "Function/MirFunctionStackFrame.h"
+#include "HelperClasses/DenseBitSet.h"
+#include "Instruction/MirInstruction.h"
+#include "Instruction/MirInstructionBuilder.h"
+#include "Instruction/MirTargetInstructionDesc.h"
+#include "MirPasses/MirPassManager.h"
+#include "MirPasses/Passes/CodeFlowAnalysisPass.h"
+#include "MirPasses/Passes/LivenessAnalysisPass.h"
+#include "Operand/MirOperandBuilder.h"
+#include "Operand/MirOperands.h"
+#include "Operand/MirRegisterBank.h"
+#include "Operand/MirRegisterClass.h"
+#include "RegisterAllocator/MirRegisterAllocator.h"
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <limits>
+#include <memory_resource>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace
+{
+
+constexpr uint32_t kInvalidIdx = std::numeric_limits<uint32_t>::max();
+
+struct LiveInterval
+{
+    MirRegisterRef reg;
+    uint32_t denseId{ 0 };
+    uint32_t start{ kInvalidIdx };
+    uint32_t end{ 0 };
+    bool crossesCall{ false };
+    bool spilled{ false };
+    MirRegisterRef assignedPhys;
+    StackFrameObject *spillSlot{ nullptr };
+};
+
+bool isSameBankAndId(const MirRegisterRef &a, const MirRegisterRef &b)
+{
+    if (a.getId() != b.getId())
+        return false;
+    MirRegisterBank *bankA = a.getClass() ? a.getClass()->getBank() : nullptr;
+    MirRegisterBank *bankB = b.getClass() ? b.getClass()->getBank() : nullptr;
+    return bankA == bankB;
+}
+
+} // namespace
+
+std::unique_ptr<IRegisterAllocationStrategy> createRegisterAllocationStrategy(RegAllocStrategyKind kind)
+{
+    switch (kind)
+    {
+        case RegAllocStrategyKind::LinearScan:
+            return std::make_unique<LinearScanStrategy>();
+        case RegAllocStrategyKind::GraphColoring:
+        default:
+            return std::make_unique<GraphColoringStrategy>();
+    }
+}
+
+bool GraphColoringStrategy::allocate(MirFunction *func,
+                                     MirBuilderContext *ctx,
+                                     TargetDesc *targetDesc,
+                                     MirRegisterAllocator *regAllocator,
+                                     MirPassManager *passManager,
+                                     RegisterAllocatorCtx *raCtx)
+{
+    (void)targetDesc;
+    bool allocationComplete = false;
+    size_t iterationCount = 0;
+    constexpr size_t maxIterations = 100;
+
+    LivenessAnalysisPass *livenessAnalysis = passManager->getAnalysis<LivenessAnalysisPass>(ctx);
+    CodeFlowAnalysisPass *cfgPass = passManager->getCachedAnalysis<CodeFlowAnalysisPass>();
+    if (!cfgPass)
+    {
+        cfgPass = passManager->getAnalysis<CodeFlowAnalysisPass>(ctx);
+    }
+
+    while (!allocationComplete && iterationCount < maxIterations)
+    {
+        iterationCount++;
+
+        if (iterationCount > 1)
+        {
+            // Spill rewriting only inserts/updates instructions within existing blocks; CFG edges are
+            // invariant, so recompute liveness for this function only without module-wide invalidation.
+            CodeFlowResult *cfgResult = cfgPass ? cfgPass->getResult() : nullptr;
+            if (!livenessAnalysis || !livenessAnalysis->recomputeForFunction(func, cfgResult))
+            {
+                passManager->invalidateAnalysis();
+                livenessAnalysis = passManager->getAnalysis<LivenessAnalysisPass>(ctx);
+                cfgPass = passManager->getCachedAnalysis<CodeFlowAnalysisPass>();
+            }
+        }
+
+        // Iteration-scoped scratch arena: 100% of graph/coalescing/simplification memory
+        // is reclaimed at the end of every spill iteration.
+        std::array<std::byte, 64 * 1024> stackBuf;
+        std::pmr::monotonic_buffer_resource iterScratch(
+                stackBuf.data(), stackBuf.size(), std::pmr::new_delete_resource());
+        raCtx->beginIteration(&iterScratch);
+
+        LivenessResult *result = livenessAnalysis ? livenessAnalysis->getResult() : nullptr;
+        if (!result)
+        {
+            raCtx->endIteration();
+            return false;
+        }
+
+        if (!regAllocator->buildInterferenceGraph(result, raCtx))
+        {
+            raCtx->endIteration();
+            ctx->getDiagCollector()->builder(Diag_Error, "RegisterAllocatorPass")
+                    << "Failed to build interference graph for function " << func->getName();
+            return false;
+        }
+
+        if (raCtx->m_coalescingEnabled)
+        {
+            regAllocator->coalesce(raCtx);
+        }
+
+        regAllocator->evaluateInterferenceGraphDegree(raCtx);
+
+        if (!regAllocator->simplify(raCtx))
+        {
+            raCtx->endIteration();
+            ctx->getDiagCollector()->builder(Diag_Error, "RegisterAllocatorPass")
+                    << "Simplification failed for function " << func->getName();
+            return false;
+        }
+
+        allocationComplete = regAllocator->selectColors(raCtx);
+        if (allocationComplete)
+        {
+            regAllocator->rewriteColors(raCtx);
+        }
+        raCtx->endIteration();
+    }
+
+    if (!allocationComplete)
+    {
+        ctx->getDiagCollector()->builder(Diag_Error, "RegisterAllocatorPass")
+                << "Register allocation exceeded maximum iteration limit without converging for " << func->getName();
+        return false;
+    }
+
+    return true;
+}
+
+bool LinearScanStrategy::allocate(MirFunction *func,
+                                  MirBuilderContext *ctx,
+                                  TargetDesc *targetDesc,
+                                  MirRegisterAllocator *regAllocator,
+                                  MirPassManager *passManager,
+                                  RegisterAllocatorCtx *raCtx)
+{
+    (void)targetDesc;
+    std::array<std::byte, 64 * 1024> stackBuf;
+    std::pmr::monotonic_buffer_resource scratch(stackBuf.data(), stackBuf.size(), std::pmr::new_delete_resource());
+    raCtx->beginIteration(&scratch);
+    struct IterationGuard
+    {
+        RegisterAllocatorCtx *ctx;
+        ~IterationGuard() { ctx->endIteration(); }
+    } iterGuard{ raCtx };
+
+    CallingConvDesc *cc = func->getCallingConv();
+    MirFunctionAnalysisData *analysisData = func->getAnalysisData();
+    MirFunctionStackFrame *stackFrame = func->getStackFrame();
+    MirFunctionBuilder fBuilder(ctx);
+
+    // 1. Reserve FP/SP registers across all classes in their bank.
+    std::pmr::unordered_set<MirRegisterRef> reservedRegs(&scratch);
+    if (cc)
+    {
+        auto reserveBankReg = [&](MirRegisterRef reg)
+        {
+            reservedRegs.insert(reg);
+            if (auto *cls = reg.getClass())
+            {
+                if (auto *bank = cls->getBank())
+                {
+                    for (const auto &[name, otherClass] : bank->getClasses())
+                    {
+                        for (const auto &[regName, regDesc] : otherClass->getRegs())
+                        {
+                            if (regDesc->m_id == reg.getId())
+                            {
+                                reservedRegs.insert(MirRegisterRef::preg(regDesc));
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        MirRegisterRef fpReg = cc->getFramePointerReg();
+        if (fpReg.isPhysical())
+        {
+            reserveBankReg(fpReg);
+        }
+        MirRegisterRef spReg = cc->getStackPointerReg();
+        if (spReg.isPhysical())
+        {
+            reserveBankReg(spReg);
+        }
+    }
+
+    // 2. Gather blocks and number instructions linearly.
+    const auto &blocks = func->getBlocks();
+    const size_t numBlocks = blocks.size();
+    if (numBlocks == 0)
+    {
+        return true;
+    }
+
+    std::pmr::vector<MirBlock *> blockList(&scratch);
+    blockList.reserve(numBlocks);
+    std::pmr::unordered_map<MirId, uint32_t> blockToIdx(&scratch);
+    blockToIdx.reserve(numBlocks);
+
+    struct BlockRange
+    {
+        uint32_t start{ 0 };
+        uint32_t end{ 0 };
+    };
+    std::pmr::vector<BlockRange> blockRanges(numBlocks, &scratch);
+    std::pmr::vector<uint32_t> callPositions(&scratch);
+
+    uint32_t totalInsts = 0;
+    for (MirBlock *block : blocks)
+    {
+        const uint32_t bIdx = static_cast<uint32_t>(blockList.size());
+        blockToIdx[block->getId()] = bIdx;
+        blockList.push_back(block);
+
+        blockRanges[bIdx].start = totalInsts;
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            if (regAllocator->isInstructionDAlloc(inst))
+            {
+                analysisData->m_hasDynamicAllocs = true;
+            }
+            const bool isCall = (inst->getOpCode() == MirInstructionOpCode::CALL) ||
+                                (inst->getTargetDesc() &&
+                                 (inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::IsCall));
+            if (isCall)
+            {
+                analysisData->m_hasCalls = true;
+                callPositions.push_back(totalInsts);
+            }
+            ++totalInsts;
+        }
+        blockRanges[bIdx].end = totalInsts > blockRanges[bIdx].start ? totalInsts - 1 : blockRanges[bIdx].start;
+    }
+
+    // 3. Index all registers (virtual + physical) and compute block-local Def/Use bitsets.
+    std::pmr::vector<MirRegisterRef> regUniverse(&scratch);
+    std::pmr::unordered_map<MirRegisterRef, uint32_t> regToIdx(&scratch);
+    std::pmr::unordered_map<MirRegisterRef, MirInstruction *> definingInstMap(&scratch);
+
+    auto getOrAddReg = [&](const MirRegisterRef &ref) -> uint32_t
+    {
+        auto [it, inserted] = regToIdx.emplace(ref, static_cast<uint32_t>(regUniverse.size()));
+        if (inserted)
+        {
+            regUniverse.push_back(ref);
+        }
+        return it->second;
+    };
+
+    // Pre-scan to size the register universe.
+    std::pmr::vector<MirRegisterRef> defs(&scratch);
+    std::pmr::vector<MirRegisterRef> uses(&scratch);
+    for (MirBlock *block : blockList)
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            inst->getDefinedRegisters(defs);
+            for (const auto &d : defs)
+            {
+                getOrAddReg(d);
+                if (d.isVirtual())
+                {
+                    definingInstMap.try_emplace(d, inst);
+                }
+            }
+            inst->getUsedRegisters(uses);
+            for (const auto &u : uses)
+            {
+                getOrAddReg(u);
+            }
+        }
+    }
+
+    const size_t numRegs = regUniverse.size();
+    if (numRegs == 0)
+    {
+        return true;
+    }
+
+    std::pmr::vector<DenseBitSet> defBits(&scratch);
+    std::pmr::vector<DenseBitSet> useBits(&scratch);
+    std::pmr::vector<DenseBitSet> liveInBits(&scratch);
+    std::pmr::vector<DenseBitSet> liveOutBits(&scratch);
+    defBits.reserve(numBlocks);
+    useBits.reserve(numBlocks);
+    liveInBits.reserve(numBlocks);
+    liveOutBits.reserve(numBlocks);
+    for (size_t i = 0; i < numBlocks; ++i)
+    {
+        defBits.emplace_back(numRegs);
+        useBits.emplace_back(numRegs);
+        liveInBits.emplace_back(numRegs);
+        liveOutBits.emplace_back(numRegs);
+    }
+
+    for (size_t bIdx = 0; bIdx < numBlocks; ++bIdx)
+    {
+        for (MirInstruction *inst : blockList[bIdx]->getInstructions())
+        {
+            inst->getUsedRegisters(uses);
+            for (const auto &u : uses)
+            {
+                const uint32_t id = regToIdx[u];
+                if (!defBits[bIdx].test(id))
+                {
+                    useBits[bIdx].set(id);
+                }
+            }
+            inst->getDefinedRegisters(defs);
+            for (const auto &d : defs)
+            {
+                defBits[bIdx].set(regToIdx[d]);
+            }
+        }
+    }
+
+    // 4. Backward dataflow liveness using CFG successors.
+    CodeFlowAnalysisPass *cfgPass = passManager->getCachedAnalysis<CodeFlowAnalysisPass>();
+    if (!cfgPass)
+    {
+        cfgPass = passManager->getAnalysis<CodeFlowAnalysisPass>(ctx);
+    }
+    CodeFlowResult *cfg = cfgPass ? cfgPass->getResult() : nullptr;
+
+    std::pmr::vector<std::pmr::vector<uint32_t>> denseSuccs(numBlocks, &scratch);
+    if (cfg)
+    {
+        for (size_t bIdx = 0; bIdx < numBlocks; ++bIdx)
+        {
+            const auto succs = cfg->getSuccessors(blockList[bIdx]->getId());
+            denseSuccs[bIdx].reserve(succs.size());
+            for (MirId sId : succs)
+            {
+                auto it = blockToIdx.find(sId);
+                if (it != blockToIdx.end())
+                {
+                    denseSuccs[bIdx].push_back(it->second);
+                }
+            }
+        }
+    }
+
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (size_t rev = numBlocks; rev-- > 0;)
+        {
+            auto &liveOut = liveOutBits[rev];
+            auto &liveIn = liveInBits[rev];
+
+            for (uint32_t succIdx : denseSuccs[rev])
+            {
+                if (liveOut.unionWith(liveInBits[succIdx]))
+                    changed = true;
+            }
+
+            if (liveIn.computeLiveIn(useBits[rev], liveOut, defBits[rev]))
+                changed = true;
+        }
+    }
+
+    // 5. Build compact live intervals [start, end] for all virtual and physical registers.
+    std::pmr::vector<LiveInterval> intervals(numRegs, &scratch);
+    for (uint32_t r = 0; r < numRegs; ++r)
+    {
+        intervals[r].reg = regUniverse[r];
+        intervals[r].denseId = r;
+    }
+
+    auto extendRange = [&](uint32_t r, uint32_t pos)
+    {
+        if (pos < intervals[r].start)
+        {
+            intervals[r].start = pos;
+        }
+        if (pos > intervals[r].end)
+        {
+            intervals[r].end = pos;
+        }
+    };
+
+    uint32_t instPos = 0;
+    for (size_t bIdx = 0; bIdx < numBlocks; ++bIdx)
+    {
+        const uint32_t bStart = blockRanges[bIdx].start;
+        const uint32_t bEnd = blockRanges[bIdx].end;
+        const bool hasInsts = !blockList[bIdx]->getInstructions().empty();
+
+        if (hasInsts)
+        {
+            liveInBits[bIdx].forEachSetBit([&](size_t bit) { extendRange(static_cast<uint32_t>(bit), bStart); });
+            liveOutBits[bIdx].forEachSetBit([&](size_t bit) { extendRange(static_cast<uint32_t>(bit), bEnd); });
+        }
+
+        for (MirInstruction *inst : blockList[bIdx]->getInstructions())
+        {
+            inst->getUsedRegisters(uses);
+            for (const auto &u : uses)
+            {
+                extendRange(regToIdx[u], instPos);
+            }
+            inst->getDefinedRegisters(defs);
+            for (const auto &d : defs)
+            {
+                extendRange(regToIdx[d], instPos);
+            }
+            ++instPos;
+        }
+    }
+
+    // Collect fixed physical intervals per bank and virtual intervals to allocate.
+    struct FixedRange
+    {
+        size_t physId;
+        uint32_t start;
+        uint32_t end;
+    };
+    std::pmr::unordered_map<MirRegisterBank *, std::pmr::vector<FixedRange>> fixedPhysByBank(&scratch);
+    std::pmr::vector<LiveInterval *> vregIntervals(&scratch);
+
+    for (uint32_t r = 0; r < numRegs; ++r)
+    {
+        LiveInterval &iv = intervals[r];
+        if (iv.start == kInvalidIdx)
+        {
+            continue;
+        }
+        if (iv.reg.isPhysical())
+        {
+            MirRegisterBank *bank = iv.reg.getClass() ? iv.reg.getClass()->getBank() : nullptr;
+            auto [it, _] = fixedPhysByBank.try_emplace(bank);
+            it->second.push_back({ iv.reg.getId(), iv.start, iv.end });
+        }
+        else
+        {
+            // Check whether this interval spans across any CALL instruction.
+            auto callIt = std::upper_bound(callPositions.begin(), callPositions.end(), iv.start);
+            if (callIt != callPositions.end() && *callIt < iv.end)
+            {
+                iv.crossesCall = true;
+            }
+            vregIntervals.push_back(&iv);
+        }
+    }
+
+    std::sort(vregIntervals.begin(),
+              vregIntervals.end(),
+              [](const LiveInterval *a, const LiveInterval *b)
+              {
+                  if (a->start != b->start)
+                      return a->start < b->start;
+                  if (a->end != b->end)
+                      return a->end < b->end;
+                  return a->denseId < b->denseId;
+              });
+
+    // Build caller-saved lookup per bank for O(1) check.
+    std::pmr::unordered_map<MirRegisterBank *, std::pmr::unordered_set<size_t>> callerSavedByBank(&scratch);
+    if (cc)
+    {
+        for (const auto &csReg : cc->getAllCallerSavedRegs())
+        {
+            MirRegisterBank *bank = csReg.getClass() ? csReg.getClass()->getBank() : nullptr;
+            auto [it, _] = callerSavedByBank.try_emplace(bank);
+            it->second.insert(csReg.getId());
+        }
+    }
+
+    // 6. Linear-scan allocation.
+    // Sort register-class descriptors by m_id so iteration never depends on unordered_map bucket order.
+    std::pmr::unordered_map<MirRegisterClass *, std::pmr::vector<MirRegisterDescriptor *>> sortedRegsCache(&scratch);
+    auto getSortedClassRegs = [&](MirRegisterClass *cls) -> const std::pmr::vector<MirRegisterDescriptor *> &
+    {
+        auto it = sortedRegsCache.find(cls);
+        if (it != sortedRegsCache.end())
+            return it->second;
+
+        auto &vec = sortedRegsCache.try_emplace(cls).first->second;
+        const auto &regs = cls->getRegs();
+        vec.reserve(regs.size());
+        for (const auto &[name, desc] : regs)
+        {
+            vec.push_back(desc);
+        }
+        std::sort(vec.begin(),
+                  vec.end(),
+                  [](const MirRegisterDescriptor *a, const MirRegisterDescriptor *b) { return a->m_name < b->m_name; });
+        return vec;
+    };
+
+    // Reserve up to 3 non-reserved, non-fixed registers per bank as spill/reload scratch registers
+    // so step 8 always has collision-free scratch registers even for 3-operand instructions.
+    std::pmr::unordered_map<MirRegisterBank *, std::pmr::unordered_set<size_t>> scratchPhysByBank(&scratch);
+    for (LiveInterval *iv : vregIntervals)
+    {
+        MirRegisterClass *cls = iv->reg.getClass();
+        if (!cls)
+            continue;
+        MirRegisterBank *bank = cls->getBank();
+        if (scratchPhysByBank.contains(bank))
+            continue;
+
+        auto &scratchSet = scratchPhysByBank.try_emplace(bank).first->second;
+        const auto &sortedRegs = getSortedClassRegs(cls);
+        std::pmr::vector<MirRegisterDescriptor *> cands(&scratch);
+        cands.reserve(sortedRegs.size());
+        for (MirRegisterDescriptor *desc : sortedRegs)
+        {
+            if (reservedRegs.contains(MirRegisterRef::preg(desc)))
+                continue;
+            bool inFixed = false;
+            if (auto fIt = fixedPhysByBank.find(bank); fIt != fixedPhysByBank.end())
+            {
+                for (const auto &fr : fIt->second)
+                {
+                    if (fr.physId == desc->m_id)
+                    {
+                        inFixed = true;
+                        break;
+                    }
+                }
+            }
+            if (!inFixed)
+            {
+                cands.push_back(desc);
+            }
+        }
+        // Keep at least 4 allocatable registers; reserve up to 3 from the tail as scratch.
+        for (size_t k = 0; k < 3 && cands.size() > 4 + k; ++k)
+        {
+            scratchSet.insert(cands[cands.size() - 1 - k]->m_id);
+        }
+    }
+
+    std::pmr::vector<LiveInterval *> active(&scratch);
+    std::pmr::unordered_map<MirRegisterRef, MirRegisterRef> allocatedVRegs(&scratch);
+    std::pmr::unordered_map<MirRegisterRef, StackFrameObject *> spilledVRegs(&scratch);
+
+    auto isFixedConflict = [&](MirRegisterBank *bank, size_t physId, uint32_t start, uint32_t end) -> bool
+    {
+        auto it = fixedPhysByBank.find(bank);
+        if (it == fixedPhysByBank.end())
+            return false;
+        for (const auto &fr : it->second)
+        {
+            if (fr.physId == physId && !(fr.end < start || fr.start > end))
+                return true;
+        }
+        return false;
+    };
+
+    auto isCallerSaved = [&](MirRegisterBank *bank, size_t physId) -> bool
+    {
+        auto it = callerSavedByBank.find(bank);
+        return it != callerSavedByBank.end() && it->second.contains(physId);
+    };
+
+    for (LiveInterval *cur : vregIntervals)
+    {
+        // Expire intervals that ended before cur->start.
+        active.erase(std::remove_if(active.begin(),
+                                    active.end(),
+                                    [cur](const LiveInterval *a) { return a->end < cur->start; }),
+                     active.end());
+
+        MirRegisterClass *regClass = cur->reg.getClass();
+        if (!regClass)
+        {
+            ctx->getDiagCollector()->error("LinearScanStrategy", "Virtual register missing register class");
+            return false;
+        }
+        MirRegisterBank *bank = regClass->getBank();
+
+        // Collect physical IDs currently occupied by active intervals in the same bank.
+        std::pmr::unordered_set<size_t> activePhysIds(&scratch);
+        for (const LiveInterval *a : active)
+        {
+            MirRegisterBank *aBank = a->assignedPhys.getClass() ? a->assignedPhys.getClass()->getBank() : nullptr;
+            if (aBank == bank)
+            {
+                activePhysIds.insert(a->assignedPhys.getId());
+            }
+        }
+
+        MirRegisterRef chosenPhys;
+        const auto &sortedRegs = getSortedClassRegs(regClass);
+        for (MirRegisterDescriptor *regDesc : sortedRegs)
+        {
+            MirRegisterRef cand = MirRegisterRef::preg(regDesc);
+            if (reservedRegs.contains(cand))
+                continue;
+            if (auto sIt = scratchPhysByBank.find(bank);
+                sIt != scratchPhysByBank.end() && sIt->second.contains(regDesc->m_id))
+                continue;
+            if (activePhysIds.contains(regDesc->m_id))
+                continue;
+            if (cur->crossesCall && isCallerSaved(bank, regDesc->m_id))
+                continue;
+            if (isFixedConflict(bank, regDesc->m_id, cur->start, cur->end))
+                continue;
+
+            chosenPhys = cand;
+            break;
+        }
+
+        if (chosenPhys.isPhysical())
+        {
+            cur->assignedPhys = chosenPhys;
+            active.push_back(cur);
+            allocatedVRegs[cur->reg] = chosenPhys;
+            continue;
+        }
+
+        // Spill: check if an active interval in the same bank ends later than cur.
+        LiveInterval *spillCandidate = nullptr;
+        for (LiveInterval *a : active)
+        {
+            MirRegisterBank *aBank = a->assignedPhys.getClass() ? a->assignedPhys.getClass()->getBank() : nullptr;
+            if (aBank != bank)
+                continue;
+            if (a->assignedPhys.getClass() != regClass)
+                continue;
+            if (cur->crossesCall && isCallerSaved(bank, a->assignedPhys.getId()))
+                continue;
+            if (isFixedConflict(bank, a->assignedPhys.getId(), cur->start, cur->end))
+                continue;
+            if (!spillCandidate || a->end > spillCandidate->end)
+            {
+                spillCandidate = a;
+            }
+        }
+
+        if (spillCandidate && spillCandidate->end > cur->end)
+        {
+            cur->assignedPhys = spillCandidate->assignedPhys;
+            allocatedVRegs[cur->reg] = cur->assignedPhys;
+
+            spillCandidate->spilled = true;
+            allocatedVRegs.erase(spillCandidate->reg);
+            spilledVRegs[spillCandidate->reg] = nullptr;
+
+            active.erase(std::remove(active.begin(), active.end(), spillCandidate), active.end());
+            active.push_back(cur);
+        }
+        else
+        {
+            cur->spilled = true;
+            spilledVRegs[cur->reg] = nullptr;
+        }
+    }
+
+    // 7. Record callee-saved registers used and rewrite non-spilled virtual registers.
+    if (cc)
+    {
+        for (const auto &[vreg, physRef] : allocatedVRegs)
+        {
+            const auto &calleeSaved = cc->getCalleeSavedRegs(vreg.getClass());
+            for (const auto &csReg : calleeSaved)
+            {
+                if (isSameBankAndId(csReg, physRef))
+                {
+                    fBuilder.addPhysRegUse(func, csReg);
+                    break;
+                }
+            }
+        }
+    }
+
+    for (MirBlock *block : blockList)
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            auto &operands = inst->getOperands();
+            for (size_t i = 0; i < operands.size(); ++i)
+            {
+                auto rewriteReg = [&](MirRegister *reg)
+                {
+                    if (!reg)
+                        return;
+                    MirRegisterRef ref = reg->getRef();
+                    if (!ref.isVirtual())
+                        return;
+
+                    auto it = allocatedVRegs.find(ref);
+                    if (it != allocatedVRegs.end())
+                    {
+                        const MirRegisterRef &physRef = it->second;
+                        bool isFpr = false;
+                        if (physRef.getClass() && physRef.getClass()->getBank())
+                        {
+                            std::string_view bankName = physRef.getClass()->getBank()->getName();
+                            isFpr = (bankName.find("FPR") != std::string_view::npos);
+                        }
+                        analysisData->m_vregToLocation[ref.getId()] = {
+                            .isSpill = false,
+                            .physRegId = static_cast<uint32_t>(physRef.getId()),
+                            .isFpr = isFpr,
+                            .spillSlotId = 0
+                        };
+                        reg->setRef(physRef);
+                    }
+                };
+
+                if (operands[i]->isOfType<MirRegister>())
+                {
+                    rewriteReg(operands[i]->get<MirRegister>());
+                }
+                else if (auto *mem = operands[i]->get<MirMemory>())
+                {
+                    rewriteReg(mem->getBase());
+                    rewriteReg(mem->getIndex());
+                }
+            }
+        }
+    }
+
+    // 8. Allocate spill slots and rewrite spilled virtual registers with free scratch physical registers.
+    if (!spilledVRegs.empty())
+    {
+        MirOperandBuilder opBuilder(ctx);
+        for (auto &[spillRef, slotPtr] : spilledVRegs)
+        {
+            MirRegister *vreg = func->getRegisterInfo() ? func->getRegisterInfo()->getRegister(spillRef.getId()) : nullptr;
+            if (!vreg)
+            {
+                vreg = ctx->getRegisterById(spillRef.getId());
+            }
+            auto defIt = definingInstMap.find(spillRef);
+            MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
+
+            if (vreg && !regAllocator->isRematerializable(vreg, defInst))
+            {
+                slotPtr = stackFrame->createStackSpill(vreg->getMirType());
+                analysisData->m_vregToLocation[spillRef.getId()] = {
+                    .isSpill = true,
+                    .physRegId = 0,
+                    .isFpr = false,
+                    .spillSlotId = slotPtr->m_id
+                };
+            }
+        }
+
+        uint32_t curInstPos = 0;
+        for (MirBlock *block : blockList)
+        {
+            MirInstructionBuilder iBuilder(ctx, block, InsertionType::Append);
+            for (auto it = block->begin(); it != block->end(); ++curInstPos)
+            {
+                auto nextIt = std::next(it);
+                MirInstruction *inst = *it;
+                SourceReference *srcRef = inst->getSourceRef();
+                auto &operands = inst->getOperands();
+
+                // Collect physical register IDs used by this instruction OR live across curInstPos.
+                std::pmr::unordered_map<MirRegisterBank *, std::pmr::unordered_set<size_t>> busyPhysByBank(&scratch);
+                auto markBusy = [&](MirRegisterBank *bank, size_t physId)
+                {
+                    auto [bIt, _] = busyPhysByBank.try_emplace(bank);
+                    bIt->second.insert(physId);
+                };
+
+                inst->getUsedRegisters(uses);
+                for (const auto &u : uses)
+                {
+                    if (u.isPhysical())
+                        markBusy(u.getClass() ? u.getClass()->getBank() : nullptr, u.getId());
+                }
+                inst->getDefinedRegisters(defs);
+                for (const auto &d : defs)
+                {
+                    if (d.isPhysical())
+                        markBusy(d.getClass() ? d.getClass()->getBank() : nullptr, d.getId());
+                }
+                for (const auto &[vreg, physRef] : allocatedVRegs)
+                {
+                    const uint32_t vIdx = regToIdx[vreg];
+                    const LiveInterval &iv = intervals[vIdx];
+                    if (iv.start <= curInstPos && curInstPos <= iv.end)
+                    {
+                        markBusy(physRef.getClass() ? physRef.getClass()->getBank() : nullptr, physRef.getId());
+                    }
+                }
+                for (const auto &[bank, fixedList] : fixedPhysByBank)
+                {
+                    for (const auto &fr : fixedList)
+                    {
+                        if (fr.start <= curInstPos && curInstPos <= fr.end)
+                            markBusy(bank, fr.physId);
+                    }
+                }
+
+                struct DeferredSpill
+                {
+                    MirRegister *scratchReg;
+                    StackFrameObject *slot;
+                };
+                struct SpillTempState
+                {
+                    MirRegister *scratchReg{ nullptr };
+                    bool reloaded{ false };
+                    bool spilled{ false };
+                };
+                std::vector<DeferredSpill> postSpills;
+                std::pmr::unordered_map<MirRegisterRef, SpillTempState> reloadedTemps(&scratch);
+                bool spillFailed = false;
+
+                auto pickScratchPhys = [&](MirRegister *origReg, bool isRead, bool isWrite) -> MirRegister *
+                {
+                    if (!origReg || !origReg->getRef().isVirtual())
+                        return nullptr;
+                    MirRegisterRef ref = origReg->getRef();
+                    if (!spilledVRegs.contains(ref))
+                        return nullptr;
+                    if (!isRead && !isWrite)
+                        return nullptr;
+
+                    auto cached = reloadedTemps.find(ref);
+                    if (cached == reloadedTemps.end())
+                    {
+                        MirRegisterClass *cls = ref.getClass();
+                        if (!cls)
+                        {
+                            spillFailed = true;
+                            return nullptr;
+                        }
+                        MirRegisterBank *bank = cls->getBank();
+                        auto busyIt = busyPhysByBank.find(bank);
+
+                        MirRegisterDescriptor *chosenDesc = nullptr;
+                        for (MirRegisterDescriptor *regDesc : getSortedClassRegs(cls))
+                        {
+                            MirRegisterRef cand = MirRegisterRef::preg(regDesc);
+                            if (reservedRegs.contains(cand))
+                                continue;
+                            if (busyIt != busyPhysByBank.end() && busyIt->second.contains(regDesc->m_id))
+                                continue;
+                            chosenDesc = regDesc;
+                            markBusy(bank, regDesc->m_id);
+                            break;
+                        }
+                        if (!chosenDesc)
+                        {
+                            ctx->getDiagCollector()->error("LinearScanStrategy",
+                                                           "No scratch physical register available for spill reload");
+                            spillFailed = true;
+                            return nullptr;
+                        }
+
+                        if (cc)
+                        {
+                            const auto &calleeSaved = cc->getCalleeSavedRegs(cls);
+                            for (const auto &csReg : calleeSaved)
+                            {
+                                if (csReg.getId() == chosenDesc->m_id)
+                                {
+                                    fBuilder.addPhysRegUse(func, csReg);
+                                    break;
+                                }
+                            }
+                        }
+
+                        MirRegister *scratchReg = opBuilder.buildPhysReg(
+                                origReg->getMirType(), chosenDesc->m_id, chosenDesc->m_name, cls, srcRef);
+                        cached = reloadedTemps.emplace(ref, SpillTempState{ scratchReg, false, false }).first;
+                    }
+
+                    SpillTempState &state = cached->second;
+                    auto defIt = definingInstMap.find(ref);
+                    MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
+                    bool remat = regAllocator->isRematerializable(origReg, defInst);
+                    StackFrameObject *slot = spilledVRegs[ref];
+
+                    if (isRead && !state.reloaded)
+                    {
+                        if (remat)
+                        {
+                            regAllocator->reMaterialize(raCtx, block, it, srcRef, state.scratchReg, defInst);
+                        }
+                        else if (slot)
+                        {
+                            regAllocator->emitReload(raCtx, block, it, srcRef, state.scratchReg, slot);
+                        }
+                        state.reloaded = true;
+                    }
+                    if (isWrite && !state.spilled)
+                    {
+                        if (!remat && slot)
+                        {
+                            postSpills.push_back({ state.scratchReg, slot });
+                        }
+                        state.spilled = true;
+                    }
+                    return state.scratchReg;
+                };
+
+                for (size_t i = 0; i < operands.size(); ++i)
+                {
+                    if (operands[i]->isOfType<MirRegister>())
+                    {
+                        MirRegister *regOp = operands[i]->get<MirRegister>();
+                        MirOperandFlag flags = inst->getOperandFlag(i);
+                        bool isRead = (flags & MirOperandFlag::Read);
+                        bool isWrite = (flags & MirOperandFlag::Write);
+                        if (MirRegister *scratchReg = pickScratchPhys(regOp, isRead, isWrite))
+                        {
+                            iBuilder.swapOperand(inst, scratchReg, i);
+                        }
+                    }
+                    else if (auto *mem = operands[i]->get<MirMemory>())
+                    {
+                        if (mem->hasBaseReg())
+                        {
+                            if (MirRegister *scratchBase = pickScratchPhys(mem->getBase(), true, false))
+                            {
+                                mem->setBase(scratchBase);
+                            }
+                        }
+                        if (mem->hasIndexReg())
+                        {
+                            if (MirRegister *scratchIdx = pickScratchPhys(mem->getIndex(), true, false))
+                            {
+                                mem->setIndex(scratchIdx);
+                            }
+                        }
+                    }
+                }
+
+                for (const auto &spill : postSpills)
+                {
+                    regAllocator->emitSpill(raCtx, block, it, srcRef, spill.slot, spill.scratchReg);
+                }
+                if (spillFailed)
+                {
+                    return false;
+                }
+                it = nextIt;
+            }
+        }
+    }
+
+    regAllocator->eliminateRedundantCopies(raCtx);
+    return true;
+}

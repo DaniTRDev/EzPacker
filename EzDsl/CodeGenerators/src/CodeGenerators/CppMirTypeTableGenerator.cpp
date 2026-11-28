@@ -76,6 +76,7 @@ void CppMirTypeTableGenerator::emitHeader(CppSourceEmitter &emitter, const std::
     emitter.emitInclude("array", true);
     emitter.emitInclude("list", true);
     emitter.emitInclude("memory_resource", true);
+    emitter.emitInclude("shared_mutex", true);
     emitter.emitInclude("string", true);
     emitter.emitInclude("string_view", true);
     emitter.emitInclude("unordered_map", true);
@@ -215,6 +216,16 @@ void CppMirTypeTableGenerator::emitHeader(CppSourceEmitter &emitter, const std::
         }
         emitter.emitBlankLine();
 
+        emitter.emitLine("MirType *createUnlocked(MirTypeKind kind,");
+        emitter.emitLine("                        size_t totalSizeInBits,");
+        emitter.emitLine("                        size_t totalAlignmentInBits,");
+        emitter.emitLine("                        std::pmr::vector<MirType *> subTypes,");
+        emitter.emitLine("                        const std::string_view &name,");
+        emitter.emitLine("                        uint8_t compactId = CustomCompactId);");
+        emitter.emitBlankLine();
+
+        emitter.emitLine("mutable std::shared_mutex m_mutex;");
+        emitter.emitLine("std::pmr::monotonic_buffer_resource m_ownArena;");
         emitter.emitLine("std::pmr::memory_resource *m_arena;");
         emitter.emitBlankLine();
 
@@ -243,18 +254,21 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
 
     emitter.emitInclude("Type/MirTypeTable.h");
     emitter.emitInclude("Operand/MirOperands.h");
+    emitter.emitInclude("mutex", true);
     emitter.emitBlankLine();
 
     emitter.emitLine("MirTypeTable::MirTypeTable(std::pmr::memory_resource *globalArena, size_t pointerBitWidth) :");
     emitter.indent();
     emitter.emitLine("m_pointerBitWidth(pointerBitWidth),");
-    emitter.emitLine("m_arena(globalArena),");
-    emitter.emitLine("m_typeNames(globalArena),");
-    emitter.emitLine("m_idToType(globalArena),");
-    emitter.emitLine("m_pointerCache(globalArena)");
+    emitter.emitLine("m_ownArena(),");
+    emitter.emitLine("m_arena(&m_ownArena),");
+    emitter.emitLine("m_typeNames(&m_ownArena),");
+    emitter.emitLine("m_idToType(&m_ownArena),");
+    emitter.emitLine("m_pointerCache(&m_ownArena)");
     emitter.dedent();
     {
         auto ctorScope = emitter.enterBlock();
+        emitter.emitLine("(void)globalArena;");
         emitter.emitLine("m_compactIdToType.fill(nullptr);");
     }
     emitter.emitBlankLine();
@@ -266,6 +280,19 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
     emitter.emitLine("                              std::pmr::vector<MirType *> subTypes,");
     emitter.emitLine("                              const std::string_view &name,");
     emitter.emitLine("                              uint8_t compactId)");
+    {
+        auto fnScope = emitter.enterBlock();
+        emitter.emitLine("std::unique_lock<std::shared_mutex> lock(m_mutex);");
+        emitter.emitLine("return createUnlocked(kind, totalSizeInBits, totalAlignmentInBits, std::move(subTypes), name, compactId);");
+    }
+    emitter.emitBlankLine();
+
+    emitter.emitLine("MirType *MirTypeTable::createUnlocked(MirTypeKind kind,");
+    emitter.emitLine("                                      size_t totalSizeInBits,");
+    emitter.emitLine("                                      size_t totalAlignmentInBits,");
+    emitter.emitLine("                                      std::pmr::vector<MirType *> subTypes,");
+    emitter.emitLine("                                      const std::string_view &name,");
+    emitter.emitLine("                                      uint8_t compactId)");
     {
         auto fnScope = emitter.enterBlock();
         emitter.emitLine("if (name.empty())");
@@ -329,9 +356,11 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         emitter.emitLine("structuralSignature += \"(\";");
         emitter.emitBlankLine();
 
-        emitter.emitLine("std::pmr::vector<MirType *> subTypes(m_arena);");
-        emitter.emitLine("subTypes.reserve(parameters.size() + 1);");
-        emitter.emitLine("subTypes.push_back(returnType);");
+        emitter.emitLine("char stackBuf[512];");
+        emitter.emitLine("std::pmr::monotonic_buffer_resource localArena(stackBuf, sizeof(stackBuf));");
+        emitter.emitLine("std::pmr::vector<MirType *> localSubTypes(&localArena);");
+        emitter.emitLine("localSubTypes.reserve(parameters.size() + 1);");
+        emitter.emitLine("localSubTypes.push_back(returnType);");
         emitter.emitBlankLine();
 
         emitter.emitLine("for (auto &param : parameters)");
@@ -343,9 +372,9 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
                 emitter.emitLine("continue;");
             }
             emitter.emitLine("MirType *paramType = param->getMirType();");
-            emitter.emitLine("subTypes.push_back(paramType);");
+            emitter.emitLine("localSubTypes.push_back(paramType);");
             emitter.emitBlankLine();
-            emitter.emitLine("if (subTypes.size() > 2)");
+            emitter.emitLine("if (localSubTypes.size() > 2)");
             {
                 auto ifScope = emitter.enterBlock();
                 emitter.emitLine("structuralSignature += \",\";");
@@ -355,17 +384,25 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         emitter.emitLine("structuralSignature += \")\";");
         emitter.emitBlankLine();
 
-        emitter.emitLine("std::pmr::string lookupKey(structuralSignature, m_arena);");
+        emitter.emitLine("std::pmr::string lookupKey(structuralSignature, &localArena);");
+        emitter.emitLine("{");
+        emitter.indent();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("auto it = m_typeNames.find(lookupKey);");
         emitter.emitLine("if (it != m_typeNames.end())");
-        {
-            auto ifScope = emitter.enterBlock();
-            emitter.emitLine("return it->second;");
-        }
+        emitter.emitLine("    return it->second;");
+        emitter.dedent();
+        emitter.emitLine("}");
         emitter.emitBlankLine();
 
-        emitter.emitLine("return create(MirTypeKind::Function, m_pointerBitWidth, m_pointerBitWidth, "
-                         "std::move(subTypes), lookupKey, CustomCompactId);");
+        emitter.emitLine("std::unique_lock<std::shared_mutex> writeLock(m_mutex);");
+        emitter.emitLine("auto it = m_typeNames.find(lookupKey);");
+        emitter.emitLine("if (it != m_typeNames.end())");
+        emitter.emitLine("    return it->second;");
+        emitter.emitBlankLine();
+        emitter.emitLine("std::pmr::vector<MirType *> subTypes(localSubTypes.begin(), localSubTypes.end(), m_arena);");
+        emitter.emitLine("return createUnlocked(MirTypeKind::Function, m_pointerBitWidth, m_pointerBitWidth, "
+                         "std::move(subTypes), structuralSignature, CustomCompactId);");
     }
     emitter.emitBlankLine();
 
@@ -380,12 +417,20 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         }
         emitter.emitBlankLine();
 
+        emitter.emitLine("{");
+        emitter.indent();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("auto it = m_pointerCache.find(srcType);");
         emitter.emitLine("if (it != m_pointerCache.end())");
-        {
-            auto ifScope = emitter.enterBlock();
-            emitter.emitLine("return it->second;");
-        }
+        emitter.emitLine("    return it->second;");
+        emitter.dedent();
+        emitter.emitLine("}");
+        emitter.emitBlankLine();
+
+        emitter.emitLine("std::unique_lock<std::shared_mutex> writeLock(m_mutex);");
+        emitter.emitLine("auto it = m_pointerCache.find(srcType);");
+        emitter.emitLine("if (it != m_pointerCache.end())");
+        emitter.emitLine("    return it->second;");
         emitter.emitBlankLine();
 
         emitter.emitLine("std::pmr::vector<MirType *> childTarget({ srcType }, m_arena);");
@@ -394,7 +439,7 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
 
         emitter.emitLine("MirType *newPointerType =");
         emitter.indent();
-        emitter.emitLine("create(MirTypeKind::Pointer, m_pointerBitWidth, m_pointerBitWidth, std::move(childTarget), "
+        emitter.emitLine("createUnlocked(MirTypeKind::Pointer, m_pointerBitWidth, m_pointerBitWidth, std::move(childTarget), "
                          "formattedName, CustomCompactId);");
         emitter.dedent();
         emitter.emitBlankLine();
@@ -416,15 +461,25 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         emitter.emitBlankLine();
 
         emitter.emitLine("std::string arraySignature = std::format(\"{}[{}]\", elementType->getName(), elementCount);");
-        emitter.emitLine("std::pmr::string lookupName(arraySignature, m_arena);");
+        emitter.emitLine("char stackBuf[256];");
+        emitter.emitLine("std::pmr::monotonic_buffer_resource localArena(stackBuf, sizeof(stackBuf));");
+        emitter.emitLine("std::pmr::string lookupName(arraySignature, &localArena);");
         emitter.emitBlankLine();
 
+        emitter.emitLine("{");
+        emitter.indent();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("auto it = m_typeNames.find(lookupName);");
         emitter.emitLine("if (it != m_typeNames.end())");
-        {
-            auto ifScope = emitter.enterBlock();
-            emitter.emitLine("return it->second;");
-        }
+        emitter.emitLine("    return it->second;");
+        emitter.dedent();
+        emitter.emitLine("}");
+        emitter.emitBlankLine();
+
+        emitter.emitLine("std::unique_lock<std::shared_mutex> writeLock(m_mutex);");
+        emitter.emitLine("auto it = m_typeNames.find(lookupName);");
+        emitter.emitLine("if (it != m_typeNames.end())");
+        emitter.emitLine("    return it->second;");
         emitter.emitBlankLine();
 
         emitter.emitLine("size_t totalSizeInBits = elementType->getTotalSizeInBits() * elementCount;");
@@ -432,8 +487,8 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
         emitter.emitLine("std::pmr::vector<MirType *> childType({ elementType }, m_arena);");
         emitter.emitBlankLine();
 
-        emitter.emitLine("return create(MirTypeKind::Array, totalSizeInBits, alignmentInBits, std::move(childType), "
-                         "lookupName, CustomCompactId);");
+        emitter.emitLine("return createUnlocked(MirTypeKind::Array, totalSizeInBits, alignmentInBits, std::move(childType), "
+                         "arraySignature, CustomCompactId);");
     }
     emitter.emitBlankLine();
 
@@ -441,6 +496,7 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
     emitter.emitLine("MirType *MirTypeTable::getFloatingTypeBySize(size_t sizeInBits) const");
     {
         auto fnScope = emitter.enterBlock();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("MirType *result = nullptr;");
         emitter.emitLine("for (auto &[id, type] : m_idToType)");
         {
@@ -470,6 +526,7 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
     emitter.emitLine("MirType *MirTypeTable::getIntegerTypeBySize(size_t sizeInBits) const");
     {
         auto fnScope = emitter.enterBlock();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("MirType *result = nullptr;");
         emitter.emitLine("for (auto &[id, type] : m_idToType)");
         {
@@ -498,6 +555,7 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
     emitter.emitLine("MirType *MirTypeTable::getMirTypeById(size_t id) const");
     {
         auto fnScope = emitter.enterBlock();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("auto it = m_idToType.find(id);");
         emitter.emitLine("return (it != m_idToType.end()) ? it->second : nullptr;");
     }
@@ -513,6 +571,7 @@ void CppMirTypeTableGenerator::emitSource(CppSourceEmitter &emitter, const std::
     emitter.emitLine("size_t MirTypeTable::getTypeCount() const");
     {
         auto fnScope = emitter.enterBlock();
+        emitter.emitLine("std::shared_lock<std::shared_mutex> readLock(m_mutex);");
         emitter.emitLine("return m_idToType.size();");
     }
     emitter.emitBlankLine();

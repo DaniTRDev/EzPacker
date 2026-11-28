@@ -374,7 +374,7 @@ target_inst VADDPS256rr(VR256:dst OUT, VR256:src1 IN, VR256:src2 IN) {
 ```
 
 - **`form: vex;`**: Selects the VEX prefix encoding engine supporting 2-byte (`0xC5`) and 3-byte (`0xC4`) prefixes.
-- **`vex_reg`**: Operand mapped to the inverted 4-bit `vvvv` field in the VEX byte sequence ($(\sim \text{reg}) \ \& \ 0\text{xF}$).
+- **`vex_reg`**: Operand mapped to the inverted 4-bit `vvvv` field in the VEX byte sequence (`(~reg) & 0xF`).
 - **`vex_l: true/false`**: Configures the vector length bit ($L=0$ for 128-bit, $L=1$ for 256-bit).
 - **`vex_w: true/false`**: Configures the 64-bit operand width bit $W$.
 

@@ -17,6 +17,11 @@ class MirFrameLowererPass : public IMirTransformPass
     MirFrameLowererPass(class MirBuilderContext *ctx, class TargetDesc *targetDesc);
 
     /**
+     * Overrides the target frame lowerer with a per-worker isolated instance.
+     */
+    void setFrameLowerer(class MirFrameLowerer *lowerer) noexcept { m_overrideLowerer = lowerer; }
+
+    /**
      * Returns "MirFrameLowererPass".
      */
     const char *getName() const override;
@@ -55,6 +60,7 @@ class MirFrameLowererPass : public IMirTransformPass
   private:
     class MirBuilderContext *m_ctx;                         ///< Shared builder context used to emit frame instructions.
     class TargetDesc *m_targetDesc;                         ///< Target providing the concrete frame lowerer.
+    class MirFrameLowerer *m_overrideLowerer{ nullptr };    ///< Optional per-worker frame lowerer override.
     std::pmr::list<class MirFunction *> m_loweredFunctions; ///< Functions already frame-lowered, for printResult.
 };
 

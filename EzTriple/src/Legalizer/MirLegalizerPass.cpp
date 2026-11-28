@@ -44,9 +44,10 @@ MirPassResult MirLegalizerPass::run(IntrusiveLinkedList<MirFunction>::const_iter
     }
 
     // 2. Legalize generic operations, calls, and returns via target legalizer
-    if (m_targetDesc && m_targetDesc->getLegalizer())
+    MirLegalizer *legalizer = m_overrideLegalizer ? m_overrideLegalizer : (m_targetDesc ? m_targetDesc->getLegalizer() : nullptr);
+    if (legalizer)
     {
-        bool legOk = m_targetDesc->getLegalizer()->legalizeFunction(func);
+        bool legOk = legalizer->legalizeFunction(func);
         if (!legOk)
         {
             return { .m_modifiedMir = modified, .m_executed = true, .m_succeeded = false };

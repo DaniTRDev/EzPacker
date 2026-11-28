@@ -77,8 +77,34 @@ class MirBuilderContext
 
     /**
      * Allocates and returns a new monotonically increasing MirId.
+     * When a per-function worker scope is active, allocates from the active function's partitioned ID space.
      */
     MirId createId();
+
+    /**
+     * Allocates a deterministic MirId partitioned for the given function (or falls back to createId() if null).
+     */
+    MirId createId(class MirFunction *func);
+
+    /**
+     * Binds or clears the thread-local active MirFunction for per-function ID partitioning and lookups.
+     */
+    static void setActiveFunction(class MirFunction *func) noexcept;
+
+    /**
+     * Returns the thread-local active MirFunction, or nullptr if executing in module scope.
+     */
+    static class MirFunction *getActiveFunction() noexcept;
+
+    /**
+     * Binds or clears the thread-local worker PMR arena overriding getGlobalAllocator().
+     */
+    static void setWorkerArena(std::pmr::monotonic_buffer_resource *arena) noexcept;
+
+    /**
+     * Returns the thread-local worker PMR arena, or nullptr if no worker scope is active.
+     */
+    static std::pmr::monotonic_buffer_resource *getWorkerArena() noexcept;
 
     /**
      * Retrieves a virtual/physical register by its numeric ID. Returns nullptr if not found.
@@ -132,6 +158,30 @@ class MirBuilderContext
     std::pmr::map<MirId, class MirGlobalVar *> m_globalVarIdToGVar;   // Used to search for global variables.
     std::pmr::map<MirId, class MirRegister *> m_registerIdToRegister; // Used to search for registers.
     std::unique_ptr<struct MirDebugMetadata> m_debugMeta;             // Optional debug metadata sidecar.
+};
+
+/**
+ * RAII guard binding a thread-local MirFunction and worker PMR arena for isolated per-function pass execution.
+ */
+class MirWorkerScope
+{
+  public:
+    /**
+     * Binds func and arena as the active thread-local function and worker arena for this scope.
+     */
+    MirWorkerScope(class MirFunction *func, std::pmr::monotonic_buffer_resource *arena) noexcept;
+
+    /**
+     * Restores the previous thread-local active function and worker arena.
+     */
+    ~MirWorkerScope() noexcept;
+
+    MirWorkerScope(const MirWorkerScope &) = delete;
+    MirWorkerScope &operator=(const MirWorkerScope &) = delete;
+
+  private:
+    class MirFunction *m_prevFunc;
+    std::pmr::monotonic_buffer_resource *m_prevArena;
 };
 
 #endif // EZMIR_MIR_BUILDER_CONTEXT_H

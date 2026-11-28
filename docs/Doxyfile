@@ -31,10 +31,11 @@ FILE_PATTERNS          = *.h \
                          *.md
 
 RECURSIVE              = YES
-EXCLUDE_PATTERNS       = */cmake-build-*/* \
-                         */_deps/* \
-                         */build/* \
-                         */LibBf/* \
+SEARCH_INCLUDES        = YES
+INCLUDE_PATH           = LibBf/include \
+                         cmake-build-release/EzMir/generated \
+                         cmake-build-release/EzMir/generated/Instruction
+EXCLUDE_PATTERNS       = */_deps/* \
                          */.git/* \
                          */.idea/* \
                          */docs/doxygen/*

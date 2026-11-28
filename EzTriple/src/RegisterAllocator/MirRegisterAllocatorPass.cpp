@@ -16,10 +16,13 @@
  * target/context pointers are tolerated here and reported by run(), so construction never
  * dereferences them.
  */
-MirRegisterAllocatorPass::MirRegisterAllocatorPass(MirBuilderContext *ctx, TargetDesc *targetDesc, bool coalescingEnabled) :
+MirRegisterAllocatorPass::MirRegisterAllocatorPass(MirBuilderContext *ctx,
+                                                   TargetDesc *targetDesc,
+                                                   bool coalescingEnabled,
+                                                   RegAllocStrategyKind strategyKind) :
     m_ctx(ctx), m_regAllocator(targetDesc ? targetDesc->getRegisterAllocator() : nullptr),
     m_result(ctx ? ctx->getGlobalAllocator() : std::pmr::get_default_resource()), m_targetDesc(targetDesc),
-    m_coalescingEnabled(coalescingEnabled)
+    m_coalescingEnabled(coalescingEnabled), m_strategyKind(strategyKind)
 {
 }
 
@@ -36,10 +39,7 @@ MirPassIterationPlace MirRegisterAllocatorPass::getIterationPlace() const { retu
 MirPassResult MirRegisterAllocatorPass::run(IntrusiveLinkedList<class MirFunction>::const_iterator it,
                                             class MirPassManager *passManager)
 {
-    bool allocationComplete = false;
     MirFunction *func = *it;
-    size_t iterationCount = 0;
-    constexpr size_t maxIterations = 100;
 
     if (!m_ctx || !m_targetDesc || !m_regAllocator || !func || !passManager)
     {
@@ -67,85 +67,9 @@ MirPassResult MirRegisterAllocatorPass::run(IntrusiveLinkedList<class MirFunctio
         return { .m_modifiedMir = false, .m_executed = true, .m_succeeded = false };
     };
 
-    LivenessAnalysisPass *livenessAnalysis = passManager->getAnalysis<LivenessAnalysisPass>(m_ctx);
-    CodeFlowAnalysisPass *cfgPass = passManager->getCachedAnalysis<CodeFlowAnalysisPass>();
-    if (!cfgPass)
+    auto strategy = createRegisterAllocationStrategy(m_strategyKind);
+    if (!strategy->allocate(func, m_ctx, m_targetDesc, m_regAllocator, passManager, ctx))
     {
-        cfgPass = passManager->getAnalysis<CodeFlowAnalysisPass>(m_ctx);
-    }
-
-    while (!allocationComplete && iterationCount < maxIterations)
-    {
-        iterationCount++;
-
-        if (iterationCount > 1)
-        {
-            // Spill rewriting only inserts/updates instructions within existing blocks; CFG edges are
-            // invariant, so recompute liveness for this function only without module-wide invalidation.
-            CodeFlowResult *cfgResult = cfgPass ? cfgPass->getResult() : nullptr;
-            if (!livenessAnalysis || !livenessAnalysis->recomputeForFunction(func, cfgResult))
-            {
-                passManager->invalidateAnalysis();
-                livenessAnalysis = passManager->getAnalysis<LivenessAnalysisPass>(m_ctx);
-                cfgPass = passManager->getCachedAnalysis<CodeFlowAnalysisPass>();
-            }
-        }
-
-        // Iteration-scoped scratch arena: 100% of graph/coalescing/simplification memory
-        // is reclaimed at the end of every spill iteration.
-        std::array<std::byte, 64 * 1024> stackBuf;
-        std::pmr::monotonic_buffer_resource iterScratch(
-                stackBuf.data(), stackBuf.size(), std::pmr::new_delete_resource());
-        ctx->beginIteration(&iterScratch);
-
-        LivenessResult *result = livenessAnalysis ? livenessAnalysis->getResult() : nullptr;
-        if (!result)
-        {
-            ctx->endIteration();
-            return cleanupFailure();
-        }
-
-        if (!m_regAllocator->buildInterferenceGraph(result, ctx))
-        {
-            ctx->endIteration();
-            m_ctx->getDiagCollector()->builder(Diag_Error, "RegisterAllocatorPass")
-                    << "Failed to build interference graph for function " << func->getName();
-            return cleanupFailure();
-        }
-
-        // Conservatively coalesce copy-related and two-address registers
-        if (ctx->m_coalescingEnabled)
-        {
-            m_regAllocator->coalesce(ctx);
-        }
-
-        // Compute Initial Node Degrees & Lock Physical Nodes
-        m_regAllocator->evaluateInterferenceGraphDegree(ctx);
-
-        // Simplify Graph Nodes onto Select Stack
-        if (!m_regAllocator->simplify(ctx))
-        {
-            ctx->endIteration();
-            m_ctx->getDiagCollector()->builder(Diag_Error, "RegisterAllocatorPass")
-                    << "Simplification failed for function " << func->getName();
-            return cleanupFailure();
-        }
-
-        // Assign Colors (or emit spills and rewrite IR)
-        allocationComplete = m_regAllocator->selectColors(ctx);
-        if (allocationComplete)
-        {
-            // Rewrite Virtual Registers to Physical Registers while scratch coalesced leader map is live
-            m_regAllocator->rewriteColors(ctx);
-        }
-        ctx->endIteration();
-    }
-
-    if (!allocationComplete)
-    {
-        passManager->invalidateAnalysis();
-        m_ctx->getDiagCollector()->builder(Diag_Error, "RegisterAllocatorPass")
-                << "Register allocation exceeded maximum iteration limit without converging for " << func->getName();
         return cleanupFailure();
     }
 

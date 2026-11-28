@@ -250,6 +250,14 @@ void CppTargetDescGenerator::emitHeader(CppSourceEmitter &emitter,
             emitter.emitLine("MirLegalizer *getLegalizer() override;");
             emitter.emitLine("LegalizerInfo *getLegalizerInfo() override;");
             emitter.emitLine("MirRegisterAllocator *getRegisterAllocator() override;");
+            emitter.emitLine("std::unique_ptr<MirInstructionSelector> createInstructionSelector() override;");
+            if (isX86)
+            {
+                emitter.emitLine("std::unique_ptr<MirAddressingModeMatcher> createAddressingModeMatcher() override;");
+            }
+            emitter.emitLine("std::unique_ptr<MirLegalizer> createLegalizer() override;");
+            emitter.emitLine("std::unique_ptr<MirFrameLowerer> createFrameLowerer() override;");
+            emitter.emitLine("std::unique_ptr<MirRegisterAllocator> createRegisterAllocator() override;");
             emitter.emitLine("MirType *getMemOperandDisplacementType() override;");
             emitter.emitLine("MirRegisterRef getInstructionPtrReg() const override;");
             emitter.emitLine("size_t getStackSlotSize() const override {{ return {}; }}",
@@ -402,6 +410,10 @@ void CppTargetDescGenerator::emitSource(CppSourceEmitter &emitter,
     emitter.emitInclude(std::format("{}EncodingTable.h", targetLower));
     emitter.emitInclude(std::format("{}LegalizerActionTable.h", targetLower));
     emitter.emitInclude(std::format("{}TargetInstructionSelector.h", ns));
+    if (isX86)
+    {
+        emitter.emitInclude("InstructionSelector/MirAddressingModeMatcher.h");
+    }
     emitter.emitInclude(std::format("{}RelocationResolver.h", ns));
     emitter.emitInclude(std::format("{}CodeEmitter.h", ns));
     emitter.emitBlankLine();
@@ -580,6 +592,14 @@ void CppTargetDescGenerator::emitSource(CppSourceEmitter &emitter,
         emitter.emitLine("MirLegalizer *{}::getLegalizer() {{ return m_legalizer.get(); }}", className);
         emitter.emitLine("LegalizerInfo *{}::getLegalizerInfo() {{ return m_legalizerInfo.get(); }}", className);
         emitter.emitLine("MirRegisterAllocator *{}::getRegisterAllocator() {{ return m_regAlloc.get(); }}", className);
+        emitter.emitLine("std::unique_ptr<MirInstructionSelector> {}::createInstructionSelector() {{ return std::make_unique<{}TargetInstructionSelector>(this); }}", className, ns);
+        if (isX86)
+        {
+            emitter.emitLine("std::unique_ptr<MirAddressingModeMatcher> {}::createAddressingModeMatcher() {{ return std::make_unique<X86AddressingModeMatcher>(); }}", className);
+        }
+        emitter.emitLine("std::unique_ptr<MirLegalizer> {}::createLegalizer() {{ return std::make_unique<MirLegalizer>(m_ctx, this); }}", className);
+        emitter.emitLine("std::unique_ptr<MirFrameLowerer> {}::createFrameLowerer() {{ return std::make_unique<{}FrameLowerer>(); }}", className, ns);
+        emitter.emitLine("std::unique_ptr<MirRegisterAllocator> {}::createRegisterAllocator() {{ return std::make_unique<{}RegisterAllocator>(); }}", className, ns);
         emitter.emitBlankLine();
 
         emitter.emitLine("MirType *{}::getMemOperandDisplacementType()", className);

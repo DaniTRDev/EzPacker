@@ -32,7 +32,7 @@ class TargetTriple
     static TargetTriple getHostTriple();
 
     /**
-     * Reassembles the four components into the canonical <arch>-<vendor>-<sys>-<abi> form.
+     * Reassembles the four components into the canonical `<arch>-<vendor>-<sys>-<abi>` form.
      */
     std::string toString() const;
 

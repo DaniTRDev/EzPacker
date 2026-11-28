@@ -75,7 +75,7 @@ Items are organized by architectural subsystem and categorized by priority:
 ### 5.1 Register Allocator (`MirRegisterAllocatorPass`)
 - **[P1] Loop-Depth Weighted Spill Costs**:
   - Currently, spill costs in Chaitin-Briggs graph coloring are uniform or estimated based on definition/use counts.
-  - Incorporate loop nesting depth: multiply spill cost by $10^{\text{depth}}$ so values used inside tight inner loops are prioritized for physical registers.
+  - Incorporate loop nesting depth: multiply spill cost by `10^depth` so values used inside tight inner loops are prioritized for physical registers.
 - **[P2] Live Range Splitting**:
   - When a virtual register interferes with all available physical registers across a large function, split the live range across control-flow edges instead of spilling the variable throughout the entire function.
 - **[P2] Cross-Block Rematerialization**:

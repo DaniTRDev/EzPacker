@@ -66,11 +66,11 @@ This document tracks the end-to-end compilation throughput, memory footprint (pe
 ## 4. Baseline Empirical Scaling & Public Compiler Comparison
 
 ### Synthetic Scaling Exponents (`-O2`)
-- **Basic block count** (`synth_bb_N.c`, $N \in \{25, 50, 100, 150\}$, 0 spill iterations):
-  - Wall time scales as **$O(N^{2.91})$** (`17,283.53 ms` at $N=150$ at `-O2` vs `150.33 ms` at `-O0`).
-  - `MirRegisterAllocatorPass` scales as **$O(N^{2.99})$**; `LivenessAnalysisPass` scales as **$O(N^{1.65})$**.
-- **Virtual register / op count** (`synth_vreg_N.c`, $N \in \{25..200\}$, 2 spill iterations):
-  - Wall time scales as **$O(N^{2.05})$** (`13,908.45 ms` and **704 MB RSS** at $N=200$ at `-O2` vs `71.08 ms` and `23 MB` at `-O0`).
+- **Basic block count** (`synth_bb_N.c`, N ∈ {25, 50, 100, 150}, 0 spill iterations):
+  - Wall time scales as **O(N^2.91)** (`17,283.53 ms` at N=150 at `-O2` vs `150.33 ms` at `-O0`).
+  - `MirRegisterAllocatorPass` scales as **O(N^2.99)**; `LivenessAnalysisPass` scales as **O(N^1.65)**.
+- **Virtual register / op count** (`synth_vreg_N.c`, N ∈ {25..200}, 2 spill iterations):
+  - Wall time scales as **O(N^2.05)** (`13,908.45 ms` and **704 MB RSS** at N=200 at `-O2` vs `71.08 ms` and `23 MB` at `-O0`).
 
 ### Comparison vs Public Compilers
 - **GCC 13.3.0 (`-ftime-report` on `mega_stress.c`)**: `integrated RA + LRA` consumes ~15–31% of total compile time (`33.4 MB` peak RSS at `-O2`, `11.77 KLOC/s`).
@@ -103,14 +103,47 @@ On `examples/mega_stress.c -O2` (`--time-passes`), `MirRegisterAllocatorPass` to
 | `synth_bb_150.c` (150 BBs) | 17,283.53 | **238.22** | **72.5x** | 160,464 | **109,404** | 1.47x |
 | `synth_bb_600.c` (600 BBs) | *(>1,000s proj.)* | **4,045.33** | — | — | 1,510,540 | — |
 
-- **Empirical `-O2` Scaling Exponents ($\alpha$)**:
-  - Virtual register pressure (`25..200`): **$O(N^{2.05}) \to O(N^{0.72})$** (near-linear up to 800 vars at $\alpha = 0.87$).
-  - Basic block count (`25..150`): **$O(N^{2.91}) \to O(N^{1.54})$**.
+- **Empirical `-O2` Scaling Exponents (α)**:
+  - Virtual register pressure (`25..200`): **O(N^2.05) → O(N^0.72)** (near-linear up to 800 vars at α = 0.87).
+  - Basic block count (`25..150`): **O(N^2.91) → O(N^1.54)**.
 
 ---
 
-## 6. Remaining Optimization Roadmap
+## 6. Stage Optimizations & Parallelization (`perf/compiler-parallel-and-stage-optimizations`)
 
-1. **Fast `-O0` Linear-Scan Register Allocator**: On `mega_stress.c -O0` (148 functions), Chaitin-Briggs graph coloring still accounts for `683.48 ms` (~4.6 ms/function). Adding a dedicated `-O0` linear-scan allocator would bring `-O0` throughput closer to `gcc -O0` (31.29 KLOC/s) and `chibicc` (7–15 KLOC/s).
-2. **Sparse Liveness & Per-Function `MirPassManager` Scoping**: `synth_bb_600` still exhibits $O(\text{BB}^{1.66})$ in `LivenessAnalysisPass` and $O(\text{BB}^{2.08})$ in RA; `CodeFlowAnalysisPass` + `LivenessAnalysisPass` still consume `150.5 ms` combined on `mega_stress.c -O2`. Replacing dense `m_adjBits` matrix allocation in large-BB functions with sparse bitvectors/adjacency lists and caching `LivenessResult` directly as `DenseBitSet` would further cut both wall time and RSS.
-3. **Frontend & `.text` Size**: `ezc -O2` `.text` (`27,766 B` on `mega_stress.c`) remains 2.81x larger than `gcc -O2` (`9,863 B`); middle-end dead-code elimination, constant folding, and GVN/CSE passes would close the code-size gap.
+Building on Milestones 1–4, the compiler backend was further optimized across four architectural pillars:
+1. **Per-Function `MirPassManager` Scoping (`O(F^2) → O(F)`)**: `MirPassManager::setActiveFunction()`, `runOnFunction()`, and `getAnalysisForFunction()` scope analysis passes (`CodeFlowAnalysisPass`, `LivenessAnalysisPass`) to the active function instead of re-scanning all `F` module functions on every pass/function. Reclaimable `std::pmr::unsynchronized_pool_resource` pools prevent dead-node leaks across analysis resets.
+2. **Fast `-O0` Linear-Scan Register Allocation**: `IRegisterAllocationStrategy` decouples allocation algorithms (`LinearScanStrategy` for `-O0`, `GraphColoringStrategy` for `-O1`/`-O2`/`-Os`).
+3. **Per-Function Register Registry & Pre-Pass Rebinding**: `MirFunctionRegisterInfo` provides O(1) per-function virtual register lookup (`registerVReg` / `getRegister`), and `MirFunction::rebindWorkerArena()` / `allocateLocalId()` partition IDs and PMR allocations per worker.
+4. **Deterministic Parallel Backend (`-j` / `--jobs`)**: `EzCore::Concurrency::ThreadPool` and `parallelFor` execute the per-function MIR optimization, legalization, instruction selection, register allocation, and frame lowering pipeline concurrently across functions using isolated per-worker arenas, target pass instances (`TargetDesc::create*()`), thread-local diagnostic buffers (`DiagnosticThreadBufferGuard`), and deterministic in-order telemetry/diagnostic merging (`FunctionTelemetryBuffer`, `PipelineTelemetry::mergeBuffer()`).
+
+### Reproducible Methodology
+- **Host**: 2 vCPUs, `CMAKE_BUILD_TYPE=Release` (`cmake-build-release/bin/ezc`).
+- **Workload**: `tests/YarpgenDifferentialTests/mega_stress.c` (169,997 lines / 148 functions).
+- **Protocol**: 1 warmup run + 5 measured runs; `--time-passes` for per-pass timings; `/usr/bin/time -v` for Peak RSS.
+
+### End-to-End Baseline vs After (`-j 1` and `-j 2`)
+
+| Mode | Baseline (ms) | After `-j 1` (ms) | After `-j 2` (ms) | Speedup (`-j 2` vs Baseline) | Baseline Peak RSS (KB) | After `-j 1` RSS (KB) | After `-j 2` RSS (KB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `-O0` | 977.39 | 105.71 | **85.19** | **11.47x** | 215,944 | 36,736 | 37,276 |
+| `-O2` | 1,008.70 | 122.63 | **94.18** | **10.71x** | 223,028 | 37,020 | 37,728 |
+| `-O2 -g` | 923.70 | 127.24 | **97.85** | **9.44x** | 224,088 | 38,012 | 38,764 |
+
+### Key `-O2` Per-Pass Improvements (`--time-passes`)
+
+| Pass | Baseline (ms) | After (ms) |
+|---|---:|---:|
+| `MirRegisterAllocatorPass` | 660.91 | **25.48** |
+| `CodeFlowAnalysisPass` | 89.20 | **0.67** |
+| `LivenessAnalysisPass` | 71.22 | **10.40** |
+| `NonSsaToSsaPass` | 16.80 | **13.21** |
+| `MirInstructionSelectorPass` | 11.50 | **10.10** |
+
+---
+
+## 7. Remaining Optimization Roadmap
+
+1. **Sparse Liveness for Extreme Basic-Block Counts**: Replacing dense adjacency bit-matrices in large-BB functions with sparse bitvectors/adjacency lists and caching `LivenessResult` directly as `DenseBitSet` would further reduce memory and time on pathological CFGs (`synth_bb_600`).
+2. **Middle-End Optimizations & `.text` Size**: `ezc -O2` `.text` remains larger than `gcc -O2`; middle-end dead-code elimination, constant folding, and GVN/CSE passes would close the code-size gap.
+3. **Parallel Frontend / Code Emission**: Extending concurrency beyond the per-function MIR backend to C parsing/lowering and object emission if single-file frontend time becomes a bottleneck.

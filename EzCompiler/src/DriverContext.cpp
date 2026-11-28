@@ -86,4 +86,21 @@ bool DriverContext::initialize()
 
 std::pmr::memory_resource *DriverContext::getSessionAllocator() { return &m_sessionArena; }
 
+void DriverContext::ensureWorkerArenas(size_t workerCount)
+{
+    while (m_workerArenas.size() < workerCount)
+    {
+        m_workerArenas.push_back(std::make_unique<std::pmr::monotonic_buffer_resource>(64 * 1024));
+    }
+}
+
+std::pmr::monotonic_buffer_resource *DriverContext::getWorkerArena(size_t workerIdx)
+{
+    if (workerIdx >= m_workerArenas.size())
+    {
+        ensureWorkerArenas(workerIdx + 1);
+    }
+    return m_workerArenas[workerIdx].get();
+}
+
 } // namespace EzCompiler

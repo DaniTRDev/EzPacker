@@ -72,8 +72,9 @@ The top-level entity representing a callable routine.
   - Dynamic stack allocations (`DALLOC`).
   - Required stack alignment (e.g. 16-byte alignment on x86-64).
   - Spill slots allocated dynamically by the register allocator.
+- **Per-Function ID Partitioning & Worker Arena Rebinding**: `allocateLocalId()` generates deterministic per-function IDs (`(uint64_t(m_id) << 32) | localCounter++`), and `rebindWorkerArena()` rebinds the function's PMR containers (as well as `MirBlock`, `MirInstruction`, `MirFunctionStackFrame`, and `MirFunctionRegisterInfo`) to a worker-local arena for lock-free concurrent pass execution.
 - **`MirFunctionRegisterInfo`**:
-  - Virtual register tracker allocating unique IDs.
+  - Virtual register tracker allocating unique IDs and maintaining O(1) per-function virtual register lookup (`registerVReg()`, `getRegister()`).
   - Register class constraints (`MirRegisterClass*`).
   - Physical register mapping assigned during register allocation.
   - Callee-saved register usage sets.
@@ -152,7 +153,7 @@ EzPacker features a comprehensive type system capable of representing arbitrary 
 
 ## 3. Middle-End Pass Framework
 
-EzMir passes operate on `MirFunction` instances and are orchestrated by `MirPassManager` (`MirPasses/MirPassManager.h`).
+EzMir passes operate on `MirFunction` instances and are orchestrated by `MirPassManager` (`MirPasses/MirPassManager.h`). `MirPassManager` supports per-function scoping via `setActiveFunction()`, `runOnFunction()`, and `getAnalysisForFunction()`, allowing each function's analyses and transformations to run in $O(F)$ total work across $F$ functions (avoiding $O(F^2)$ module-wide re-scans) and enabling parallel per-function execution.
 
 ```
        +-------------------------------------------------------------------------------+
@@ -184,6 +185,7 @@ EzMir passes operate on `MirFunction` instances and are orchestrated by `MirPass
 - Removes unreachable dead blocks.
 - Computes the **Dominator Tree** and **Dominance Frontiers** using the Lengauer-Tarjan algorithm.
 - Identifies loop headers and back-edges.
+- Uses a reclaimable `std::pmr::unsynchronized_pool_resource` (`m_localPool`) so repeated per-function resets do not leak dead map/set nodes.
 
 ### 3.3 `NonSsaToSsaPass` (`MirPasses/Passes/NonSsaToSsaPass.h`)
 - Converts non-SSA or partially-SSA code into minimal Static Single Assignment (SSA) form using Cytron's algorithm:
@@ -204,20 +206,20 @@ EzMir passes operate on `MirFunction` instances and are orchestrated by `MirPass
 ### 3.5 `MirPeepholePass` (`MirPasses/Passes/MirPeepholePass.h`)
 Generic SSA-level transformation pass (`IMirTransformPass`) active during optimization stages (`-O1`, `-O2`, `-Os`). Iterates over basic blocks and instructions until a fixed point is reached or the iteration budget is exhausted:
 - **Algebraic Identities**:
-  - `ADD %dst, %src, 0` / `ADD %dst, 0, %src` $\to$ `MOV %dst, %src`
-  - `SUB %dst, %src, 0` $\to$ `MOV %dst, %src`
-  - `SUB %dst, %src, %src` $\to$ `MOV %dst, 0`
-  - `IMUL %dst, %src, 1` / `IMUL %dst, 1, %src` $\to$ `MOV %dst, %src`
-  - `IMUL %dst, %src, 0` / `IMUL %dst, 0, %src` $\to$ `MOV %dst, 0`
-  - `AND %dst, %src, 0` / `AND %dst, 0, %src` $\to$ `MOV %dst, 0`
-  - `AND %dst, %src, -1` / `AND %dst, -1, %src` $\to$ `MOV %dst, %src`
-  - `OR %dst, %src, 0` / `OR %dst, 0, %src` $\to$ `MOV %dst, %src`
-  - `XOR %dst, %src, %src` $\to$ `MOV %dst, 0`
-  - `XOR %dst, %src, 0` / `XOR %dst, 0, %src` $\to$ `MOV %dst, %src`
-  - `SHL / LSHR / ASHR %dst, %src, 0` $\to$ `MOV %dst, %src`
+  - `ADD %dst, %src, 0` / `ADD %dst, 0, %src` → `MOV %dst, %src`
+  - `SUB %dst, %src, 0` → `MOV %dst, %src`
+  - `SUB %dst, %src, %src` → `MOV %dst, 0`
+  - `IMUL %dst, %src, 1` / `IMUL %dst, 1, %src` → `MOV %dst, %src`
+  - `IMUL %dst, %src, 0` / `IMUL %dst, 0, %src` → `MOV %dst, 0`
+  - `AND %dst, %src, 0` / `AND %dst, 0, %src` → `MOV %dst, 0`
+  - `AND %dst, %src, -1` / `AND %dst, -1, %src` → `MOV %dst, %src`
+  - `OR %dst, %src, 0` / `OR %dst, 0, %src` → `MOV %dst, %src`
+  - `XOR %dst, %src, %src` → `MOV %dst, 0`
+  - `XOR %dst, %src, 0` / `XOR %dst, 0, %src` → `MOV %dst, %src`
+  - `SHL / LSHR / ASHR %dst, %src, 0` → `MOV %dst, %src`
 - **Redundant Move Elimination**:
   - Eliminates self-moves (`MOV %x, %x`).
-  - Eliminates reciprocal copies (`MOV %a, %b; MOV %b, %a` $\to$ second copy removed).
+  - Eliminates reciprocal copies (`MOV %a, %b; MOV %b, %a` → second copy removed).
 - **Dead Code Elimination After Terminators**:
   - Prunes dead, unreachable instructions occurring strictly after basic block terminators (`RET`, `JMP`, `UNREACHABLE`).
 - **Fall-Through Jump Elimination**:
@@ -232,7 +234,7 @@ EzMir provides a clean, factory-based builder architecture designed for compiler
 ### 4.1 Builder Hierarchy
 
 1. **`MirBuilderContext`** (`Builder/MirBuilderContext.h`):
-   Central state owning the session memory arena, type table, diagnostic sink, and global ID counter.
+   Central state owning the session memory arena, type table, diagnostic sink, and global ID counter. Also provides thread-local worker isolation via `MirWorkerScope`, `setActiveFunction()` / `getActiveFunction()`, `setWorkerArena()` / `getWorkerArena()`, and deterministic per-function ID allocation via `createId(MirFunction *)`.
 2. **`MirFunctionBuilder`** (`Function/MirFunctionBuilder.h`):
    Instantiates `MirFunction` objects and produces child block builders:
    - `build(...)`: Constructs a function definition with an initial entry point basic block (`isDefinition() == true`). Supports configuring `MirLinkage` (`External`, `Internal`, `Weak`).

@@ -87,6 +87,7 @@ class LivenessAnalysisPass : public IMirAnalysisPass
     bool computeGlobalLiveness(class MirFunction *func, class CodeFlowResult *cfg);
 
   private:
+    std::pmr::unsynchronized_pool_resource m_localPool; // Reclaimable pool preventing dead node leaks across resets.
     LivenessResult m_result;            // Accumulated liveness sets for every function, keyed by global block ID.
     class MirBuilderContext *m_ctx;     // Context whose functions are inspected.
     std::pmr::memory_resource *m_arena; // Arena backing the result containers.

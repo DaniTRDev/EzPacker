@@ -10,7 +10,7 @@ namespace CodeGenerators
 
 /**
  * Synthesizes the target-specific LegalizerActionTable header and implementation files
- * (<Target>LegalizerActionTable.h and .cpp) from EzDSL .lad semantic definitions.
+ * (`<Target>LegalizerActionTable.h` and `.cpp`) from EzDSL .lad semantic definitions.
  * Emits an O(1) dense 2D primary matrix, sparse rule matchers, libcall tables, and lowering dispatchers.
  */
 class CppLegalizerGenerator : public CodeGenerator

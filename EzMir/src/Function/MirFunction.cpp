@@ -2,9 +2,11 @@
 #include "Function/CallingConvDesc.h"
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionStackFrame.h"
+#include "Instruction/MirInstruction.h"
 #include "Operand/MirOperands.h"
 #include "SourceManager/SourceManager.h"
 #include "Type/MirType.h"
+#include <memory>
 
 /**
  * Constructs a function, binding its calling convention, stack frame, types and all PMR-backed
@@ -182,3 +184,58 @@ void MirFunction::setNext(MirFunction *next) { m_next = next; }
  * Links the previous function in the intrusive list.
  */
 void MirFunction::setPrev(MirFunction *prev) { m_prev = prev; }
+
+MirId MirFunction::allocateLocalId()
+{
+    const uint64_t highId = (m_id == 0) ? 0xFFFF'FFFFULL : static_cast<uint64_t>(m_id);
+    return (highId << 32) | static_cast<MirId>(m_nextLocalId++);
+}
+
+void MirFunction::rebindWorkerArena(std::pmr::memory_resource *arena)
+{
+    if (!arena)
+        return;
+
+    m_regInfo.rebindArena(arena);
+
+    if (m_blockIdToBlock.get_allocator().resource() != arena)
+    {
+        std::pmr::map<MirId, MirBlock *> newBlocks(m_blockIdToBlock.begin(), m_blockIdToBlock.end(), arena);
+        std::destroy_at(&m_blockIdToBlock);
+        std::construct_at(&m_blockIdToBlock, std::move(newBlocks), arena);
+    }
+
+    if (m_usedCalleeSavedRegs.get_allocator().resource() != arena)
+    {
+        std::pmr::vector<MirRegisterRef> newCalleeSaved(
+                m_usedCalleeSavedRegs.begin(), m_usedCalleeSavedRegs.end(), arena);
+        std::destroy_at(&m_usedCalleeSavedRegs);
+        std::construct_at(&m_usedCalleeSavedRegs, std::move(newCalleeSaved), arena);
+    }
+
+    if (m_parameters.get_allocator().resource() != arena)
+    {
+        std::pmr::list<MirRegister *> newParams(m_parameters.begin(), m_parameters.end(), arena);
+        std::destroy_at(&m_parameters);
+        std::construct_at(&m_parameters, std::move(newParams), arena);
+    }
+
+    if (m_stackFrame)
+    {
+        m_stackFrame->rebindArena(arena);
+    }
+
+    for (MirBlock *block : m_blocks)
+    {
+        if (!block)
+            continue;
+        block->rebindArena(arena);
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            if (inst)
+            {
+                inst->rebindArena(arena);
+            }
+        }
+    }
+}

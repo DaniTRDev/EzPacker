@@ -86,8 +86,25 @@ class MirFunctionRegisterInfo
      */
     const std::pmr::vector<MirVRegUse> *getUses(MirId regId) const;
 
+    /**
+     * Registers a virtual register object in this function's per-function lookup table.
+     */
+    void registerVReg(class MirRegister *reg);
+
+    /**
+     * Retrieves a virtual register by its MirId from this function's lookup table, or nullptr if absent.
+     */
+    class MirRegister *getRegister(MirId regId) const;
+
+    /**
+     * Rebinds internal PMR containers to the given worker arena so concurrent passes never
+     * allocate from the shared module session arena.
+     */
+    void rebindArena(std::pmr::memory_resource *arena);
+
   private:
-    std::pmr::unordered_map<MirId, MirVRegData> m_vregs; // Register ID -> SSA def/use information.
+    std::pmr::unordered_map<MirId, MirVRegData> m_vregs;           // Register ID -> SSA def/use information.
+    std::pmr::unordered_map<MirId, class MirRegister *> m_registers; // Per-function register ID -> MirRegister*.
 };
 
 #endif // EZMIR_MIR_FUNCTION_REGISTER_INFO_H

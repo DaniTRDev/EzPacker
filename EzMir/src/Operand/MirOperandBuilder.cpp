@@ -155,7 +155,14 @@ MirOperandBuilder::buildVReg(MirType *type, std::string_view name, SourceReferen
 {
     std::pmr::string pmrName(name, m_allocator);
     MirRegister *reg = build<MirRegister>(type, true, m_ctx->createId(), ref, _class, std::move(pmrName));
-    m_ctx->appendRegister(reg);
+    if (MirFunction *activeFunc = MirBuilderContext::getActiveFunction())
+    {
+        activeFunc->getRegisterInfo()->registerVReg(reg);
+    }
+    else
+    {
+        m_ctx->appendRegister(reg);
+    }
 
     return reg;
 }

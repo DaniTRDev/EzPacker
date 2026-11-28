@@ -1,9 +1,14 @@
 #include "Function/MirFunctionRegisterInfo.h"
+#include "Operand/MirOperands.h"
+#include <memory>
 
 /**
  * Creates the register bookkeeping map using the supplied arena for its entries.
  */
-MirFunctionRegisterInfo::MirFunctionRegisterInfo(std::pmr::memory_resource *alloc) : m_vregs(alloc) {}
+MirFunctionRegisterInfo::MirFunctionRegisterInfo(std::pmr::memory_resource *alloc) :
+    m_vregs(alloc), m_registers(alloc)
+{
+}
 
 /**
  * Returns true when the register has exactly one recorded use.
@@ -105,4 +110,45 @@ const std::pmr::vector<MirVRegUse> *MirFunctionRegisterInfo::getUses(MirId regId
         return nullptr;
 
     return &it->second.m_uses;
+}
+
+void MirFunctionRegisterInfo::registerVReg(MirRegister *reg)
+{
+    if (!reg || !reg->isVirtual())
+        return;
+
+    m_registers.emplace(reg->getRegId(), reg);
+}
+
+MirRegister *MirFunctionRegisterInfo::getRegister(MirId regId) const
+{
+    auto it = m_registers.find(regId);
+    if (it == m_registers.end())
+        return nullptr;
+
+    return it->second;
+}
+
+void MirFunctionRegisterInfo::rebindArena(std::pmr::memory_resource *arena)
+{
+    if (!arena || m_vregs.get_allocator().resource() == arena)
+        return;
+
+    std::pmr::unordered_map<MirId, MirVRegData> newVregs(arena);
+    newVregs.reserve(m_vregs.size());
+    for (const auto &[id, data] : m_vregs)
+    {
+        MirVRegData copied(arena);
+        copied.m_defInst = data.m_defInst;
+        copied.m_uses.assign(data.m_uses.begin(), data.m_uses.end());
+        newVregs.emplace(id, std::move(copied));
+    }
+    std::destroy_at(&m_vregs);
+    std::construct_at(&m_vregs, std::move(newVregs), arena);
+
+    std::pmr::unordered_map<MirId, MirRegister *> newRegs(arena);
+    newRegs.reserve(m_registers.size());
+    newRegs.insert(m_registers.begin(), m_registers.end());
+    std::destroy_at(&m_registers);
+    std::construct_at(&m_registers, std::move(newRegs), arena);
 }

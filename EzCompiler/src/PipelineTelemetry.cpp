@@ -55,11 +55,13 @@ PipelineTelemetry::PipelineTelemetry() = default;
 
 void PipelineTelemetry::recordPass(PassTelemetryRecord record)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_passes.push_back(std::move(record));
 }
 
 void PipelineTelemetry::updateFunctionAnalysis(const std::string &fnName, FunctionTelemetry telemetry)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_functions.find(fnName);
     if (it == m_functions.end())
     {
@@ -84,6 +86,40 @@ void PipelineTelemetry::updateFunctionAnalysis(const std::string &fnName, Functi
     }
 }
 
+void PipelineTelemetry::mergeBuffer(FunctionTelemetryBuffer &&buffer)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto &pass : buffer.passes)
+    {
+        pass.index = m_passes.size();
+        m_passes.push_back(std::move(pass));
+    }
+    for (auto &[fnName, telemetry] : buffer.functionAnalyses)
+    {
+        auto it = m_functions.find(fnName);
+        if (it == m_functions.end())
+        {
+            m_functions.emplace(std::move(fnName), std::move(telemetry));
+            continue;
+        }
+
+        FunctionTelemetry &existing = it->second;
+        existing.name = telemetry.name;
+        if (!telemetry.blocks.empty())
+        {
+            existing.blocks = std::move(telemetry.blocks);
+        }
+        if (!telemetry.liveness.empty())
+        {
+            existing.liveness = std::move(telemetry.liveness);
+        }
+        if (telemetry.frameLayout.isComputed)
+        {
+            existing.frameLayout = std::move(telemetry.frameLayout);
+        }
+    }
+}
+
 void PipelineTelemetry::onDiag(const DiagnosticMessage &msg)
 {
     DiagnosticTelemetryRecord rec;
@@ -105,11 +141,13 @@ void PipelineTelemetry::onDiag(const DiagnosticMessage &msg)
         }
     }
 
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_diagnostics.push_back(std::move(rec));
 }
 
 std::string PipelineTelemetry::toJson() const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     std::ostringstream ss;
     ss << "{\n";
     ss << "  \"target\": \"" << escapeJson(m_target) << "\",\n";

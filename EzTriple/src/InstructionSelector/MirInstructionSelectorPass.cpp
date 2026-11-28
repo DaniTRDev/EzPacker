@@ -31,10 +31,16 @@ MirPassResult MirInstructionSelectorPass::run(IntrusiveLinkedList<MirFunction>::
     }
 
     bool modified = false;
-    if (m_targetDesc && m_targetDesc->getInstructionSelector())
+    MirInstructionSelector *selector =
+            m_overrideSelector ? m_overrideSelector : (m_targetDesc ? m_targetDesc->getInstructionSelector() : nullptr);
+    if (selector)
     {
+        if (m_overrideMatcher)
+        {
+            selector->setAddressingModeMatcher(m_overrideMatcher);
+        }
         // Delegate the whole function to the target selector; it handles all blocks.
-        bool ok = m_targetDesc->getInstructionSelector()->selectFunction(m_ctx, func);
+        bool ok = selector->selectFunction(m_ctx, func);
         if (!ok)
         {
             return { .m_modifiedMir = modified, .m_executed = true, .m_succeeded = false };

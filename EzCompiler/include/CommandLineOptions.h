@@ -60,6 +60,7 @@ struct CommandLineOptions
     bool freestanding{ true };               ///< Compiles in a standalone/freestanding environment without standard library.
     bool noStdLib{ true };                   ///< Standalone compilation without standard library dependencies.
     std::string pipelineDumpJsonPath;        ///< Destination path for complete compiler pipeline telemetry in JSON format.
+    size_t jobs{ 1 };                        ///< Number of parallel worker threads (0 = auto-detect, 1 = serial).
     [[nodiscard]] bool isHosted() const noexcept { return !freestanding; }
 };
 

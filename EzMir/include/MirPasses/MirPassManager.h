@@ -103,6 +103,35 @@ class MirPassManager
      */
     void setTestMode();
 
+    /**
+     * Scopes pass and analysis execution to a single MirFunction (or nullptr for module-wide execution).
+     */
+    void setActiveFunction(class MirFunction *func) noexcept { m_activeFunction = func; }
+
+    /**
+     * Returns the currently active MirFunction scope, or nullptr if module-wide.
+     */
+    class MirFunction *getActiveFunction() const noexcept { return m_activeFunction; }
+
+    /**
+     * Executes a pass on a single function without scanning the entire module.
+     */
+    MirPassResult runOnFunction(MirPass *pass, class MirFunction *func, class MirBuilderContext *ctx);
+
+    /**
+     * Retrieves or computes an analysis pass scoped to a single function.
+     */
+    template <typename AnalysisPass>
+        requires(std::is_base_of_v<IMirAnalysisPass, AnalysisPass>)
+    AnalysisPass *getAnalysisForFunction(class MirBuilderContext *ctx, class MirFunction *func)
+    {
+        MirFunction *prev = m_activeFunction;
+        m_activeFunction = func;
+        AnalysisPass *res = getAnalysis<AnalysisPass>(ctx);
+        m_activeFunction = prev;
+        return res;
+    }
+
   private:
     /**
      * Internal implementation helper to resolve and execute an analysis pass by type_index.
@@ -118,6 +147,7 @@ class MirPassManager
 
   private:
     bool m_testMode;                            // When true, dependency enforcement is relaxed for tests.
+    class MirFunction *m_activeFunction{ nullptr }; // When non-null, scopes runPass/getAnalysis to this function.
     class DiagnosticCollector *m_diagCollector; // Collector used to report pass errors.
     std::pmr::unordered_map<std::type_index, MirPass *>
             m_validAnalyses; // Cache of analyses valid for the current MIR state.

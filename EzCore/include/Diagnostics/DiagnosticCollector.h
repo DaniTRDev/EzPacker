@@ -120,6 +120,21 @@ class DiagnosticCollector
      */
     std::pmr::memory_resource *getAllocator();
 
+    /**
+     * Binds or clears a thread-local diagnostic message buffer for deterministic per-function buffering.
+     */
+    static void setThreadBuffer(std::pmr::vector<DiagnosticMessage> *buffer) noexcept;
+
+    /**
+     * Returns the thread-local diagnostic message buffer bound to the current thread, or nullptr.
+     */
+    static std::pmr::vector<DiagnosticMessage> *getThreadBuffer() noexcept;
+
+    /**
+     * Flushes previously buffered diagnostic messages through onDiag() in order.
+     */
+    void flushBufferedMessages(std::pmr::vector<DiagnosticMessage> &messages);
+
   private:
     /**
      * Shared implementation for the error/trace convenience overloads: builds a message of the
@@ -146,6 +161,29 @@ class DiagnosticCollector
     std::pmr::synchronized_pool_resource m_diagScopePool; // Thread-safe arena backing all messages and scopes.
     std::pmr::vector<DiagnosticScope> m_scopes; // Stack of active scopes; index 0 is the always-present root scope.
     std::recursive_mutex m_mutex;               // Guards listeners, scopes and messages from concurrent access.
+};
+
+/**
+ * RAII guard binding a thread-local diagnostic buffer for the current worker thread.
+ */
+class EZ_CORE_API DiagnosticThreadBufferGuard
+{
+  public:
+    /**
+     * Binds the given thread-local diagnostic buffer for the lifetime of this guard.
+     */
+    explicit DiagnosticThreadBufferGuard(std::pmr::vector<DiagnosticMessage> *buffer) noexcept;
+
+    /**
+     * Restores the previously bound thread-local diagnostic buffer.
+     */
+    ~DiagnosticThreadBufferGuard() noexcept;
+
+    DiagnosticThreadBufferGuard(const DiagnosticThreadBufferGuard &) = delete;
+    DiagnosticThreadBufferGuard &operator=(const DiagnosticThreadBufferGuard &) = delete;
+
+  private:
+    std::pmr::vector<DiagnosticMessage> *m_prevBuffer;
 };
 
 #endif // EZCORE_DIAGNOSTIC_COLLECTOR_H

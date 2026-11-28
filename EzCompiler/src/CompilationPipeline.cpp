@@ -21,7 +21,16 @@
 #include "Passes/MirTargetPeepholePass.h"
 #include "MirPasses/MirPassManager.h"
 #include "Printer/MirPrinter.h"
+#include "Concurrency/ThreadPool.h"
+#include "Concurrency/ParallelFor.h"
+#include "InstructionSelector/MirInstructionSelector.h"
+#include "InstructionSelector/MirAddressingModeMatcher.h"
+#include "Legalizer/MirLegalizer.h"
+#include "FrameLowerer/MirFrameLowerer.h"
+#include "RegisterAllocator/MirRegisterAllocator.h"
+#include <atomic>
 #include <chrono>
+#include <thread>
 
 namespace EzCompiler
 {
@@ -131,6 +140,41 @@ struct AssemblyDumpFormatter
     void endFunction(std::string &, const MirFunction *) const {}
 };
 
+struct WorkerBackendInstances
+{
+    std::unique_ptr<MirInstructionSelector> isel;
+    std::unique_ptr<MirAddressingModeMatcher> matcher;
+    std::unique_ptr<MirLegalizer> legalizer;
+    std::unique_ptr<MirFrameLowerer> frameLowerer;
+    std::unique_ptr<MirRegisterAllocator> regAlloc;
+};
+
+thread_local WorkerBackendInstances *t_workerBackends = nullptr;
+thread_local FunctionTelemetryBuffer *t_telemetryBuffer = nullptr;
+
+class WorkerBackendGuard
+{
+  public:
+    WorkerBackendGuard(WorkerBackendInstances *backends, FunctionTelemetryBuffer *telemetryBuf) noexcept :
+        m_prevBackends(t_workerBackends), m_prevTelemetry(t_telemetryBuffer)
+    {
+        t_workerBackends = backends;
+        t_telemetryBuffer = telemetryBuf;
+    }
+    ~WorkerBackendGuard() noexcept
+    {
+        t_workerBackends = m_prevBackends;
+        t_telemetryBuffer = m_prevTelemetry;
+    }
+
+    WorkerBackendGuard(const WorkerBackendGuard &) = delete;
+    WorkerBackendGuard &operator=(const WorkerBackendGuard &) = delete;
+
+  private:
+    WorkerBackendInstances *m_prevBackends;
+    FunctionTelemetryBuffer *m_prevTelemetry;
+};
+
 } // namespace
 
 CompilationPipeline::CompilationPipeline(DriverContext &ctx) : m_ctx(ctx)
@@ -183,65 +227,185 @@ bool CompilationPipeline::runPipeline()
         m_telemetry->setInitialMir(dumpCurrentMir());
     }
 
-    // Build one pass manager per stage (and register its analyses) once, instead of reconstructing
-    // them for every function. invalidateAnalysis() is called per function to give each function the
-    // same fresh-analysis state a newly constructed manager would have.
-    MirPassManager middleEndManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
-    middleEndManager.setTestMode();
-    middleEndManager.addPass<CodeFlowAnalysisPass>(bCtx);
-
-    MirPassManager legalizationManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
-    legalizationManager.setTestMode();
-
-    MirPassManager targetLoweringManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
-    targetLoweringManager.setTestMode();
-    targetLoweringManager.addPass<CodeFlowAnalysisPass>(bCtx);
-    targetLoweringManager.addPass<LivenessAnalysisPass>(bCtx);
-
+    std::vector<MirFunction *> worklist;
     for (MirFunction *func : bCtx->getFunctions())
     {
-        if (!func || func->isDeclaration())
+        if (func && !func->isDeclaration())
         {
-            continue;
+            worklist.push_back(func);
         }
+    }
+
+    size_t effectiveJobs = m_ctx.getOptions().jobs;
+    if (effectiveJobs == 0)
+    {
+        effectiveJobs = static_cast<size_t>(std::thread::hardware_concurrency());
+        if (effectiveJobs == 0)
+        {
+            effectiveJobs = 1;
+        }
+    }
+
+    auto processFunction = [&](MirFunction *func,
+                               MirPassManager &middleEndManager,
+                               MirPassManager &legalizationManager,
+                               MirPassManager &targetLoweringManager) -> bool
+    {
+        middleEndManager.setActiveFunction(func);
+        legalizationManager.setActiveFunction(func);
+        targetLoweringManager.setActiveFunction(func);
 
         // 0. Input MIR Verification Pass (verifies SizeMatch, operand types, invariants before middle-end)
         if (!runInputVerification(func, middleEndManager))
         {
-            writeTelemetryIfRequested();
             return false;
         }
 
         // 1. Middle-End Passes (CFG, SSA, Liveness)
         if (!runMiddleEndPasses(func, middleEndManager))
         {
-            writeTelemetryIfRequested();
             return false;
         }
 
         if (m_ctx.getOptions().emissionStage == EmissionStage::GenericMir)
         {
-            continue;
+            return true;
         }
 
         // 2. Legalization Passes (Signatures, Ops, Types)
         if (!runLegalizationPasses(func, legalizationManager))
         {
-            writeTelemetryIfRequested();
             return false;
         }
 
         if (m_ctx.getOptions().emissionStage == EmissionStage::LegalizedMir)
         {
-            continue;
+            return true;
         }
 
         // 3. Backend Target Lowering (ABI, ISel, RegAlloc, Frame)
         if (!runTargetLoweringPasses(func, targetLoweringManager))
         {
-            writeTelemetryIfRequested();
             return false;
         }
+
+        return true;
+    };
+
+    // Serial fast-path when jobs <= 1 or fewer than 2 defined functions.
+    if (effectiveJobs <= 1 || worklist.size() < 2)
+    {
+        MirPassManager middleEndManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
+        middleEndManager.setTestMode();
+        middleEndManager.addPass<CodeFlowAnalysisPass>(bCtx);
+
+        MirPassManager legalizationManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
+        legalizationManager.setTestMode();
+
+        MirPassManager targetLoweringManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
+        targetLoweringManager.setTestMode();
+        targetLoweringManager.addPass<CodeFlowAnalysisPass>(bCtx);
+        targetLoweringManager.addPass<LivenessAnalysisPass>(bCtx);
+
+        for (MirFunction *func : worklist)
+        {
+            MirWorkerScope workerScope(func, nullptr);
+            if (!processFunction(func, middleEndManager, legalizationManager, targetLoweringManager))
+            {
+                writeTelemetryIfRequested();
+                return false;
+            }
+        }
+
+        writeTelemetryIfRequested();
+        return true;
+    }
+
+    // Parallel per-function execution path.
+    const size_t numWorkers = std::min(effectiveJobs, worklist.size());
+    m_ctx.ensureWorkerArenas(numWorkers);
+
+    std::vector<std::pmr::vector<DiagnosticMessage>> diagBuffers;
+    diagBuffers.reserve(worklist.size());
+    std::pmr::memory_resource *diagAlloc = m_ctx.getDiagCollector()->getAllocator();
+    for (size_t i = 0; i < worklist.size(); ++i)
+    {
+        diagBuffers.emplace_back(diagAlloc);
+    }
+
+    std::vector<FunctionTelemetryBuffer> telemetryBuffers(m_telemetry ? worklist.size() : 0);
+
+    TargetDesc *targetDesc = m_ctx.getTargetDesc();
+    DiagnosticCollector *diagCollector = m_ctx.getDiagCollector();
+    EzCore::Concurrency::ThreadPool pool(numWorkers);
+    std::atomic<size_t> nextFuncIdx{ 0 };
+    std::atomic<bool> anyFailed{ false };
+
+    EzCore::Concurrency::parallelFor(&pool, 0, numWorkers, [&](size_t workerIdx)
+    {
+        std::pmr::monotonic_buffer_resource *workerArena = m_ctx.getWorkerArena(workerIdx);
+        MirBuilderContext::setWorkerArena(workerArena);
+
+        MirPassManager middleEndManager(diagCollector, workerArena);
+        middleEndManager.setTestMode();
+        middleEndManager.addPass<CodeFlowAnalysisPass>(bCtx);
+
+        MirPassManager legalizationManager(diagCollector, workerArena);
+        legalizationManager.setTestMode();
+
+        MirPassManager targetLoweringManager(diagCollector, workerArena);
+        targetLoweringManager.setTestMode();
+        targetLoweringManager.addPass<CodeFlowAnalysisPass>(bCtx);
+        targetLoweringManager.addPass<LivenessAnalysisPass>(bCtx);
+
+        WorkerBackendInstances backends;
+        if (targetDesc)
+        {
+            backends.isel = targetDesc->createInstructionSelector();
+            backends.matcher = targetDesc->createAddressingModeMatcher();
+            backends.legalizer = targetDesc->createLegalizer();
+            backends.frameLowerer = targetDesc->createFrameLowerer();
+            backends.regAlloc = targetDesc->createRegisterAllocator();
+        }
+
+        while (!anyFailed.load(std::memory_order_acquire))
+        {
+            const size_t i = nextFuncIdx.fetch_add(1, std::memory_order_relaxed);
+            if (i >= worklist.size())
+            {
+                break;
+            }
+
+            MirFunction *func = worklist[i];
+            MirWorkerScope workerScope(func, workerArena);
+            DiagnosticThreadBufferGuard diagGuard(&diagBuffers[i]);
+            FunctionTelemetryBuffer *tBuf = m_telemetry ? &telemetryBuffers[i] : nullptr;
+            WorkerBackendGuard backendGuard(&backends, tBuf);
+
+            if (!processFunction(func, middleEndManager, legalizationManager, targetLoweringManager))
+            {
+                anyFailed.store(true, std::memory_order_release);
+                break;
+            }
+        }
+
+        MirBuilderContext::setWorkerArena(nullptr);
+    });
+
+    // Deterministically flush buffered diagnostics and telemetry in 0..M-1 function order.
+    for (size_t i = 0; i < worklist.size(); ++i)
+    {
+        diagCollector->flushBufferedMessages(diagBuffers[i]);
+        if (m_telemetry)
+        {
+            m_telemetry->mergeBuffer(std::move(telemetryBuffers[i]));
+        }
+    }
+
+    if (anyFailed.load(std::memory_order_acquire))
+    {
+        writeTelemetryIfRequested();
+        return false;
     }
 
     writeTelemetryIfRequested();
@@ -252,6 +416,7 @@ void CompilationPipeline::printPassRunning(std::string_view passName, const MirF
 {
     if (m_ctx.getOptions().printPasses)
     {
+        std::lock_guard<std::mutex> lock(m_ioMutex);
         std::cout << "[Pass] Running " << passName << " on " << (func ? func->getName() : "") << std::endl;
     }
 }
@@ -277,7 +442,7 @@ void CompilationPipeline::recordPassTelemetry(std::string_view passName,
     }
 
     PassTelemetryRecord rec;
-    rec.index = m_passCounter++;
+    rec.index = t_telemetryBuffer ? 0 : m_passCounter++;
     rec.passName = std::string(passName);
     rec.stage = std::string(stage);
     rec.functionName = func ? std::string(func->getName()) : "";
@@ -295,9 +460,16 @@ void CompilationPipeline::recordPassTelemetry(std::string_view passName,
         }
     }
     rec.instructionCount = instCount;
-    rec.mirDump = dumpCurrentMir();
+    rec.mirDump = func ? MirPrinter::printToString(func, MirPrinterDetail::General) : dumpCurrentMir();
 
-    m_telemetry->recordPass(std::move(rec));
+    if (t_telemetryBuffer)
+    {
+        t_telemetryBuffer->passes.push_back(std::move(rec));
+    }
+    else
+    {
+        m_telemetry->recordPass(std::move(rec));
+    }
 
     if (func)
     {
@@ -413,7 +585,14 @@ void CompilationPipeline::captureFunctionTelemetry(MirFunction *func,
         }
     }
 
-    m_telemetry->updateFunctionAnalysis(std::string(func->getName()), std::move(ft));
+    if (t_telemetryBuffer)
+    {
+        t_telemetryBuffer->functionAnalyses.emplace_back(std::string(func->getName()), std::move(ft));
+    }
+    else
+    {
+        m_telemetry->updateFunctionAnalysis(std::string(func->getName()), std::move(ft));
+    }
 }
 
 template <typename PassT, typename... Args>
@@ -428,11 +607,34 @@ bool CompilationPipeline::runCheckedPass(std::string_view passName,
 
     const auto start = std::chrono::steady_clock::now();
     PassT pass(std::forward<Args>(args)...);
+    if constexpr (std::is_same_v<PassT, MirLegalizerPass>)
+    {
+        if (t_workerBackends && t_workerBackends->legalizer)
+            pass.setLegalizer(t_workerBackends->legalizer.get());
+    }
+    else if constexpr (std::is_same_v<PassT, MirInstructionSelectorPass>)
+    {
+        if (t_workerBackends && t_workerBackends->isel)
+            pass.setInstructionSelector(t_workerBackends->isel.get());
+        if (t_workerBackends && t_workerBackends->matcher)
+            pass.setAddressingModeMatcher(t_workerBackends->matcher.get());
+    }
+    else if constexpr (std::is_same_v<PassT, MirRegisterAllocatorPass>)
+    {
+        if (t_workerBackends && t_workerBackends->regAlloc)
+            pass.setRegisterAllocator(t_workerBackends->regAlloc.get());
+    }
+    else if constexpr (std::is_same_v<PassT, MirFrameLowererPass>)
+    {
+        if (t_workerBackends && t_workerBackends->frameLowerer)
+            pass.setFrameLowerer(t_workerBackends->frameLowerer.get());
+    }
     ::MirPassResult result = pass.run(m_ctx.getBuilderContext()->getFunctions().to_iterator(func), passManager);
     const double elapsedMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (m_ctx.getOptions().timePasses)
     {
+        std::lock_guard<std::mutex> lock(m_ioMutex);
         std::cout << "[Time] " << passName << ": " << elapsedMs << " ms\n";
     }
 
@@ -480,6 +682,7 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cfStart).count();
     if (m_ctx.getOptions().timePasses)
     {
+        std::lock_guard<std::mutex> lock(m_ioMutex);
         std::cout << "[Time] CodeFlowAnalysisPass: " << cfElapsedMs << " ms\n";
     }
     if (m_telemetry)
@@ -494,14 +697,14 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
         return false;
     }
 
-    if (!runCheckedPass<LivenessAnalysisPass>(
-                "LivenessAnalysisPass", "MiddleEnd", func, &passManager, "Liveness analysis failed", bCtx))
-    {
-        return false;
-    }
-
     if (m_ctx.getOptions().optLevel != OptimizationLevel::O0)
     {
+        if (!runCheckedPass<LivenessAnalysisPass>(
+                    "LivenessAnalysisPass", "MiddleEnd", func, &passManager, "Liveness analysis failed", bCtx))
+        {
+            return false;
+        }
+
         if (!runCheckedPass<MirPeepholePass>(
                     "MirPeepholePass", "MiddleEnd", func, &passManager, "Generic peephole optimization failed", bCtx))
         {
@@ -563,7 +766,10 @@ bool CompilationPipeline::runTargetLoweringPasses(MirFunction *func, MirPassMana
         return false;
     }
 
-    const bool enableCoalescing = (m_ctx.getOptions().optLevel != OptimizationLevel::O0);
+    const bool isO0 = (m_ctx.getOptions().optLevel == OptimizationLevel::O0);
+    const bool enableCoalescing = !isO0;
+    const RegAllocStrategyKind raStrategy =
+            isO0 ? RegAllocStrategyKind::LinearScan : RegAllocStrategyKind::GraphColoring;
     if (!runCheckedPass<MirRegisterAllocatorPass>(
                 "MirRegisterAllocatorPass",
                 "TargetLowering",
@@ -572,7 +778,8 @@ bool CompilationPipeline::runTargetLoweringPasses(MirFunction *func, MirPassMana
                 "Register allocation failed",
                 bCtx,
                 targetDesc,
-                enableCoalescing))
+                enableCoalescing,
+                raStrategy))
     {
         return false;
     }

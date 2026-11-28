@@ -1,6 +1,7 @@
 #include "Block/MirBlock.h"
 #include "Function/MirFunction.h"
 #include "Instruction/MirInstruction.h"
+#include <memory>
 
 /**
  * Initializes a new basic block with its unique ID, source reference, owning function, and name.
@@ -78,6 +79,16 @@ size_t MirBlock::getInstrCount() const { return m_instructions.size(); }
  */
 const std::pmr::string &MirBlock::getName() const { return m_name; }
 void MirBlock::setName(const std::pmr::string &name) { m_name = name; }
+
+void MirBlock::rebindArena(std::pmr::memory_resource *arena)
+{
+    if (!arena || m_predecessors.get_allocator().resource() == arena)
+        return;
+
+    std::pmr::vector<MirBlock *> tmp(m_predecessors.begin(), m_predecessors.end(), arena);
+    std::destroy_at(&m_predecessors);
+    std::construct_at(&m_predecessors, std::move(tmp), arena);
+}
 
 /**
  * Links the subsequent block in the intrusive sequence.

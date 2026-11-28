@@ -1038,7 +1038,11 @@ void MirRegisterAllocator::rewriteSpilledRegisters(const std::pmr::unordered_set
         if (ctx->m_unspillableRegs.contains(spillRef) || ctx->m_spilledRegs.contains(spillRef))
             continue;
 
-        MirRegister *vreg = ctx->m_ctx->getRegisterById(spillRef.getId());
+        MirRegister *vreg = func->getRegisterInfo() ? func->getRegisterInfo()->getRegister(spillRef.getId()) : nullptr;
+        if (!vreg)
+        {
+            vreg = ctx->m_ctx->getRegisterById(spillRef.getId());
+        }
         auto defIt = definingInstMap.find(spillRef);
         MirInstruction *defInst = (defIt != definingInstMap.end()) ? defIt->second : nullptr;
 

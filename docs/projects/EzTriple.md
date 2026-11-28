@@ -167,7 +167,9 @@ Transforms generic SSA opcodes into concrete machine instruction descriptors:
 
 ### 2.4 Register Allocator (`include/RegisterAllocator/`)
 
-EzTriple implements a production-grade **Chaitin-Briggs Graph-Coloring Register Allocator** (`MirRegisterAllocator.h`):
+EzTriple decouples register allocation algorithms from `MirRegisterAllocatorPass` via `IRegisterAllocationStrategy` (`RegisterAllocationStrategy.h`) and `RegAllocStrategyKind`:
+- **`LinearScanStrategy` (`RegAllocStrategyKind::LinearScan`, active at `-O0`)**: Fast O(N log N) single-pass linear-scan allocator for rapid unoptimized compilation.
+- **`GraphColoringStrategy` (`RegAllocStrategyKind::GraphColoring`, active at `-O1`, `-O2`, `-Os`)**: Production **Chaitin-Briggs Graph-Coloring Register Allocator** (`MirRegisterAllocator.h`):
 
 ```
       +--------------------------------------------------+
@@ -280,8 +282,8 @@ protected:
 #### Conservative Coalescing & Copy Optimization
 When coalescing is enabled (`m_coalescingEnabled = true`, active at `-O1`, `-O2`, `-Os`):
 1. **Conservative Coalescing Criteria**:
-   - **George's Criterion (Virtual into Physical)**: Merges virtual register $u$ into physical register $v$ if every neighbor $t$ of $u$ either already interferes with $v$ or has low degree ($\text{deg}(t) < K$). Guarantees the physical node's simplification degree does not increase unsafely.
-   - **Briggs' Criterion (Virtual into Virtual)**: Merges non-interfering virtual registers $u$ and $v$ if the combined node has fewer than $K$ neighbors of significant degree ($\ge K$). Evaluated in linear-scan passes using zero-allocation `DenseBitSet::copyOr` bitwise unions and symmetric `m_adjBits`/`m_adjList` updates.
+   - **George's Criterion (Virtual into Physical)**: Merges virtual register `u` into physical register `v` if every neighbor `t` of `u` either already interferes with `v` or has low degree (`deg(t) < K`). Guarantees the physical node's simplification degree does not increase unsafely.
+   - **Briggs' Criterion (Virtual into Virtual)**: Merges non-interfering virtual registers `u` and `v` if the combined node has fewer than `K` neighbors of significant degree (`≥ K`). Evaluated in linear-scan passes using zero-allocation `DenseBitSet::copyOr` bitwise unions and symmetric `m_adjBits`/`m_adjList` updates.
    - **Two-Address Constraint Preservation**: Automatically coalesces destination registers with first source operands (`m_coalesceSrc`) for destructive operations (e.g. x86-64 ALU instructions).
 2. **Affinity-Biased Color Selection (`selectColors`)**:
    - Records affinity preferences between copy-related register pairs in `m_affinity`.
@@ -409,8 +411,8 @@ EzTriple provides a unified, target-configurable runtime library call (`libcall`
 
   - Queryable via `getLibcallName(LibcallKind)`, `getLibcallSignature(LibcallKind)`, and `hasLibcall(LibcallKind)`.
 
-- **Legalizer Integration (`LegalizeLibcallAction.h`)**:
-  - Lowers unsupported generic MIR operations (e.g. 128-bit integer division or soft-float arithmetic) into formal function call sequences to the registered runtime symbol.
+#### Legalizer Integration (`LegalizeLibcallAction.h`)
+- Lowers unsupported generic MIR operations (e.g. 128-bit integer division or soft-float arithmetic) into formal function call sequences to the registered runtime symbol.
 
 ---
 
@@ -427,6 +429,12 @@ The abstract CPU architecture descriptor:
 - `virtual MirLegalizer *getLegalizer() = 0`
 - `virtual LegalizerInfo *getLegalizerInfo() = 0`
 - `virtual MirRegisterAllocator *getRegisterAllocator() = 0`
+- **Per-Worker Factory Methods** (returning fresh, isolated instances for parallel per-function passes, used with `MirLegalizerPass::setLegalizer()`, `MirInstructionSelectorPass::setInstructionSelector()` / `setAddressingModeMatcher()`, `MirRegisterAllocatorPass::setRegisterAllocator()`, and `MirFrameLowererPass::setFrameLowerer()`):
+  - `virtual std::unique_ptr<MirInstructionSelector> createInstructionSelector()`
+  - `virtual std::unique_ptr<MirAddressingModeMatcher> createAddressingModeMatcher()`
+  - `virtual std::unique_ptr<MirLegalizer> createLegalizer()`
+  - `virtual std::unique_ptr<MirFrameLowerer> createFrameLowerer()`
+  - `virtual std::unique_ptr<MirRegisterAllocator> createRegisterAllocator()`
 - `virtual MirType *getMemOperandDisplacementType() = 0`
 - `virtual MirRegisterRef getInstructionPtrReg() const = 0`
 - `virtual size_t getStackSlotSize() const = 0`

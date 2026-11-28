@@ -10,7 +10,7 @@ namespace CodeGenerators
 
 /**
  * Synthesizes the target-specific LegalizerRules header and implementation files
- * (<Target>LegalizerRules.h and .cpp) from EzDSL .lrd semantic definitions.
+ * (`<Target>LegalizerRules.h` and `.cpp`) from EzDSL .lrd semantic definitions.
  * Emits pattern matcher and rewriter functions, predicate guard forward declarations,
  * custom transform invocations, and instruction replacement sequences.
  */

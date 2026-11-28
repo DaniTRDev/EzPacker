@@ -31,6 +31,16 @@ class MirAddressingModeMatcher
     virtual ~MirAddressingModeMatcher() = default;
 
     /**
+     * Binds the selector used to resolve register definitions while folding (no-op by default).
+     */
+    virtual void setSelector(MirInstructionSelector * /*selector*/) {}
+
+    /**
+     * Sets the instruction currently being selected (no-op by default).
+     */
+    virtual void setCurrentInstruction(MirInstruction * /*inst*/) {}
+
+    /**
      * Matches an address operand (register or pointer computation tree) into hardware addressing mode.
      */
     virtual bool matchAddress(MirBuilderContext *ctx, MirOperand *addrOp, MatchedAddressingMode &outMode) = 0;
@@ -50,10 +60,10 @@ class X86AddressingModeMatcher : public MirAddressingModeMatcher
     explicit X86AddressingModeMatcher(MirInstructionSelector *selector = nullptr);
 
     /// Sets the selector used to resolve register definitions while folding.
-    void setSelector(MirInstructionSelector *selector) { m_selector = selector; }
+    void setSelector(MirInstructionSelector *selector) override { m_selector = selector; }
 
     /// Sets the instruction currently being selected, used to stop folds that would cross it.
-    void setCurrentInstruction(MirInstruction *inst) { m_currentInst = inst; }
+    void setCurrentInstruction(MirInstruction *inst) override { m_currentInst = inst; }
 
     /**
      * Decomposes addrOp into a base/index/scale/displacement form when it follows x86 SIB rules.

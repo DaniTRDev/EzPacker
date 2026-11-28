@@ -129,9 +129,10 @@ class CodeFlowAnalysisPass : public IMirAnalysisPass
     void addEdge(const class MirBlock *from, const class MirBlock *to);
 
   private:
-    CodeFlowResult m_result;            // Accumulated CFG adjacency mappings.
-    class MirBuilderContext *m_ctx;     // Context whose functions are inspected.
-    std::pmr::memory_resource *m_arena; // Arena backing the result containers.
+    std::pmr::unsynchronized_pool_resource m_localPool; // Reclaimable pool preventing dead node leaks across resets.
+    CodeFlowResult m_result;                            // Accumulated CFG adjacency mappings.
+    class MirBuilderContext *m_ctx;                     // Context whose functions are inspected.
+    std::pmr::memory_resource *m_arena;                 // Arena backing the result containers.
 };
 
 #endif // EZPACKER_CODEFLOWANALYSIS_H

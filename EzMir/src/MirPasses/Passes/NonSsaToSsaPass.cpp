@@ -56,6 +56,11 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
 
     CodeFlowResult *cfg = passManager->getAnalysis<CodeFlowAnalysisPass>(m_ctx)->getResult();
 
+    std::array<std::byte, 64 * 1024> stackBuf;
+    std::pmr::monotonic_buffer_resource fnArena(stackBuf.data(), stackBuf.size(), std::pmr::new_delete_resource());
+    std::pmr::memory_resource *prevResc = m_resc;
+    m_resc = &fnArena;
+
     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass", "--- Starting SSA Construction for function ---");
 
     buildVirtualRegDefPlaces(func);
@@ -64,6 +69,8 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
     buildDominanceFrontier(cfg, func, passManager);
     insertPhiNodes(cfg, func);
     renameVariables(cfg, func);
+
+    m_resc = prevResc;
 
     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass", "--- Completed SSA Construction ---");
 
@@ -92,7 +99,15 @@ void NonSsaToSsaPass::reset() {}
 MirInstruction *
 NonSsaToSsaPass::createPhiInstruction(MirInstructionBuilder *iBuilder, MirId regId, size_t numPredecessors)
 {
-    MirRegister *reg = m_ctx->getRegisterById(regId);
+    MirRegister *reg = nullptr;
+    if (MirFunction *activeFunc = MirBuilderContext::getActiveFunction())
+    {
+        reg = activeFunc->getRegisterInfo()->getRegister(regId);
+    }
+    if (!reg)
+    {
+        reg = m_ctx->getRegisterById(regId);
+    }
     MirInstruction *phi = iBuilder->PHI(reg);
 
     for (size_t i = 0; i < numPredecessors; ++i)
@@ -341,43 +356,67 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
     }
     std::sort(regIds.begin(), regIds.end());
 
+    // Dense block-slot mapping for O(1) stamp-based worklist / phi-placed checks.
+    const size_t numBlocks = func->getBlockCount();
+    std::pmr::unordered_map<MirId, uint32_t> blockIdToSlot(m_resc);
+    blockIdToSlot.reserve(numBlocks);
+    uint32_t nextSlot = 0;
+    for (const MirBlock *b : func->getBlocks())
+    {
+        blockIdToSlot.emplace(b->getId(), nextSlot++);
+    }
+    std::pmr::vector<uint32_t> worklistStamp(numBlocks, 0, m_resc);
+    std::pmr::vector<uint32_t> hasPhiStamp(numBlocks, 0, m_resc);
+    uint32_t stamp = 0;
+
+    std::pmr::vector<MirId> worklist(m_resc);
+    std::pmr::vector<MirId> sortedDefBlocks(m_resc);
+    std::pmr::vector<MirId> dfBlocks(m_resc);
+
     for (MirId regId : regIds)
     {
+        ++stamp;
         const auto &definingBlocks = defSites.at(regId);
 
-        std::pmr::vector<MirId> worklist(m_resc);
-        worklist.reserve(definingBlocks.size());
-
-        std::pmr::unordered_set<MirId> inWorklist(m_resc);
-        std::pmr::unordered_set<MirId> hasPhi(m_resc);
-
-        std::pmr::vector<MirId> sortedDefBlocks(definingBlocks.begin(), definingBlocks.end(), m_resc);
+        worklist.clear();
+        sortedDefBlocks.assign(definingBlocks.begin(), definingBlocks.end());
         std::sort(sortedDefBlocks.begin(), sortedDefBlocks.end());
 
         for (MirId bId : sortedDefBlocks)
         {
-            worklist.push_back(bId);
-            inWorklist.insert(bId);
+            if (auto slotIt = blockIdToSlot.find(bId); slotIt != blockIdToSlot.end())
+            {
+                worklist.push_back(bId);
+                worklistStamp[slotIt->second] = stamp;
+            }
         }
 
         while (!worklist.empty())
         {
             MirId currentBlockId = worklist.back();
             worklist.pop_back();
-            inWorklist.erase(currentBlockId);
+            if (auto slotIt = blockIdToSlot.find(currentBlockId); slotIt != blockIdToSlot.end())
+            {
+                worklistStamp[slotIt->second] = 0;
+            }
 
             auto dfIt = domFrontier.find(currentBlockId);
             if (dfIt == domFrontier.end())
                 continue;
 
-            std::pmr::vector<MirId> dfBlocks(dfIt->second.begin(), dfIt->second.end(), m_resc);
+            dfBlocks.assign(dfIt->second.begin(), dfIt->second.end());
             std::sort(dfBlocks.begin(), dfBlocks.end());
 
             for (MirId dfBlockId : dfBlocks)
             {
-                if (hasPhi.find(dfBlockId) == hasPhi.end())
+                auto dfSlotIt = blockIdToSlot.find(dfBlockId);
+                if (dfSlotIt == blockIdToSlot.end())
+                    continue;
+                const uint32_t dfSlot = dfSlotIt->second;
+
+                if (hasPhiStamp[dfSlot] != stamp)
                 {
-                    hasPhi.insert(dfBlockId);
+                    hasPhiStamp[dfSlot] = stamp;
 
                     MirBlock *targetBlock = func->getBlock(dfBlockId);
                     if (!targetBlock)
@@ -395,11 +434,10 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
                                                                  dfBlockId);
                     diag.appendNote("Required incoming predecessor paths: {}", numPreds);
 
-                    if (definingBlocks.find(dfBlockId) == definingBlocks.end() &&
-                        inWorklist.find(dfBlockId) == inWorklist.end())
+                    if (definingBlocks.find(dfBlockId) == definingBlocks.end() && worklistStamp[dfSlot] != stamp)
                     {
                         worklist.push_back(dfBlockId);
-                        inWorklist.insert(dfBlockId);
+                        worklistStamp[dfSlot] = stamp;
                     }
                 }
             }

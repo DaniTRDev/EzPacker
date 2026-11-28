@@ -158,6 +158,18 @@ class MirFunction
     MirId getId() const;
 
     /**
+     * Allocates a deterministic per-function MirId partitioned by this function's ID:
+     * (uint64_t(m_id) << 32) | localCounter++.
+     */
+    MirId allocateLocalId();
+
+    /**
+     * Rebinds per-function PMR containers to a worker's arena so concurrent passes
+     * never allocate from the shared module session arena.
+     */
+    void rebindWorkerArena(std::pmr::memory_resource *arena);
+
+    /**
      * Returns the total number of basic blocks in this function.
      */
     size_t getBlockCount() const;
@@ -219,6 +231,7 @@ class MirFunction
     class MirType *m_returnType;               // Declared return type.
     class MirType *m_type;                     // Composite signature type of the function.
     MirId m_id;                                // Unique MIR identifier.
+    uint32_t m_nextLocalId{ 1 };               // Deterministic per-function ID counter.
     class SourceReference *m_sourceRef;        // Source location of the definition.
 
     IntrusiveLinkedList<class MirBlock> m_blocks;            // CFG blocks in layout order.
