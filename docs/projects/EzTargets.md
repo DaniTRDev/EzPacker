@@ -259,6 +259,10 @@ However, if basic block sizes grow large (exceeding signed 8-bit displacement $[
   - Enforces 16-byte stack alignment prior to executing any `CALL` instruction.
   - Windows x64 ABI: Allocates 32 bytes of shadow space (homing space) above the return address.
   - System V AMD64 ABI: Respects the 128-byte Red Zone under `%rsp` for leaf functions when optimization permits.
+- **Dynamic Stack Allocations (`DALLOC` & `X86_64RegisterAllocator`)**:
+  - `X86_64RegisterAllocator::getDAllocScratchRegId()` returns `11` (`r11`), preventing live values across `DALLOC` from being allocated to `r11`.
+  - `X86_64FrameLowerer::lowerDAlloc()` rounds the requested size up to 16-byte alignment in `r11` (`movq %src, %r11; addq $15, %r11; andq $-16, %r11; subq %r11, %rsp; movq %rsp, %dst`).
+  - When `m_hasDynamicAllocs && m_hasFP` is set, `insertEpilogue()` restores `rsp` relative to `rbp` (`mov rsp, rbp` / `sub rsp, calleeBottom`) before popping callee-saved registers.
 
 ---
 
@@ -399,6 +403,10 @@ The legality matrix in `targets/riscv64/riscv64_legalize.lad` specifies:
   jalr zero, 0(ra)   # ret
   ```
 - **Leaf Function Optimization**: For leaf functions that do not execute child calls and have no local stack allocations, frame setup is completely elided, executing a direct `ret`.
+- **Dynamic Stack Allocations (`DALLOC` & `RiscV64RegisterAllocator`)**:
+  - `RiscV64RegisterAllocator::getDAllocScratchRegId()` returns `5` (`t0`/`x5`), preventing live values across `DALLOC` from being allocated to `t0`.
+  - `RiscV64FrameLowerer::lowerDAlloc()` rounds the requested size up to 16-byte alignment in `t0` (`addi t0, src, 15; andi t0, t0, -16; sub sp, sp, t0; addi dst, sp, 0`).
+  - When `m_hasDynamicAllocs && m_hasFP` is set, `insertEpilogue()` repositions `sp` from `s0` (chunked `addi` down to the bottom of the callee-saved area) before restoring callee-saved registers.
 
 ---
 

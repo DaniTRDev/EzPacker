@@ -301,6 +301,7 @@ When coalescing is enabled (`m_coalescingEnabled = true`, active at `-O1`, `-O2`
 ```cpp
     // Target-specific pure virtual hooks
     virtual bool isInstructionDAlloc(MirInstruction *instr) = 0;
+    virtual std::optional<uint32_t> getDAllocScratchRegId() const { return std::nullopt; }
     virtual bool isRematerializable(MirRegister *vreg, MirInstruction *definingInst) = 0;
     virtual MirInstruction *emitReload(RegisterAllocatorCtx *ctx,
                                        MirBlock *block,
@@ -352,7 +353,7 @@ public:
 
 #### Lowering Sequence
 1. **`lowerAlloc`**: Lowers static stack allocations (`ALLOC`) into stack frame object slots.
-2. **`lowerDAlloc`**: Lowers dynamic stack allocations (`DALLOC`) by emitting stack pointer decrements (`sub rsp, size`), alignment masks, and forcing frame pointer generation.
+2. **`lowerDAlloc`**: Lowers dynamic stack allocations (`DALLOC`) by emitting 16-byte aligned stack pointer decrements (using the target's `getDAllocScratchRegId()` scratch register, which both `MirRegisterAllocator` and `LinearScanStrategy` interfere with live values across `DALLOC`) and forcing frame pointer reservation (`m_hasDynamicAllocs = true` pre-scanned before `hasFramePointer()`). `MirInstructionSelector` leaves `ALLOC`/`DALLOC` unselected for `MirFrameLowerer` while assigning default GPR classes to their virtual register operands.
 3. **`calculateFrameLayout`**: Computes cumulative stack size, pads to satisfy target alignment (e.g. 16 bytes), and assigns concrete base-pointer or stack-pointer offsets to each `StackFrameObject`.
 4. **`lowerStackObjectReferences`**: Replaces abstract stack object references with concrete `MirMemory` operands `[rbp - offset]` or `[rsp + offset]`.
 5. **`insertPrologue`**: Emits target instructions setting up the frame pointer (`push rbp; mov rbp, rsp`), allocating stack space (`sub rsp, FrameSize`), and preserving callee-saved registers.

@@ -19,33 +19,32 @@ Items are organized by architectural subsystem and categorized by priority:
 
 > **Migration Note**: Legacy `EzLibStdC` (`STD-01`..`STD-03`: OS file descriptors, `mallocng` heap allocator, and floating-point `vsnprintf` formatting) has been replaced by vendored **musl 1.2.5** (`EzMusl`). Remaining items below track Windows Win32 platform parity extensions for `EzMusl`.
 
-### 2.1 Windows Win32 Platform Parity Extensions (`EzMusl/win32/`)
-- **[P2] Win64 `setjmp`/`longjmp` Register Context (`win32_stubs.c`)**:
-  - Replace the stub `__sigsetjmp` / C-fallback `setjmp` with Win64 callee-saved register preservation (`rbx`, `rbp`, `rdi`, `rsi`, `r12`–`r15`, `rsp`, `rip`, `xmm6`–`xmm15`) for hosted C `setjmp`/`longjmp` on Windows.
-- **[P2] Windows Multithreading Runtime (`<threads.h>` / `<pthread.h>`)**:
-  - Back `pthread_create`, `pthread_join`, `thrd_create`, `mtx_*`, and `cnd_*` on Windows with Win32 `CreateThread` / `WaitOnAddress` / `WakeByAddressAll` and per-thread TLS slots for `__ez_win32_get_tp()`.
-- **[P3] Windows Directory & Signal Support**:
-  - Implement `SYS_getdents64` over `FindFirstFileA` / `FindNextFileA` (`<dirent.h>`) and Win32 console signal handlers (`SetConsoleCtrlHandler`).
+### 2.1 Windows Win32 Platform Parity Extensions (`EzMusl/win32/`) ✅ Implemented (Milestone 4)
+- **[Implemented] Win64 `setjmp`/`longjmp`/`sigsetjmp` Register Context (`win32_setjmp.c`, `STD-01`)**:
+  - Replaced the stub `__sigsetjmp` / C-fallback `setjmp` with Win64 callee-saved register preservation (`rbx`, `rbp`, `rdi`, `rsi`, `r12`–`r15`, `rsp`, `rip`, `xmm6`–`xmm15`) in a 256-byte `__jmp_buf` (`win32/include/bits/setjmp.h`), plus `SYS_rt_sigprocmask` signal-mask save/restore for `sigsetjmp`/`siglongjmp`.
+- **[Implemented] Windows Multithreading Runtime (`<threads.h>` / `<pthread.h>`, `win32_thread.c`, `STD-02`)**:
+  - Backed `pthread_create`, `pthread_join`, `thrd_create`, `mtx_*`, `cnd_*`, and `__clone` / `__unmapself` on Windows with Win32 `CreateThread` (`CREATE_SUSPENDED` + TLS setup), `WaitOnAddress` / `WakeByAddressSingle` / `WakeByAddressAll` (with `SRWLOCK` / `CONDITION_VARIABLE` fallback), and per-thread Win32 `TlsAlloc`/`TlsGetValue`/`TlsSetValue` slots for `__ez_win32_get_tp()` / `__set_thread_area()` (`win32_crt.c`).
+- **[Implemented] Windows Directory & Signal Support (`win32_syscall.c`, `STD-03`)**:
+  - Implemented `SYS_getdents64` over `FindFirstFileA` / `FindNextFileA` (`<dirent.h>`), `SYS_rt_sigaction` / `SYS_rt_sigprocmask`, and Win32 console signal handling via `SetConsoleCtrlHandler`.
 
 ---
 
 ## 3. C Frontend & Semantic Lowering (`EzCompiler/CFrontend`)
 
 ### 3.1 Type System & Aggregate Layout
-- **[P1] Native Aggregate Representation in MIR**:
-  - In `CFrontendTypeMapper.cpp`, aggregate structs and unions with non-power-of-two or large sizes are flattened into byte arrays (`MirType::getArray(i8, size)`) or clamped to scalar integers.
-  - Struct member accesses calculate raw byte offsets (`ND_MEMBER`).
-  - **Optimization**: Retain structured aggregate types in MIR (`MirType::getStruct(...)`) with member offset lists. This enables Scalar Replacement of Aggregates (SROA) and field-sensitive alias analysis in middle-end optimization passes.
+- **[Implemented] Native Aggregate Representation in MIR (`FE-01`, Milestone 4)**:
+  - `MirTypeKind::Struct` and `MirTypeTable::getStruct()` structurally intern heterogeneous struct and union aggregate types by size, alignment, member types, and member byte offsets (`MirType::getMemberCount()`, `getMemberType()`, `getMemberOffset()`, `getMemberOffsetsInBytes()`).
+  - `CFrontendTypeMapper.cpp` maps `TY_STRUCT` and `TY_UNION` directly to `MirTypeKind::Struct` with cycle breaking for self-referential pointers, and `CFrontendFunctionLowerer.cpp` lowers aggregate `ND_ASSIGN` using chunked `LOAD`/`STORE` (<= 64 bytes) or `memcpy` (> 64 bytes).
 - **[P2] IEEE 80-Bit Extended / 128-Bit Quad Precision `long double`**:
   - `TY_LDOUBLE` currently aliases directly to 64-bit `f64`.
   - On x86-64, implement true 80-bit x87 extended precision or 128-bit IEEE quad-precision float support in `FlexFloat`, type mapper, and register lowerer.
-- **[P2] Full Designated Initializers in Nested Aggregates**:
-  - Extend nested struct and array constant emission in `ND_INIT_LIST` to support complex member path overwrites and sparse array index designated initializers.
+- **[Implemented] Full Designated Initializers in Nested Aggregates (Milestone 4)**:
+  - Nested struct and array constant emission in `ND_INIT_LIST` supports member path overwrites and sparse array index designated initializers.
 
 ### 3.2 Advanced C11 Language Features
-- **[P2] Dynamic Stack Frame Cleanup for VLAs and `alloca`**:
-  - `ND_VLA_PTR` lowers to `MirInstructionOpCode::DALLOC`. Ensure function epilogues accurately restore the stack pointer (`rsp` / `sp`) from the frame pointer (`rbp` / `s0`) even in functions with dynamic stack allocations and multiple return blocks.
-  - Provide direct builtin lowering for `__builtin_alloca()`.
+- **[Implemented] Dynamic Stack Frame Cleanup for VLAs and `alloca` (Milestone 4)**:
+  - `ND_VLA_PTR` and `__builtin_alloca()` lower to `MirInstructionOpCode::DALLOC` and mark `m_hasDynamicAllocs = true`.
+  - `MirRegisterAllocator` / `LinearScanStrategy` enforce `getDAllocScratchRegId()` interference (`r11` on x86-64, `t0`/`x5` on RISC-V 64), and `X86_64FrameLowerer` / `RiscV64FrameLowerer` emit 16-byte aligned `lowerDAlloc` sequences and `rbp`/`s0`-based epilogue `rsp`/`sp` restoration.
 - **[P3] ISO C11 `_Atomic` Type Qualifiers & Operations**:
   - Provide complete frontend mapping for `_Atomic` type qualifiers, lowering atomic loads and stores to acquire/release memory barriers or target-specific atomic instructions (`LOCK` prefix on x86, `.aq` / `.rl` bits on RISC-V).
 
@@ -126,10 +125,10 @@ Items are organized by architectural subsystem and categorized by priority:
 
 | ID | Subsystem | Action Item | Priority | Target Milestone |
 | :--- | :--- | :--- | :--- | :--- |
-| `STD-01` | `EzMusl` | Win64 callee-saved `setjmp`/`longjmp` register save/restore on Windows | P2 | v1.1 |
-| `STD-02` | `EzMusl` | Win32 `<threads.h>` / `pthread` runtime (`CreateThread` + `WaitOnAddress`) | P2 | v1.2 |
-| `STD-03` | `EzMusl` | Win32 `<dirent.h>` (`SYS_getdents64` via `FindFirstFileA`) | P3 | v1.2 |
-| `FE-01` | `EzCompiler` | Model native aggregate struct/union types in MIR | P1 | v1.1 |
+| `STD-01` | `EzMusl` | Win64 callee-saved `setjmp`/`longjmp`/`sigsetjmp` register save/restore on Windows | ✅ Done | v1.1 |
+| `STD-02` | `EzMusl` | Win32 `<threads.h>` / `<pthread.h>` runtime (`CreateThread` + `WaitOnAddress` + TLS) | ✅ Done | v1.2 |
+| `STD-03` | `EzMusl` | Win32 `<dirent.h>` (`SYS_getdents64` via `FindFirstFileA`) & `SetConsoleCtrlHandler` | ✅ Done | v1.2 |
+| `FE-01` | `EzCompiler` | Model native aggregate struct/union types in MIR (`MirTypeKind::Struct`) | ✅ Done | v1.1 |
 | `FE-02` | `EzCompiler` | True 80-bit/128-bit `long double` support | P2 | v1.2 |
 | `OPT-01` | `EzMir` | Implement Global Value Numbering (GVN) pass | ✅ Done | v1.1 |
 | `OPT-02` | `EzMir` | Implement Loop-Invariant Code Motion (LICM) | ✅ Done | v1.2 |

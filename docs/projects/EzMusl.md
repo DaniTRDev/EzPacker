@@ -67,14 +67,18 @@ EzMusl/                         # EzPacker EzCMK integration & platform abstract
 │   └── stdarg.h                # chibicc __va_area__ / __builtin_reg_class compatibility header
 └── win32/                      # Windows PE/COFF platform abstraction layer
     ├── include/
+    │   ├── bits/
+    │   │   └── setjmp.h        # Win64 LLP64 256-byte __jmp_buf definition
     │   ├── features.h          # COFF weak/strong alias & visibility handling
     │   ├── pthread_arch.h      # Win32 thread pointer accessor (__ez_win32_get_tp)
     │   └── syscall_arch.h      # 64-bit syscall_arg_t & __ez_win32_syscall dispatch
     └── src/
-        ├── win32_crt.c         # mainCRTStartup / WinMainCRTStartup, GetCommandLineA/envp/auxv setup
+        ├── win32_crt.c         # mainCRTStartup / WinMainCRTStartup, TLS slot (__ez_win32_get_tp / __set_thread_area), argv/envp/auxv
         ├── win32_mman.c        # VirtualAlloc / VirtualFree / VirtualProtect mmap/munmap/mremap
-        ├── win32_stubs.c       # Single-process cancellation stubs, COFF entry aliases, ELF linker symbol stubs
-        └── win32_syscall.c     # Linux SYS_* -> kernel32.dll Win32 API syscall translation
+        ├── win32_setjmp.c      # Win64 callee-saved setjmp / longjmp / sigsetjmp / siglongjmp
+        ├── win32_stubs.c       # COFF entry aliases and ELF linker symbol stubs
+        ├── win32_syscall.c     # Linux SYS_* -> kernel32.dll Win32 API syscall translation (incl. SYS_getdents64 & signals)
+        └── win32_thread.c      # Win32 CreateThread, WaitOnAddress/SRWLOCK futex, __clone, and __unmapself
 ```
 
 ---
@@ -100,10 +104,12 @@ Public headers are staged to `<build>/bin/include/musl/` and `<build>/bin/includ
 - Uses native Linux `syscall` instructions (`arch/x86_64/syscall_arch.h`) and `%fs:0` TLS (`arch/x86_64/pthread_arch.h`).
 
 ### 4.2 Windows (PE/COFF)
-- **Syscall Translation (`win32/src/win32_syscall.c`)**: Maps `SYS_read`, `SYS_write`, `SYS_readv`, `SYS_writev`, `SYS_open`, `SYS_openat`, `SYS_close`, `SYS_lseek`, `SYS_ioctl` (`TIOCGWINSZ`), `SYS_stat`/`SYS_fstat`/`SYS_newfstatat`, `SYS_access`, `SYS_unlink`, `SYS_rename`, `SYS_mkdir`/`SYS_rmdir`, `SYS_getcwd`/`SYS_chdir`, `SYS_dup`/`dup2`/`dup3`, `SYS_clock_gettime`/`SYS_gettimeofday`, `SYS_nanosleep`, `SYS_getpid`/`SYS_gettid`, `SYS_getrandom`, and `SYS_exit`/`SYS_exit_group` onto `kernel32.dll` APIs.
+- **Syscall Translation (`win32/src/win32_syscall.c`)**: Maps `SYS_read`, `SYS_write`, `SYS_readv`, `SYS_writev`, `SYS_open`, `SYS_openat`, `SYS_close`, `SYS_lseek`, `SYS_ioctl` (`TIOCGWINSZ`), `SYS_stat`/`SYS_fstat`/`SYS_newfstatat`, `SYS_getdents64` (`FindFirstFileA`/`FindNextFileA` for `<dirent.h>`), `SYS_access`, `SYS_unlink`, `SYS_rename`, `SYS_mkdir`/`SYS_rmdir`, `SYS_getcwd`/`SYS_chdir`, `SYS_dup`/`dup2`/`dup3`, `SYS_rt_sigaction`/`SYS_rt_sigprocmask` (with `SetConsoleCtrlHandler` console signal dispatch), `SYS_clock_gettime`/`SYS_gettimeofday`, `SYS_nanosleep`, `SYS_getpid`/`SYS_gettid`, `SYS_getrandom`, and `SYS_exit`/`SYS_exit_group` onto `kernel32.dll` APIs.
 - **64-bit Syscall Arguments**: `win32/include/syscall_arch.h` overrides `syscall_arg_t` and `__scc(X)` to `long long` so 64-bit pointers are never truncated to 32-bit `long` under Windows LLP64.
+- **Win64 `setjmp`/`longjmp` (`win32/src/win32_setjmp.c`, `win32/include/bits/setjmp.h`)**: Saves and restores all Win64 callee-saved GPRs (`rbx`, `rbp`, `rdi`, `rsi`, `r12`–`r15`), `rsp`, `rip`, and `xmm6`–`xmm15` in a 256-byte `__jmp_buf`, with `SYS_rt_sigprocmask` signal-mask save/restore for `sigsetjmp`/`siglongjmp`.
+- **Win32 Multithreading & Futex (`win32/src/win32_thread.c`)**: Backs `<threads.h>` / `<pthread.h>` (`__clone`, `__unmapself`, `FUTEX_WAIT`/`FUTEX_WAKE`) with `CreateThread` (`CREATE_SUSPENDED` + TLS initialization), `WaitOnAddress` / `WakeByAddressSingle` / `WakeByAddressAll` (with `SRWLOCK` / `CONDITION_VARIABLE` fallback), and `TlsAlloc`/`TlsGetValue`/`TlsSetValue` in `win32_crt.c` (`__ez_win32_get_tp()`, `__set_thread_area()`).
 - **Memory Management (`win32/src/win32_mman.c`)**: Implements `mmap`, `munmap`, `mremap`, `mprotect`, and `madvise` directly over `VirtualAlloc`, `VirtualFree`, and `VirtualProtect` so `mallocng` operates with native 64-bit addresses.
-- **CRT Startup (`win32/src/win32_crt.c`)**: Implements `mainCRTStartup` and `WinMainCRTStartup`, builds `argc`/`argv`/`envp`/`auxv` from `GetCommandLineA()` and `GetEnvironmentStringsA()`, sets up the thread pointer for `__pthread_self()`, and invokes `__libc_start_main`.
+- **CRT Startup (`win32/src/win32_crt.c`)**: Implements `mainCRTStartup` and `WinMainCRTStartup`, builds `argc`/`argv`/`envp`/`auxv` from `GetCommandLineA()` and `GetEnvironmentStringsA()`, allocates and sets the per-thread Win32 TLS slot for `__pthread_self()`, and invokes `__libc_start_main`.
 - **COFF Archive Symbol Resolution (`win32/include/features.h`)**: Public aliases (`weak_alias(__foo, foo)`) emit strong COFF aliases so `ar` indexes them in `libEzMusl.a`, while ~26 internal optional hook files compile with `EZ_MUSL_WEAK_HOOKS=1` to retain weak overridability.
 - **Zero `libgcc` Dependency**: Compiled on MinGW with `-ffreestanding -nostdinc -fno-stack-protector -mno-stack-arg-probe`, allowing `libEzMusl.a` to link cleanly under MSVC `link.exe`, `lld-link`, MinGW `ld.exe`, and `gcc`/`clang`.
 
