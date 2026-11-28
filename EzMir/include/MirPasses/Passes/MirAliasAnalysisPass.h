@@ -10,9 +10,9 @@
  */
 enum class AliasResult : uint8_t
 {
-    NoAlias,
-    MayAlias,
-    MustAlias
+    NoAlias,   ///< Locations are proven disjoint and never overlap in memory.
+    MayAlias,  ///< Locations may overlap; conservative aliasing must be assumed.
+    MustAlias  ///< Locations refer to the exact same base and known offset.
 };
 
 /**
@@ -20,10 +20,10 @@ enum class AliasResult : uint8_t
  */
 enum class ModRefInfo : uint8_t
 {
-    NoModRef,
-    Ref,
-    Mod,
-    ModRef
+    NoModRef, ///< Instruction neither reads nor writes the location.
+    Ref,      ///< Instruction may read the location without modifying it.
+    Mod,      ///< Instruction may modify the location without reading it.
+    ModRef    ///< Instruction may both read and modify the location.
 };
 
 /**
@@ -31,20 +31,28 @@ enum class ModRefInfo : uint8_t
  */
 struct MemoryLocation
 {
+    /**
+     * Underlying allocation category of a traced memory base.
+     */
     enum class BaseKind : uint8_t
     {
-        Unknown,
-        StackObject,
-        GlobalVar,
-        AllocaReg
+        Unknown,     ///< Unresolved pointer or dynamic address expression.
+        StackObject, ///< Function-local stack slot (MirMemory / stack variable).
+        GlobalVar,   ///< Module-level global variable or symbol.
+        AllocaReg    ///< Virtual register holding an ALLOC/DALLOC result.
     };
 
-    BaseKind m_kind{ BaseKind::Unknown };
-    MirId m_baseId{ MIRID_INVALID };
-    int64_t m_offset{ 0 };
-    bool m_offsetKnown{ false };
-    uint64_t m_sizeBytes{ 0 };
+    BaseKind m_kind{ BaseKind::Unknown }; ///< Category of the underlying memory object.
+    MirId m_baseId{ MIRID_INVALID };      ///< Identifier of the base object (MirMemory, global, or register MirId).
+    int64_t m_offset{ 0 };                ///< Constant byte offset from the base object when m_offsetKnown is true.
+    bool m_offsetKnown{ false };          ///< True if the byte offset from the base object is statically known.
+    uint64_t m_sizeBytes{ 0 };            ///< Access width in bytes (0 if unknown).
 
+    /**
+     * Compares two MemoryLocations for structural equality.
+     * @param other MemoryLocation to compare against.
+     * @return True if base kind, base ID, offset knowledge/value, and size match.
+     */
     [[nodiscard]] bool operator==(const MemoryLocation &other) const
     {
         return m_kind == other.m_kind && m_baseId == other.m_baseId && m_offset == other.m_offset &&
@@ -61,14 +69,40 @@ struct MemoryLocation
 class MirAliasAnalysisPass : public IMirAnalysisPass
 {
   public:
+    /**
+     * Constructs an alias analysis pass bound to the compilation context.
+     * @param ctx MIR builder context.
+     */
     explicit MirAliasAnalysisPass(class MirBuilderContext *ctx);
     ~MirAliasAnalysisPass() override = default;
 
+    /**
+     * Returns "MirAliasAnalysisPass".
+     */
     const char *getName() const override;
+
+    /**
+     * Returns MirPassIterationPlace::Function.
+     */
     MirPassIterationPlace getIterationPlace() const override;
+
+    /**
+     * Computes escape sets for stack objects and allocas in the targeted function.
+     * @param it Iterator to the function to analyze.
+     * @param passManager Pass manager coordinating pass execution.
+     * @return Pass execution status.
+     */
     MirPassResult run(IntrusiveLinkedList<class MirFunction>::const_iterator it,
                       class MirPassManager *passManager) override;
+
+    /**
+     * Clears escaped object tracking across all functions.
+     */
     void reset() override;
+
+    /**
+     * Prints alias/escape analysis summary diagnostics.
+     */
     void printResult() override;
 
     /**

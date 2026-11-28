@@ -53,20 +53,16 @@ Items are organized by architectural subsystem and categorized by priority:
 
 ## 4. Intermediate Representation & Middle-End Optimizations (`EzMir`)
 
-### 4.1 Optimization Passes
-- **[P1] Global Value Numbering (GVN) & Common Subexpression Elimination (CSE)**:
-  - Current `MirPeepholePass` operates strictly at the local instruction or basic-block window.
-  - Implement a dominator-tree-based GVN pass to eliminate redundant computations, common subexpressions, and redundant loads across basic blocks.
-- **[P2] Loop-Invariant Code Motion (LICM)**:
-  - Implement loop detection and natural loop construction in `CodeFlowAnalysisPass`.
-  - Hoist invariant instructions (calculations with operands defined outside the loop body) into a loop preheader block.
-- **[P2] Dead Block Elimination & CFG Simplification**:
-  - Remove unreachable blocks identified post dominator tree construction.
-  - Merge linear basic block chains where block $A$ has an unconditional branch to $B$ and $B$ has only predecessor $A$.
-  - Thread jumps when a basic block consists solely of an unconditional branch to another label.
-- **[P2] Memory Disambiguation & Alias Analysis**:
-  - Implement a basic alias analysis pass (TBAA or flow-insensitive points-to analysis) to identify whether memory loads and stores can alias.
-  - Enable load-folding and dead store elimination across basic block boundaries when pointers are proven disjoint.
+### 4.1 Optimization Passes ✅ Implemented (Milestone 2)
+- **[Implemented] Global Value Numbering (GVN) & Common Subexpression Elimination (CSE) (`OPT-01`)**:
+  - `MirGvnPass` performs dominator-tree scoped GVN/CSE, constant folding, algebraic simplification, local load/store-to-load forwarding (via `MirAliasAnalysisPass`), and worklist SSA dead-code elimination across basic blocks.
+- **[Implemented] Loop-Invariant Code Motion (LICM) (`OPT-02`)**:
+  - `CodeFlowAnalysisPass` constructs the dominator tree (Lengauer-Tarjan), reverse post-order (RPO), and natural loop hierarchy (`NaturalLoop` with latches, bodies, exits, nesting depth, and parent links).
+  - `MirLicmPass` iterates natural loops innermost-first, lazily reuses or synthesizes loop preheaders, and hoists loop-invariant pure/non-trapping instructions and alias-safe header loads in topological order.
+- **[Implemented] Dead Block Elimination & CFG Simplification**:
+  - `MirCfgSimplifyPass` iterates to a fixed point (up to 16 rounds) to fold constant/identical-target `BR_COND` instructions, fold trivial `PHI` nodes, erase unreachable blocks, thread empty trampoline jumps, and merge linear `A -> B` block chains while preserving PHI predecessor ordering.
+- **[Implemented] Memory Disambiguation & Alias Analysis**:
+  - `MirAliasAnalysisPass` performs per-function SSA address tracing (`StackObject`, `GlobalVar`, `AllocaReg`, `Unknown`) and escape analysis across calls/stores/returns, exposing `getLocation()`, `alias()`, `getModRefInfo()`, and `isEscaped()` to `MirGvnPass` and `MirLicmPass`.
 
 ---
 
@@ -135,8 +131,8 @@ Items are organized by architectural subsystem and categorized by priority:
 | `STD-03` | `EzMusl` | Win32 `<dirent.h>` (`SYS_getdents64` via `FindFirstFileA`) | P3 | v1.2 |
 | `FE-01` | `EzCompiler` | Model native aggregate struct/union types in MIR | P1 | v1.1 |
 | `FE-02` | `EzCompiler` | True 80-bit/128-bit `long double` support | P2 | v1.2 |
-| `OPT-01` | `EzMir` | Implement Global Value Numbering (GVN) pass | P1 | v1.1 |
-| `OPT-02` | `EzMir` | Implement Loop-Invariant Code Motion (LICM) | P2 | v1.2 |
+| `OPT-01` | `EzMir` | Implement Global Value Numbering (GVN) pass | ✅ Done | v1.1 |
+| `OPT-02` | `EzMir` | Implement Loop-Invariant Code Motion (LICM) | ✅ Done | v1.2 |
 | `OPT-03` | `EzTriple` | Incorporate loop-depth weighting in register allocation | P1 | v1.1 |
 | `DBG-01` | `EzCodeEmitter` | Emit DWARF v5 line and symbol tables for Linux ELF64 | ✅ Done | v1.1 |
 | `DBG-02` | `EzCodeEmitter` | Emit CodeView / PDB debug sections for Windows | ✅ Done | v1.2 |

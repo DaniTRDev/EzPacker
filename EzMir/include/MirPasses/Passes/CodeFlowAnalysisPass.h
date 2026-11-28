@@ -12,18 +12,27 @@
  */
 struct NaturalLoop
 {
+    /**
+     * Constructs an empty natural loop backed by the given memory arena.
+     * @param arena Memory resource used for loop block, latch, and exit vectors.
+     */
     explicit NaturalLoop(std::pmr::memory_resource *arena) :
         m_latches(arena), m_blocks(arena), m_exits(arena)
     {
     }
 
-    MirId m_header{ MIRID_INVALID };
+    MirId m_header{ MIRID_INVALID };   ///< Loop header basic block MirId.
     std::pmr::vector<MirId> m_latches; ///< Sorted unique back-edge sources L -> H where H dominates L.
     std::pmr::vector<MirId> m_blocks;  ///< Sorted unique blocks belonging to the natural loop body.
     std::pmr::vector<MirId> m_exits;   ///< Sorted unique outside successor blocks.
     size_t m_depth{ 1 };               ///< Nesting depth (1 = outermost, +1 per strictly enclosing loop).
     int32_t m_parentLoopIdx{ -1 };     ///< Index of immediate enclosing loop in function's loop vector, or -1.
 
+    /**
+     * Returns true if blockId belongs to this natural loop's body.
+     * @param blockId Basic block MirId to test.
+     * @return True if blockId is in m_blocks.
+     */
     [[nodiscard]] bool contains(MirId blockId) const
     {
         return std::binary_search(m_blocks.begin(), m_blocks.end(), blockId);

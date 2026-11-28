@@ -9,12 +9,15 @@
  */
 struct MirCfgSimplifyResult
 {
-    size_t m_constBranchesFolded{ 0 };
-    size_t m_trivialPhisFolded{ 0 };
-    size_t m_unreachableBlocksErased{ 0 };
-    size_t m_jumpsThreaded{ 0 };
-    size_t m_blocksMerged{ 0 };
+    size_t m_constBranchesFolded{ 0 };    ///< Number of constant or identical-target conditional branches folded.
+    size_t m_trivialPhisFolded{ 0 };      ///< Number of trivial single-value PHI nodes folded.
+    size_t m_unreachableBlocksErased{ 0 }; ///< Number of unreachable basic blocks removed.
+    size_t m_jumpsThreaded{ 0 };          ///< Number of empty trampoline blocks bypassed via jump threading.
+    size_t m_blocksMerged{ 0 };           ///< Number of linear predecessor-successor block pairs merged.
 
+    /**
+     * Resets all simplification counters to zero.
+     */
     void reset()
     {
         m_constBranchesFolded = 0;
@@ -24,6 +27,10 @@ struct MirCfgSimplifyResult
         m_blocksMerged = 0;
     }
 
+    /**
+     * Returns the total number of CFG simplification transformations applied.
+     * @return Sum of all transformation counters.
+     */
     [[nodiscard]] size_t totalTransformations() const
     {
         return m_constBranchesFolded + m_trivialPhisFolded + m_unreachableBlocksErased + m_jumpsThreaded +
@@ -46,16 +53,46 @@ struct MirCfgSimplifyResult
 class MirCfgSimplifyPass : public IMirTransformPass
 {
   public:
+    /**
+     * Constructs a CFG simplification pass bound to the compilation context.
+     * @param ctx MIR builder context containing functions and instruction builders.
+     */
     explicit MirCfgSimplifyPass(class MirBuilderContext *ctx);
     ~MirCfgSimplifyPass() override = default;
 
+    /**
+     * Returns "MirCfgSimplifyPass".
+     */
     const char *getName() const override;
+
+    /**
+     * Returns MirPassIterationPlace::Function.
+     */
     MirPassIterationPlace getIterationPlace() const override;
+
+    /**
+     * Executes fixed-point CFG simplification over the targeted function.
+     * @param it Iterator to the function to simplify.
+     * @param passManager Pass manager coordinating analysis queries and invalidation.
+     * @return Pass execution status indicating whether the IR was modified.
+     */
     MirPassResult run(IntrusiveLinkedList<class MirFunction>::const_iterator it,
                       class MirPassManager *passManager) override;
+
+    /**
+     * Resets accumulated simplification metrics.
+     */
     void reset() override;
+
+    /**
+     * Prints a summary of CFG simplification transformations.
+     */
     void printResult() override;
 
+    /**
+     * Returns the accumulated CFG simplification metrics.
+     * @return Reference to MirCfgSimplifyResult.
+     */
     [[nodiscard]] const MirCfgSimplifyResult &getResult() const { return m_result; }
 
   private:
