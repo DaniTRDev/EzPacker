@@ -2662,6 +2662,11 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
                             .DALLOC(allocaDest, szReg);
 
+                    if (auto *ad = m_func->getAnalysisData())
+                    {
+                        ad->m_hasDynamicAllocs = true;
+                    }
+
                     return allocaDest;
 
                 }

@@ -51,6 +51,24 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
     s.m_spillCostsValid = false;
 
     // Reserve the frame and stack pointer registers first so dense node insertion tracks m_reservedDense.
+    // Pre-scan for DALLOC before querying hasFramePointer(func) so rbp/s0 is always reserved
+    // when dynamic stack allocations are present.
+    for (MirBlock *block : blockList)
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            if (isInstructionDAlloc(inst))
+            {
+                analysisData->m_hasDynamicAllocs = true;
+                break;
+            }
+        }
+        if (analysisData->m_hasDynamicAllocs)
+        {
+            break;
+        }
+    }
+
     if (cc)
     {
         auto reserveBankReg = [&](MirRegisterRef reg)

@@ -259,6 +259,18 @@ bool MirModuleLoader::loadMirFile(DriverContext &ctx, std::string_view mirPath, 
                         }
                     }
                     break;
+                case MirTypeKind::Struct:
+                    dt.kind = EzCore::RttiTypeKind::Struct;
+                    for (size_t i = 0; i < ty->getMemberCount(); ++i)
+                    {
+                        MirType *mType = ty->getMemberType(i);
+                        EzCore::Debug::DebugMember member;
+                        member.name = "field_" + std::to_string(i);
+                        member.typeId = registerMirType(mType);
+                        member.byteOffset = static_cast<uint32_t>(ty->getMemberOffset(i));
+                        dt.members.push_back(std::move(member));
+                    }
+                    break;
                 default:
                     dt.kind = EzCore::RttiTypeKind::Unknown;
                     break;
