@@ -69,17 +69,17 @@ Items are organized by architectural subsystem and categorized by priority:
 ## 5. Target Lowering & Backend Optimization (`EzTriple` & `EzTargets`)
 
 ### 5.1 Register Allocator (`MirRegisterAllocatorPass`)
-- **[P1] Loop-Depth Weighted Spill Costs**:
-  - Currently, spill costs in Chaitin-Briggs graph coloring are uniform or estimated based on definition/use counts.
-  - Incorporate loop nesting depth: multiply spill cost by `10^depth` so values used inside tight inner loops are prioritized for physical registers.
+- **[Implemented] Loop-Depth Weighted Spill Costs, Loop-Priority Coalescing & Caller-Saved Coloring (`OPT-03`, Milestone 3)**:
+  - `MirRegisterAllocator` and `LinearScanStrategy` consume `CodeFlowResult` (`RegisterAllocatorCtx::m_cfg`) and weight per-instruction defs/uses by `10^min(depth, 4)` so values in inner loops are prioritized for physical registers.
+  - `MirRegisterAllocator::coalesce()` sorts move/two-address candidates by descending `loopDepth`, and `selectColors()` deterministically iterates sorted register IDs while preferring caller-saved registers before callee-saved ones.
 - **[P2] Live Range Splitting**:
   - When a virtual register interferes with all available physical registers across a large function, split the live range across control-flow edges instead of spilling the variable throughout the entire function.
-- **[P2] Cross-Block Rematerialization**:
-  - Detect constants and trivial expressions (e.g. `MOV %r, 0` or address of global variables) that can be recomputed at low cost rather than spilled to stack memory and reloaded.
+- **[Implemented] Cross-Block Rematerialization (Milestone 3)**:
+  - `MirRegisterAllocator` and `LinearScanStrategy` detect single-def (`defCount == 1`) rematerializable virtual registers whose defining instruction reads zero virtual registers (`isRematerializable()` + `X86_64RegisterAllocator` / `RiscV64RegisterAllocator` target-selected constant/address hooks), discounting their spill cost (`* 0.5`) and re-emitting them directly before each use instead of spilling to stack slots.
 
 ### 5.2 Instruction Selection & Target Emitter
-- **[P2] x86-64 Complex Memory Addressing Synthesis**:
-  - Enhance ISel pattern trees to synthesize full `[base + index*scale + disp32]` addressing modes in a single maximal munch pass across shifted arithmetic patterns.
+- **[Implemented] x86-64 Complex Memory Addressing Synthesis (Milestone 3)**:
+  - `MirInstructionSelector::selectBlock()` resolves the active matcher via `resolveAddressingModeMatcher()` / `setOwnedAddressingModeMatcher()`, and `X86AddressingModeMatcher` synthesizes `[base + index*scale + disp32]` (`scale` in `{1, 2, 4, 8}`, excluding `RSP` as index, signed 32-bit displacement) across `ADD`/`SUB`/`SHL`/`MUL`/`IMUL` trees and erases dead intermediate arithmetic instructions.
 - **[P2] RISC-V Bitmanip & Vector Extensions**:
   - Add declarative IDF/ISF definitions for RISC-V Bitmanip (Zba, Zbb, Zbc, Zbs) extensions (e.g. `SH1ADD`, `SH2ADD`, `ANDN`, `ORN`, `XNOR`, `ROL`, `ROR`).
   - Expand RVV (Vector) lowering for 128-bit and 256-bit SIMD operations.
@@ -133,7 +133,7 @@ Items are organized by architectural subsystem and categorized by priority:
 | `FE-02` | `EzCompiler` | True 80-bit/128-bit `long double` support | P2 | v1.2 |
 | `OPT-01` | `EzMir` | Implement Global Value Numbering (GVN) pass | ✅ Done | v1.1 |
 | `OPT-02` | `EzMir` | Implement Loop-Invariant Code Motion (LICM) | ✅ Done | v1.2 |
-| `OPT-03` | `EzTriple` | Incorporate loop-depth weighting in register allocation | P1 | v1.1 |
+| `OPT-03` | `EzTriple` | Loop-depth weighted spill costs, cross-block rematerialization, coalescing & x86-64 SIB addressing | ✅ Done | v1.1 |
 | `DBG-01` | `EzCodeEmitter` | Emit DWARF v5 line and symbol tables for Linux ELF64 | ✅ Done | v1.1 |
 | `DBG-02` | `EzCodeEmitter` | Emit CodeView / PDB debug sections for Windows | ✅ Done | v1.2 |
 | `TGT-01` | `EzTargets` | Declarative RISC-V Bitmanip (Zba/Zbb/Zbc/Zbs) extension support | P2 | v1.2 |

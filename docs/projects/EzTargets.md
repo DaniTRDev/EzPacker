@@ -146,6 +146,8 @@ int64_t sub1(int64_t val);     // Returns val - 1 (used for power-of-two minus o
 - `X86_64TargetInstructionSelector::selectTRY`: Emits an unconditional jump to the try body basic block, integrating with the SjLj exception landing pad structure.
 - `X86_64TargetInstructionSelector::selectCALL`: Automatically resolves `MirRuntimeSymbol` operands into `MirReference` objects and external declarations, generating standard branch relocations (`IMAGE_REL_AMD64_REL32` / `R_X86_64_PLT32`) for all runtime symbols.
 - `X86_64TargetInstructionSelector::selectMOV`: Supports loading addresses of functions, global variables, and `MirRuntimeSymbol` instances into registers via `LEA64r %dst, @ref`, generating PC-relative data relocations (`PCRel32`).
+- `X86_64TargetInstructionSelector::X86_64TargetInstructionSelector`: Registers an owned `X86AddressingModeMatcher` via `setOwnedAddressingModeMatcher()`, enabling `[base + index*scale + disp32]` SIB addressing synthesis during `selectBlock()`.
+- `X86_64RegisterAllocator` & `RiscV64RegisterAllocator`: Support rematerializing both generic (`MOV`/`MOV_ADDR`) and target-selected constant/address definitions (e.g., `MOV64ri`/`MOV32ri`/`LEA64r` on x86-64; `LUI`/`ADDI64ri`/`ADDI32ri` with zero register `x0` on RISC-V 64) via `isRematerializable()` and `reMaterialize()`.
 
 ---
 

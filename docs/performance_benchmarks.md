@@ -196,7 +196,28 @@ Building on Milestone 1 (`feat/middle-end-gvn-licm-cfg-aa`), the SSA middle-end 
 
 ---
 
-## 9. Remaining Optimization Roadmap
+## 9. Backend Register Allocation, Rematerialization & x86-64 SIB Addressing (Milestone 3)
+
+Building on Milestone 2 (`feat/backend-ra-loop-remat-addressing`), the backend code generator and register allocator were upgraded with:
+1. **Loop-Depth Weighted Spill Costs (`OPT-03`)**: `RegisterAllocatorCtx::m_cfg` supplies `CodeFlowResult` loop depths to `MirRegisterAllocator::calculateSpillCost()` and `LinearScanStrategy::allocate()`, weighting per-instruction defs/uses by `10^min(depth, 4)` so inner-loop values stay in physical registers.
+2. **Cross-Block Rematerialization**: `MirRegisterAllocator` and `LinearScanStrategy` identify single-def (`defCount == 1`) rematerializable virtual registers with zero virtual register inputs (including target-selected constant/address definitions in `X86_64RegisterAllocator` and `RiscV64RegisterAllocator`), discounting their spill cost (`* 0.5`) and re-emitting them at each use site instead of spilling to stack slots.
+3. **Loop-Priority Coalescing & Deterministic Caller-Saved Coloring**: `MirRegisterAllocator::coalesce()` processes move/two-address candidates in descending `loopDepth` order, and `selectColors()` iterates sorted register IDs deterministically while preferring caller-saved registers before callee-saved ones.
+4. **x86-64 SIB Addressing Synthesis**: `MirInstructionSelector::selectBlock()` activates `X86AddressingModeMatcher` via `setOwnedAddressingModeMatcher()` / `resolveAddressingModeMatcher()` to fold `ADD`/`SUB`/`SHL`/`MUL`/`IMUL` address trees into `[base + index*scale + disp32]` memory operands and erase dead intermediate arithmetic instructions.
+
+### Measured Results (Release Build)
+
+#### `mega_stress.c` (`.text` Size & Compile Time)
+| Mode | `.text` Size | `.text` Reduction vs `-O0` | Wall Time (`-j 1`) | Wall Time (`-j 2`) |
+|---|---:|---:|---:|---:|
+| `-O0` | `34,540 B` | — | `0.13s` | `~0.09s` |
+| `-O1` | `16,506 B` | **-52.2%** | `0.13s` | `~0.09s` |
+| `-O2` | `16,506 B` | **-52.2%** | `0.13s` | `~0.09s` |
+| `-Os` | `16,506 B` | **-52.2%** | `0.13s` | `~0.09s` |
+| `-O2 -g` | `16,506 B` | **-52.2%** | `0.13s` | `~0.09s` |
+
+---
+
+## 10. Remaining Optimization Roadmap
 
 Completed in Milestone 1:
 - **Sparse Bitset Liveness (`FunctionLivenessData` + backward worklist)** — implemented in `LivenessAnalysisPass`.
@@ -210,6 +231,11 @@ Completed in Milestone 2:
 - **GVN / CSE, Constant Folding & Worklist DCE (`OPT-01`)** — implemented in `MirGvnPass`.
 - **Loop-Invariant Code Motion (`OPT-02`)** — implemented in `MirLicmPass`.
 
+Completed in Milestone 3:
+- **Loop-Depth Weighted Spill Costs, Loop-Priority Coalescing & Caller-Saved Coloring (`OPT-03`)** — implemented in `MirRegisterAllocator` and `LinearScanStrategy`.
+- **Cross-Block Rematerialization** — implemented in `MirRegisterAllocator`, `LinearScanStrategy`, `X86_64RegisterAllocator`, and `RiscV64RegisterAllocator`.
+- **x86-64 SIB Addressing Mode Synthesis** — implemented in `X86AddressingModeMatcher` and `MirInstructionSelector`.
+
 Remaining future work:
-1. **Middle-End & Backend Code-Size / Loop Optimizations**: Native aggregate SROA (`FE-01`), loop-depth weighted register allocation (`OPT-03`), and cross-block store/load elimination to close the remaining `.text` gap vs `gcc -O2`.
+1. **Middle-End & Backend Code-Size / Loop Optimizations**: Native aggregate SROA (`FE-01`), live-range splitting across control-flow edges, and cross-block store/load elimination to close the remaining `.text` gap vs `gcc -O2`.
 2. **Parallel Frontend**: Extending concurrency beyond the per-function MIR backend and code emission to C parsing/lowering if single-file frontend time becomes a bottleneck.

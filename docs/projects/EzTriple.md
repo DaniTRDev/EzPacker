@@ -150,11 +150,13 @@ Transforms generic SSA opcodes into concrete machine instruction descriptors:
 
 - **Bottom-Up Maximal Munch**:
   Traverses the instruction stream in reverse topological order within each basic block, matching the largest possible expression trees against pattern decision trees generated from `.isf` files.
-- **Addressing Mode Matcher (`MirAddressingModeMatcher.h`)**:
+- **Addressing Mode Matcher (`MirAddressingModeMatcher.h` & `MirInstructionSelector`)**:
   Synthesizes complex addressing expressions into memory operands:
   ```text
   Effective Address = Base + (Index * Scale) + Displacement
   ```
+  - `MirInstructionSelector::selectBlock()` resolves the active matcher via `resolveAddressingModeMatcher()` (per-worker override, `TargetDesc` singleton, or owned matcher registered via `setOwnedAddressingModeMatcher()`), invokes `onAddressingModeFolded()`, and erases dead intermediate arithmetic instructions to a fixed point.
+  - `X86AddressingModeMatcher` folds `ADD`, `SUB`, `SHL` (shift `0..3`), `MUL`, and `IMUL` address trees into `[base + index*scale + disp32]` (`scale` in `{1, 2, 4, 8}`, excluding `RSP` (`regId == 4`) as index, signed 32-bit displacement).
 - **Load-Folding Optimization**:
   Automatically folds memory loads into consuming ALU instructions (e.g., `ADD %dst, %src, (LOAD %addr)` -> `ADD64rm %dst, %src, %addr`) when the loaded value has a single user and no intervening memory store clobbers the address.
 - **Context Preservation Pseudo-Instructions (`PUSH_REGS` & `POP_REGS`)**:
@@ -247,6 +249,7 @@ struct RegisterAllocatorCtx
     MirBuilderContext *m_ctx;
     MirFunction *m_targetFunction;
     TargetDesc *m_targetDesc;
+    const CodeFlowResult *m_cfg{ nullptr };
     std::pmr::memory_resource *m_persistentAlloc;
     std::pmr::memory_resource *m_scratchAlloc;
 
@@ -279,18 +282,20 @@ protected:
     void rewriteSpilledRegisters(const std::pmr::unordered_set<MirRegisterRef> &spilledNodes, RegisterAllocatorCtx *ctx);
 ```
 
-#### Conservative Coalescing & Copy Optimization
+#### Conservative Coalescing, Loop-Depth Weighting & Rematerialization
 When coalescing is enabled (`m_coalescingEnabled = true`, active at `-O1`, `-O2`, `-Os`):
-1. **Conservative Coalescing Criteria**:
+1. **Loop-Priority Coalescing** (`coalesce`):
+   - Collects move and two-address (`m_coalesceSrc`) candidates tagged with their block's `loopDepth` from `RegisterAllocatorCtx::m_cfg` and stably sorts candidates by descending `loopDepth` so inner-loop moves are coalesced first.
    - **George's Criterion (Virtual into Physical)**: Merges virtual register `u` into physical register `v` if every neighbor `t` of `u` either already interferes with `v` or has low degree (`deg(t) < K`). Guarantees the physical node's simplification degree does not increase unsafely.
    - **Briggs' Criterion (Virtual into Virtual)**: Merges non-interfering virtual registers `u` and `v` if the combined node has fewer than `K` neighbors of significant degree (`≥ K`). Evaluated in linear-scan passes using zero-allocation `DenseBitSet::copyOr` bitwise unions and symmetric `m_adjBits`/`m_adjList` updates.
    - **Two-Address Constraint Preservation**: Automatically coalesces destination registers with first source operands (`m_coalesceSrc`) for destructive operations (e.g. x86-64 ALU instructions).
-2. **Affinity-Biased Color Selection (`selectColors`)**:
-   - Records affinity preferences between copy-related register pairs in `m_affinity`.
-   - When assigning a physical color to an uncolored node, checks if its copy partner has already been colored and prioritizes that exact physical register if legal and unconstrained.
-3. **Lazy Spill-Cost Calculation (`simplify`)**:
-   - `calculateSpillCost()` is deferred until `lowDegreeQueue` is exhausted and an optimistic spill candidate is actually needed (at most once per iteration via `m_spillCostsValid`), skipping the instruction scan completely on non-spilling functions.
-4. **Redundant Copy Elimination (`eliminateRedundantCopies`)**:
+2. **Deterministic Caller-Saved-First Color Selection** (`selectColors`):
+   - Records affinity preferences between copy-related register pairs in `m_affinity`, prioritizing the copy partner's physical register when legal.
+   - Iterates class registers sorted deterministically by `m_id` and prefers caller-saved registers (`CallingConvDesc::getAllCallerSavedRegs()`) before falling back to callee-saved registers.
+3. **Loop-Depth Weighted Spill Costs & Cross-Block Rematerialization** (`calculateSpillCost`, `rewriteSpilledRegisters`, `LinearScanStrategy`):
+   - `calculateSpillCost()` (deferred until `lowDegreeQueue` is exhausted) and `LinearScanStrategy::allocate()` weight each def/use by `10^min(depth, 4)` using `RegisterAllocatorCtx::m_cfg` (`CodeFlowResult::getLoopDepth()`).
+   - Single-def (`defCount == 1`) rematerializable virtual registers whose defining instruction reads zero virtual registers (`isRematerializable()`) receive a `0.5x` spill-cost discount and are re-emitted directly before each use via `reMaterialize()` instead of allocating stack spill slots.
+4. **Redundant Copy Elimination** (`eliminateRedundantCopies`):
    - Executed after `rewriteColors()`. Scans all basic blocks and erases machine move instructions (`MOV64rr`, etc.) whose destination and source resolve to the exact same physical register.
 
 ```cpp
