@@ -1124,7 +1124,7 @@ target_inst VSUB_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         opcode: [0x57];
         funct3: 0x0;
         funct7: 0x05;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1146,8 +1146,19 @@ target_inst VDIV_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         form: r_type;
         opcode: [0x57];
         funct3: 0x2;
+        funct7: 0x43;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VDIVU_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vdivu.vv");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x2;
         funct7: 0x41;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1230,7 +1241,7 @@ target_inst VFSUB_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         opcode: [0x57];
         funct3: 0x1;
         funct7: 0x05;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1253,7 +1264,7 @@ target_inst VFDIV_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         opcode: [0x57];
         funct3: 0x1;
         funct7: 0x41;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1361,6 +1372,235 @@ target_inst VSE64_V(VR128:src IN, GPR64:base IN) {
         funct3: 0x7;
         funct7: 0x01;
         operands { src => rd; base => rs1; };
+    };
+};
+
+target_inst VSETVLI(GPR64:dst OUT, GPR64:avl IN, i64:vtypei IN) {
+    MNEMONIC("vsetvli");
+    FLAGS(HasSideEffect);
+    ENCODING {
+        form: i_type;
+        opcode: [0x57];
+        funct3: 0x7;
+        operands { dst => rd; avl => rs1; vtypei => vtypei; };
+    };
+};
+
+target_inst VSETIVLI(GPR64:dst OUT, i64:uimm5 IN, i64:vtypei IN) {
+    MNEMONIC("vsetivli");
+    FLAGS(HasSideEffect);
+    ENCODING {
+        form: i_type;
+        opcode: [0x57];
+        funct3: 0x7;
+        funct7: 0x60;
+        operands { dst => rd; uimm5 => uimm5; vtypei => vtypei; };
+    };
+};
+
+target_inst VFMIN_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vfmin.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x09;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VFMAX_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vfmax.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x0D;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VMINU_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vminu.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x0;
+        funct7: 0x09;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VMAXU_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vmaxu.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x0;
+        funct7: 0x0D;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VRSUB_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vrsub.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x07;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VFNEG_V(VR128:dst OUT, VR128:src IN) {
+    MNEMONIC("vfneg.v");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x13;
+        operands { dst => rd; src => vs2; src => vs1; };
+    };
+};
+
+target_inst VXOR_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vxor.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x17;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VMV_V_X(VR128:dst OUT, GPR64:src IN) {
+    MNEMONIC("vmv.v.x");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x4;
+        funct7: 0x2F;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VFMV_V_F(VR128:dst OUT, FPR64:src IN) {
+    MNEMONIC("vfmv.v.f");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x5;
+        funct7: 0x2F;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VMV_X_S(GPR64:dst OUT, VR128:src IN) {
+    MNEMONIC("vmv.x.s");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x2;
+        funct7: 0x21;
+        operands { dst => rd; src => vs2; };
+    };
+};
+
+target_inst VFMV_F_S(FPR64:dst OUT, VR128:src IN) {
+    MNEMONIC("vfmv.f.s");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x21;
+        operands { dst => rd; src => vs2; };
+    };
+};
+
+target_inst VMV_S_X(VR128:dst OUT, GPR64:src IN) {
+    MNEMONIC("vmv.s.x");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x6;
+        funct7: 0x21;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VFMV_S_F(VR128:dst OUT, FPR64:src IN) {
+    MNEMONIC("vfmv.s.f");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x5;
+        funct7: 0x21;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VSLIDEDOWN_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vslidedown.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x1F;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VSLIDEUP_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vslideup.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x1D;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VRGATHER_VV(VR128:dst OUT, VR128:src IN, VR128:idx IN) {
+    MNEMONIC("vrgather.vv");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x0;
+        funct7: 0x19;
+        operands { dst => rd; src => vs2; idx => vs1; };
+    };
+};
+
+target_inst VRGATHER_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vrgather.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x19;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VMV1R_V(VR128:dst OUT, VR128:src IN) {
+    MNEMONIC("vmv1r.v");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x4F;
+        operands { dst => rd; src => vs2; };
     };
 };
 

@@ -534,3 +534,77 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64EncodeBitmanip)
     check("BSET", { r10, r11, r12 }, 0x28C59533u);
     check("BSETI", { r10, r11, sh37 }, 0x2A559513u);
 }
+
+// Verifies encoding of RVV 1.0 instructions and vsetvli/vsetivli against llvm-objdump-17 reference words.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64EncodeRvvExpanded)
+{
+    auto reg = [](uint8_t id)
+    {
+        ResolvedOperand op{};
+        op.m_kind = ResolvedOperand::Kind::Register;
+        op.m_reg = id;
+        return op;
+    };
+    auto imm = [](int64_t v)
+    {
+        ResolvedOperand op{};
+        op.m_kind = ResolvedOperand::Kind::Immediate;
+        op.m_imm = v;
+        return op;
+    };
+
+    auto check = [&](const char *name, const std::vector<ResolvedOperand> &ops, uint32_t expectedWord)
+    {
+        const EncodingDesc *desc = findEncodingDesc(name);
+        ASSERT_NE(desc, nullptr) << name;
+        std::vector<uint8_t> out;
+        EzCodeEmitter::EncodeResult res;
+        ASSERT_TRUE(InstructionEncoder::encode(*desc, ops, out, res)) << name;
+        ASSERT_EQ(out.size(), 4u) << name;
+        EXPECT_EQ(readWord(out, 0), expectedWord) << name;
+    };
+
+    check("VSUB_VV", { reg(1), reg(2), reg(3) }, 0x0A2180D7u);
+    check("VDIV_VV", { reg(1), reg(2), reg(3) }, 0x8621A0D7u);
+    check("VDIVU_VV", { reg(1), reg(2), reg(3) }, 0x8221A0D7u);
+    check("VFSUB_VV", { reg(1), reg(2), reg(3) }, 0x0A2190D7u);
+    check("VFDIV_VV", { reg(1), reg(2), reg(3) }, 0x822190D7u);
+    check("VSETVLI", { reg(0), reg(10), imm(0x0D0) }, 0x0D057057u);
+    check("VSETIVLI", { reg(0), imm(4), imm(0x0D0) }, 0xCD027057u);
+    check("VFMIN_VV", { reg(1), reg(2), reg(3) }, 0x122190D7u);
+    check("VFMAX_VV", { reg(1), reg(2), reg(3) }, 0x1A2190D7u);
+    check("VMINU_VV", { reg(1), reg(2), reg(3) }, 0x122180D7u);
+    check("VMAXU_VV", { reg(1), reg(2), reg(3) }, 0x1A2180D7u);
+    check("VRSUB_VI", { reg(1), reg(2), imm(0) }, 0x0E2030D7u);
+    check("VFNEG_V", { reg(1), reg(2) }, 0x262110D7u);
+    check("VXOR_VI", { reg(1), reg(2), imm(31) }, 0x2E2FB0D7u);
+    check("VMV_V_X", { reg(1), reg(10) }, 0x5E0540D7u);
+    check("VFMV_V_F", { reg(1), reg(10) }, 0x5E0550D7u);
+    check("VMV_X_S", { reg(10), reg(2) }, 0x42202557u);
+    check("VFMV_F_S", { reg(10), reg(2) }, 0x42201557u);
+    check("VMV_S_X", { reg(1), reg(10) }, 0x420560D7u);
+    check("VFMV_S_F", { reg(1), reg(10) }, 0x420550D7u);
+    check("VSLIDEDOWN_VI", { reg(1), reg(2), imm(3) }, 0x3E21B0D7u);
+    check("VSLIDEUP_VI", { reg(1), reg(2), imm(3) }, 0x3A21B0D7u);
+    check("VRGATHER_VV", { reg(1), reg(2), reg(3) }, 0x322180D7u);
+    check("VRGATHER_VI", { reg(1), reg(2), imm(3) }, 0x3221B0D7u);
+    check("VMV1R_V", { reg(1), reg(2) }, 0x9E2030D7u);
+
+    // VR256 register move -> vmv2r.v v4, v2
+    ResolvedOperand dst256{};
+    dst256.m_kind = ResolvedOperand::Kind::Register;
+    dst256.m_isVr = true;
+    dst256.m_sizeBytes = 32;
+    dst256.m_reg = 4;
+
+    ResolvedOperand src256{};
+    src256.m_kind = ResolvedOperand::Kind::Register;
+    src256.m_isVr = true;
+    src256.m_sizeBytes = 32;
+    src256.m_reg = 2;
+
+    std::vector<uint8_t> out256;
+    InstructionEncoder::encodeRegisterMove(dst256, src256, out256);
+    ASSERT_EQ(out256.size(), 4u);
+    EXPECT_EQ(readWord(out256, 0), 0x9E20B257u);
+}

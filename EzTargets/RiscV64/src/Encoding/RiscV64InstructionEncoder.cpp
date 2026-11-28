@@ -335,11 +335,20 @@ void InstructionEncoder::encodeRegisterMove(const ResolvedOperand &dst,
 {
     if (dst.m_isVr || src.m_isVr)
     {
-        // vmv.v.v vd, vs1 (opcode 0x57, funct3 0, funct7 0x2F, vs2 = 0)
         uint32_t rd = dst.m_reg & 0x1F;
         uint32_t rs = src.m_reg & 0x1F;
-        uint32_t word = (0x2Fu << 25) | (0u << 20) | (rs << 15) | (0u << 12) | (rd << 7) | 0x57u;
-        emitWord(out, word);
+        if (dst.m_sizeBytes > 16 || src.m_sizeBytes > 16)
+        {
+            // vmv2r.v vd, vs2 (opcode 0x57, funct3 0x3, funct7 0x4F, uimm5/rs1 = 1)
+            uint32_t word = (0x4Fu << 25) | (rs << 20) | (1u << 15) | (0x3u << 12) | (rd << 7) | 0x57u;
+            emitWord(out, word);
+        }
+        else
+        {
+            // vmv.v.v vd, vs1 (opcode 0x57, funct3 0, funct7 0x2F, vs2 = 0)
+            uint32_t word = (0x2Fu << 25) | (0u << 20) | (rs << 15) | (0u << 12) | (rd << 7) | 0x57u;
+            emitWord(out, word);
+        }
     }
     else if (dst.m_isFpr || src.m_isFpr)
     {
