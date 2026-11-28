@@ -458,3 +458,70 @@ int compute(int n, int d, int cond) {
 
     std::filesystem::remove(cPath);
 }
+
+TEST_F(EzCompilerTestSuite, TestX86SibAddressingEndToEndAndRemat)
+{
+    const std::string cPath = "test_sib_e2e_m3.c";
+    {
+        std::ofstream out(cPath);
+        out << R"c(
+long long read_scaled_i64(const long long *arr, long long i) {
+    return arr[i + 3];
+}
+int read_scaled_i32(const int *arr, long long i) {
+    return arr[i * 2 - 1];
+}
+long long high_pressure_remat(long long *buf, long long idx, long long seed) {
+    long long c1 = 0x11111111LL, c2 = 0x22222222LL, c3 = 0x33333333LL, c4 = 0x44444444LL;
+    long long v0 = seed + 1, v1 = seed + 2, v2 = seed + 3, v3 = seed + 4;
+    long long v4 = seed + 5, v5 = seed + 6, v6 = seed + 7, v7 = seed + 8;
+    long long v8 = seed + 9, v9 = seed + 10, v10 = seed + 11, v11 = seed + 12;
+    long long v12 = seed + 13, v13 = seed + 14, v14 = seed + 15, v15 = seed + 16;
+    long long x = buf[idx + 1];
+    buf[idx + 1] = x + c1;
+    return c1 + c2 + c3 + c4 + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 +
+           v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15 + x;
+}
+)c";
+    }
+
+    CommandLineOptions options;
+    options.inputFilePath = cPath;
+    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.optLevel = OptimizationLevel::O2;
+    options.emissionStage = EmissionStage::Assembly;
+    options.jobs = 1;
+
+    DriverContext ctx(options);
+    ASSERT_TRUE(ctx.initialize());
+    MirModuleLoader loader;
+    ASSERT_TRUE(loader.compileSourceToMir(ctx, cPath, *ctx.getBuilderContext()));
+
+    CompilationPipeline pipeline(ctx);
+    ASSERT_TRUE(pipeline.runPipeline());
+    std::string asmText = pipeline.dumpAssembly();
+    ASSERT_FALSE(asmText.empty());
+
+    // Verify pointer ADD was folded into LOAD64/LOAD32 SIB addressing in read_scaled_i64/read_scaled_i32
+    auto pos64 = asmText.find("read_scaled_i64:");
+    ASSERT_NE(pos64, std::string::npos);
+    auto ret64 = asmText.find("RET", pos64);
+    ASSERT_NE(ret64, std::string::npos);
+    std::string fn64 = asmText.substr(pos64, ret64 - pos64);
+    EXPECT_EQ(fn64.find("ADD64rr"), std::string::npos)
+            << "Expected pointer ADD64rr to fold into SIB LOAD64:\n"
+            << fn64;
+    EXPECT_NE(fn64.find("LOAD64"), std::string::npos);
+
+    auto pos32 = asmText.find("read_scaled_i32:");
+    ASSERT_NE(pos32, std::string::npos);
+    auto ret32 = asmText.find("RET", pos32);
+    ASSERT_NE(ret32, std::string::npos);
+    std::string fn32 = asmText.substr(pos32, ret32 - pos32);
+    EXPECT_EQ(fn32.find("ADD64rr"), std::string::npos)
+            << "Expected pointer ADD64rr to fold into SIB LOAD32:\n"
+            << fn32;
+    EXPECT_NE(fn32.find("LOAD32"), std::string::npos);
+
+    std::filesystem::remove(cPath);
+}

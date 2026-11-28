@@ -403,3 +403,99 @@ TEST_F(MirInstructionSelectorTest, TestSibAddressingModeMatching)
     EXPECT_EQ(idxReg->getRegClass(), getTargetDesc()->getGprClass());
     EXPECT_EQ(val->getRegClass(), getTargetDesc()->getGprClass());
 }
+
+TEST_F(MirInstructionSelectorTest, TestAddressingModeMatcherEdgeCasesAndGuards)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("addr_matcher_guards", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+    X86AddressingModeMatcher matcher(getTargetDesc()->getInstructionSelector());
+
+    auto *base = ob.buildVReg(typeTable->i64(), "base");
+    auto *idx64 = ob.buildVReg(typeTable->i64(), "idx64");
+    auto *idx32 = ob.buildVReg(typeTable->i32(), "idx32");
+
+    // 1. SUB + IMUL(*8) -> [base + idx64*8 - 24]
+    auto *scaled8 = ob.buildVReg(typeTable->i64(), "scaled8");
+    auto *subPtr = ob.buildVReg(typeTable->i64(), "sub_ptr");
+    auto *sumPtr = ob.buildVReg(typeTable->i64(), "sum_ptr");
+    auto *load1 = ob.buildVReg(typeTable->i64(), "load1");
+    ib.IMUL(scaled8, idx64, ob.buildInt(typeTable->i64(), FlexInt(8)));
+    ib.SUB(subPtr, base, ob.buildInt(typeTable->i64(), FlexInt(24)));
+    ib.ADD(sumPtr, subPtr, scaled8);
+    auto *loadInst1 = ib.LOAD(load1, sumPtr);
+
+    MatchedAddressingMode mode1;
+    matcher.setCurrentInstruction(loadInst1);
+    EXPECT_TRUE(matcher.matchAddress(ctx, sumPtr, mode1));
+    EXPECT_EQ(mode1.m_base, base);
+    EXPECT_EQ(mode1.m_index, idx64);
+    EXPECT_EQ(mode1.m_scale, 8);
+    EXPECT_EQ(mode1.m_disp, -24);
+
+    // 2. simm32 overflow guard: base + 0x100000000LL MUST NOT fold into disp32
+    auto *hugePtr = ob.buildVReg(typeTable->i64(), "huge_ptr");
+    auto *load2 = ob.buildVReg(typeTable->i64(), "load2");
+    ib.ADD(hugePtr, base, ob.buildInt(typeTable->i64(), FlexInt(int64_t{ 0x100000000LL })));
+    auto *loadInst2 = ib.LOAD(load2, hugePtr);
+
+    MatchedAddressingMode mode2;
+    matcher.setCurrentInstruction(loadInst2);
+    EXPECT_TRUE(matcher.matchAddress(ctx, hugePtr, mode2));
+    EXPECT_EQ(mode2.m_base, hugePtr);
+    EXPECT_EQ(mode2.m_disp, 0);
+    EXPECT_TRUE(mode2.m_foldedInstructions.empty());
+
+    // 3. 64-bit width guard: 32-bit index MUST NOT fold into 64-bit SIB
+    auto *scaled32 = ob.buildVReg(typeTable->i32(), "scaled32");
+    auto *add32 = ob.buildVReg(typeTable->i64(), "add32");
+    auto *load3 = ob.buildVReg(typeTable->i64(), "load3");
+    ib.SHL(scaled32, idx32, ob.buildInt(typeTable->i32(), FlexInt(2)));
+    ib.ADD(add32, base, scaled32);
+    auto *loadInst3 = ib.LOAD(load3, add32);
+
+    MatchedAddressingMode mode3;
+    matcher.setCurrentInstruction(loadInst3);
+    EXPECT_TRUE(matcher.matchAddress(ctx, add32, mode3));
+    EXPECT_EQ(mode3.m_base, add32);
+    EXPECT_EQ(mode3.m_index, nullptr);
+    EXPECT_TRUE(mode3.m_foldedInstructions.empty());
+
+    // 4. Non-SIB scale rejection (*3, *5, *16)
+    for (int64_t badScale : { 3, 5, 16 })
+    {
+        auto *badMul = ob.buildVReg(typeTable->i64(), "bad_mul");
+        auto *badPtr = ob.buildVReg(typeTable->i64(), "bad_ptr");
+        auto *badLoad = ob.buildVReg(typeTable->i64(), "bad_load");
+        ib.MUL(badMul, idx64, ob.buildInt(typeTable->i64(), FlexInt(badScale)));
+        ib.ADD(badPtr, base, badMul);
+        auto *badLoadInst = ib.LOAD(badLoad, badPtr);
+
+        MatchedAddressingMode badMode;
+        matcher.setCurrentInstruction(badLoadInst);
+        EXPECT_TRUE(matcher.matchAddress(ctx, badPtr, badMode));
+        EXPECT_EQ(badMode.m_base, base);
+        EXPECT_EQ(badMode.m_index, badMul);
+        EXPECT_EQ(badMode.m_scale, 1);
+    }
+
+    // 5. useCount > 1 safety: shared address expression MUST NOT fold/erase
+    auto *sharedPtr = ob.buildVReg(typeTable->i64(), "shared_ptr");
+    auto *vA = ob.buildVReg(typeTable->i64(), "vA");
+    auto *vB = ob.buildVReg(typeTable->i64(), "vB");
+    auto *sharedAdd = ib.ADD(sharedPtr, base, ob.buildInt(typeTable->i64(), FlexInt(16)));
+    auto *use1 = ib.LOAD(vA, sharedPtr);
+    ib.ADD(vB, vA, ob.buildInt(typeTable->i64(), FlexInt(1)));
+    ib.STORE(sharedPtr, vB);
+
+    MatchedAddressingMode sharedMode;
+    matcher.setCurrentInstruction(use1);
+    EXPECT_TRUE(matcher.matchAddress(ctx, sharedPtr, sharedMode));
+    EXPECT_EQ(sharedMode.m_base, sharedPtr);
+    EXPECT_TRUE(sharedMode.m_foldedInstructions.empty());
+    EXPECT_FALSE(sharedAdd->isErased());
+}

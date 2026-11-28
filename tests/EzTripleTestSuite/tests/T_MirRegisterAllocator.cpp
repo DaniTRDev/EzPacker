@@ -17,6 +17,9 @@
 #include "RegisterAllocator/MirRegisterAllocator.h"
 #include "RegisterAllocator/MirRegisterAllocatorPass.h"
 #include "Type/MirTypeTable.h"
+#include "X86_64TargetDesc.h"
+#include "X86_64RegisterAllocator.h"
+#include "x86_64TargetInstructionTable.h"
 
 /**
  * Fixture for interference-graph construction, coloring, spilling, and the register allocator pass.
@@ -1087,4 +1090,281 @@ TEST_F(MirRegisterAllocatorTest, TestSparseInterferenceGraphTransitionAndColorin
             }
         }
     }
+}
+
+TEST_F(MirRegisterAllocatorTest, TestLoopDepthWeightedSpillCostAndRematDiscount)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("loop_depth_spill_cost", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    MirBlockBuilder bb(ctx, func);
+    auto *outerHdr = bb.build(nullptr, "outer_hdr");
+    auto *innerHdr = bb.build(nullptr, "inner_hdr");
+    auto *outerLatch = bb.build(nullptr, "outer_latch");
+    auto *exitBlk = bb.build(nullptr, "exit");
+
+    MirOperandBuilder ob(ctx);
+    auto *gpr = getTargetDesc()->getGprClass();
+    auto *vOuter = ob.buildVReg(typeTable->i64(), "v_outer", nullptr, gpr);
+    auto *vRemat = ob.buildVReg(typeTable->i64(), "v_remat", nullptr, gpr);
+    auto *vInner = ob.buildVReg(typeTable->i64(), "v_inner", nullptr, gpr);
+    auto *vAcc = ob.buildVReg(typeTable->i64(), "v_acc", nullptr, gpr);
+    auto *imm1 = ob.buildInt(typeTable->i64(), FlexInt(1));
+    auto *imm42 = ob.buildInt(typeTable->i64(), FlexInt(42));
+    auto *cond = ob.buildVReg(typeTable->i1(), "cond", nullptr, gpr);
+
+    // depth 0: entry (v_outer via non-remat ADD, v_remat via pure MOV imm)
+    {
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        ib.MOV(vAcc, imm1);
+        ib.ADD(vOuter, vAcc, imm1);
+        ib.MOV(vRemat, imm42);
+        ib.MOV(cond, imm1);
+        ib.JMP(ob.buildRef(outerHdr));
+    }
+    // depth 1: outerHdr -> innerHdr
+    {
+        MirInstructionBuilder ib(ctx, outerHdr, InsertionType::Append);
+        ib.JMP(ob.buildRef(innerHdr));
+    }
+    // depth 2: innerHdr (v_inner used & defined at depth 2) -> innerHdr | outerLatch
+    {
+        MirInstructionBuilder ib(ctx, innerHdr, InsertionType::Append);
+        ib.ADD(vInner, vAcc, imm1);
+        ib.BR_COND(cond, ob.buildRef(innerHdr), ob.buildRef(outerLatch));
+    }
+    // depth 1: outerLatch -> outerHdr | exitBlk
+    {
+        MirInstructionBuilder ib(ctx, outerLatch, InsertionType::Append);
+        ib.BR_COND(cond, ob.buildRef(outerHdr), ob.buildRef(exitBlk));
+    }
+    // depth 0: exitBlk uses vOuter and vRemat once each
+    {
+        MirInstructionBuilder ib(ctx, exitBlk, InsertionType::Append);
+        ib.ADD(vAcc, vOuter, vRemat);
+        ib.RET(vAcc);
+    }
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    passManager.addPass<CodeFlowAnalysisPass>(ctx);
+    passManager.addPass<LivenessAnalysisPass>(ctx);
+    auto *cfg = passManager.getAnalysis<CodeFlowAnalysisPass>(ctx)->getResult();
+    ASSERT_NE(cfg, nullptr);
+    EXPECT_EQ(cfg->getLoopDepth(entry->getId()), 0u);
+    EXPECT_EQ(cfg->getLoopDepth(innerHdr->getId()), 2u);
+
+    std::pmr::monotonic_buffer_resource scratchRes;
+    RegisterAllocatorCtx raCtx(ctx, func, getTargetDesc(), ctx->getGlobalAllocator(), &scratchRes);
+    raCtx.beginIteration(&scratchRes);
+    raCtx.m_cfg = cfg;
+
+    struct SpillCostProbe final : public MockRegisterAllocator
+    {
+        using MockRegisterAllocator::calculateSpillCost;
+    };
+    SpillCostProbe probe;
+    double outerCost = probe.calculateSpillCost(vOuter->getRef(), &raCtx);
+    double rematCost = probe.calculateSpillCost(vRemat->getRef(), &raCtx);
+    double innerCost = probe.calculateSpillCost(vInner->getRef(), &raCtx);
+
+    // vInner is at depth 2 (weight 100.0), vOuter is at depth 0 (weight 1.0 each for def+use = 2.0).
+    EXPECT_GT(innerCost, outerCost * 25.0);
+    // vRemat has the same depth-0 def+use count as vOuter, discounted by 0.5x.
+    EXPECT_DOUBLE_EQ(rematCost, outerCost * 0.5);
+}
+
+TEST_F(MirRegisterAllocatorTest, TestMultiDefVregRefusedRematerialization)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("multi_def_no_remat", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    auto *alloc = ctx->getGlobalAllocator();
+    std::pmr::polymorphic_allocator<> pAlloc(alloc);
+    auto *tinyBank = pAlloc.new_object<MirRegisterBank>("TinyBankMultiDef", alloc);
+    auto *tinyClass = pAlloc.new_object<MirRegisterClass>("Tiny2_MultiDef", tinyBank, alloc);
+    tinyBank->addClass("Tiny2_MultiDef", tinyClass);
+    tinyClass->addRegister("r0", 64, 0, {});
+    tinyClass->addRegister("r1", 64, 0, {});
+
+    MirBlockBuilder bb(ctx, func);
+    auto *bb1 = bb.build(nullptr, "bb1");
+    auto *bb2 = bb.build(nullptr, "bb2");
+    auto *merge = bb.build(nullptr, "merge");
+
+    MirOperandBuilder ob(ctx);
+    auto *cond = ob.buildVReg(typeTable->i64(), "cond", nullptr, tinyClass);
+    auto *vMulti = ob.buildVReg(typeTable->i64(), "v_multi", nullptr, tinyClass);
+    auto *vLive1 = ob.buildVReg(typeTable->i64(), "v_live1", nullptr, tinyClass);
+    auto *vLive2 = ob.buildVReg(typeTable->i64(), "v_live2", nullptr, tinyClass);
+    auto *vOut = ob.buildVReg(typeTable->i64(), "v_out", nullptr, tinyClass);
+
+    {
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        ib.MOV(cond, ob.buildInt(typeTable->i64(), FlexInt(1)));
+        ib.BR_COND(cond, ob.buildRef(bb1), ob.buildRef(bb2));
+    }
+    {
+        MirInstructionBuilder ib(ctx, bb1, InsertionType::Append);
+        ib.MOV(vMulti, ob.buildInt(typeTable->i64(), FlexInt(10)));
+        ib.JMP(ob.buildRef(merge));
+    }
+    {
+        MirInstructionBuilder ib(ctx, bb2, InsertionType::Append);
+        ib.MOV(vMulti, ob.buildInt(typeTable->i64(), FlexInt(20)));
+        ib.JMP(ob.buildRef(merge));
+    }
+    {
+        MirInstructionBuilder ib(ctx, merge, InsertionType::Append);
+        // 3 simultaneously live values in a 2-register class forces a spill
+        ib.MOV(vLive1, ob.buildInt(typeTable->i64(), FlexInt(3)));
+        ib.MOV(vLive2, ob.buildInt(typeTable->i64(), FlexInt(4)));
+        ib.ADD(vOut, vLive1, vLive2);
+        ib.ADD(vOut, vOut, vMulti);
+        ib.RET(vOut);
+    }
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    passManager.addPass<CodeFlowAnalysisPass>(ctx);
+    passManager.addPass<LivenessAnalysisPass>(ctx);
+
+    MirRegisterAllocatorPass raPass(ctx, getTargetDesc(), false, RegAllocStrategyKind::GraphColoring);
+    auto res = raPass.run(ctx->getFunctions().to_iterator(func), &passManager);
+    EXPECT_TRUE(res.m_succeeded);
+
+    for (MirBlock *block : func->getBlocks())
+    {
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            for (MirOperand *op : inst->getOperands())
+            {
+                if (auto *reg = op->get<MirRegister>())
+                {
+                    EXPECT_FALSE(reg->isVirtual());
+                }
+            }
+        }
+    }
+}
+
+TEST_F(MirRegisterAllocatorTest, TestCallerSavedPreferenceAndDeterministicColoring)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("caller_saved_pref", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    auto *alloc = ctx->getGlobalAllocator();
+    std::pmr::polymorphic_allocator<> pAlloc(alloc);
+    auto *bank = pAlloc.new_object<MirRegisterBank>("PrefBank", alloc);
+    auto *cls = pAlloc.new_object<MirRegisterClass>("PrefClass", bank, alloc);
+    bank->addClass("PrefBank", cls);
+    cls->addRegister("callee0", 64, 0, {});
+    cls->addRegister("callee1", 64, 0, {});
+    cls->addRegister("caller2", 64, 0, {});
+    cls->addRegister("caller3", 64, 0, {});
+    auto *r2 = cls->getReg("caller2");
+    ASSERT_NE(r2, nullptr);
+
+    struct PrefCallingConv final : public MockCallingConvDesc
+    {
+        std::pmr::vector<MirRegisterRef> m_callee;
+        std::pmr::vector<MirRegisterRef> m_caller;
+        PrefCallingConv(MirBuilderContext *bCtx, MirRegisterClass *regCls, std::pmr::memory_resource *mr) :
+            MockCallingConvDesc(bCtx, regCls), m_callee(mr), m_caller(mr)
+        {
+        }
+        const std::pmr::vector<MirRegisterRef> &getCalleeSavedRegs(MirRegisterClass *) override { return m_callee; }
+        const std::pmr::vector<MirRegisterRef> &getCallerSavedRegs(MirRegisterClass *) override { return m_caller; }
+        const std::pmr::vector<MirRegisterRef> &getAllCalleeSavedRegs() override { return m_callee; }
+        const std::pmr::vector<MirRegisterRef> &getAllCallerSavedRegs() override { return m_caller; }
+    };
+
+    PrefCallingConv cc(ctx, cls, alloc);
+    cc.m_callee.push_back(MirRegisterRef::preg(cls->getReg("callee0")));
+    cc.m_callee.push_back(MirRegisterRef::preg(cls->getReg("callee1")));
+    cc.m_caller.push_back(MirRegisterRef::preg(r2));
+    cc.m_caller.push_back(MirRegisterRef::preg(cls->getReg("caller3")));
+    func->setCallingConv(&cc);
+
+    MirOperandBuilder ob(ctx);
+    auto *v0 = ob.buildVReg(typeTable->i64(), "v0", nullptr, cls);
+    {
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        ib.MOV(v0, ob.buildInt(typeTable->i64(), FlexInt(7)));
+        ib.RET(v0);
+    }
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    passManager.addPass<CodeFlowAnalysisPass>(ctx);
+    passManager.addPass<LivenessAnalysisPass>(ctx);
+
+    MirRegisterAllocatorPass raPass(ctx, getTargetDesc(), false, RegAllocStrategyKind::GraphColoring);
+    auto res = raPass.run(ctx->getFunctions().to_iterator(func), &passManager);
+    EXPECT_TRUE(res.m_succeeded);
+
+    auto *movInst = entry->front();
+    ASSERT_NE(movInst, nullptr);
+    auto *dstReg = movInst->getOpAs<MirRegister>(0);
+    ASSERT_NE(dstReg, nullptr);
+    EXPECT_FALSE(dstReg->isVirtual());
+    EXPECT_EQ(dstReg->getRegId(), r2->m_id);
+}
+
+TEST_F(MirRegisterAllocatorTest, TestTargetSelectedCrossBlockRematerializationX86)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    EzTargets::X86_64::X86_64TargetDesc x86Target(ctx);
+    x86Target.initialize();
+
+    auto *func = createTestFunction("x86_remat_target", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+    auto *gpr64 = x86Target.getGprClass();
+    ASSERT_NE(gpr64, nullptr);
+
+    MirOperandBuilder ob(ctx);
+    auto *ra = x86Target.getRegisterAllocator();
+    ASSERT_NE(ra, nullptr);
+
+    auto *vConst = ob.buildVReg(typeTable->i64(), "v_const", nullptr, gpr64);
+    auto *vLea = ob.buildVReg(typeTable->i64(), "v_lea", nullptr, gpr64);
+    auto *vAdd = ob.buildVReg(typeTable->i64(), "v_add", nullptr, gpr64);
+    auto *stackSlot = func->getStackFrame()->createStackSpill(typeTable->i64());
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    std::vector<MirOperand *> movOps;
+    movOps.push_back(vConst);
+    movOps.push_back(ob.buildInt(typeTable->i64(), FlexInt(12345)));
+    std::vector<MirOperand *> leaOps;
+    leaOps.push_back(vLea);
+    leaOps.push_back(ob.buildRef(stackSlot));
+    std::vector<MirOperand *> addOps;
+    addOps.push_back(vAdd);
+    addOps.push_back(vConst);
+    addOps.push_back(vLea);
+    auto *mov64ri = ib.buildTarget(
+            EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::MOV64ri),
+            nullptr,
+            movOps);
+    auto *lea64r = ib.buildTarget(
+            EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::LEA64r),
+            nullptr,
+            leaOps);
+    auto *add64rr = ib.buildTarget(
+            EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::ADD64rr),
+            nullptr,
+            addOps);
+
+    struct X86RematProbe final : public EzTargets::X86_64::X86_64RegisterAllocator
+    {
+        using EzTargets::X86_64::X86_64RegisterAllocator::isRematerializable;
+    };
+    X86RematProbe probe;
+    EXPECT_TRUE(probe.isRematerializable(vConst, mov64ri));
+    EXPECT_TRUE(probe.isRematerializable(vLea, lea64r));
+    EXPECT_FALSE(probe.isRematerializable(vAdd, add64rr));
 }
