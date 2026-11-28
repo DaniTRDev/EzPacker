@@ -395,3 +395,66 @@ entry:
 
     std::filesystem::remove(mirPath);
 }
+
+// Verifies middle-end GVN/LICM/CFG-simplify/AA determinism across -O1/-O2/-Os and -j 1 vs -j 2.
+TEST_F(EzCompilerTestSuite, TestMiddleEndOptLevelsDeterminism)
+{
+    const std::string cPath = "test_middle_end_det.c";
+    {
+        std::ofstream out(cPath);
+        out << R"c(
+int mutate(int *p) { *p = 77; return *p; }
+int compute(int n, int d, int cond) {
+    int arr[4] = { 10, 20, 30, 40 };
+    int esc = n + 5;
+    int no_esc = n + 10;
+    int neg = -5;
+    int *p = cond ? &arr[0] : &arr[1];
+    *p = 99;
+    mutate(&esc);
+    int acc = esc + no_esc + neg + arr[0] + arr[1];
+    for (int i = 0; i < n; ++i) {
+        int inv = (n * 3) + 7;
+        if (d != 0) acc += 100 / d;
+        acc += inv + i;
+    }
+    return acc;
+}
+)c";
+    }
+
+    auto compileAsm = [&](const char *triple, OptimizationLevel opt, size_t jobs) -> std::string
+    {
+        CommandLineOptions options;
+        options.inputFilePath = cPath;
+        options.target = TargetTriple::parse(triple);
+        options.optLevel = opt;
+        options.emissionStage = EmissionStage::Assembly;
+        options.jobs = jobs;
+
+        DriverContext ctx(options);
+        if (!ctx.initialize())
+            return {};
+        MirModuleLoader loader;
+        if (!loader.compileSourceToMir(ctx, cPath, *ctx.getBuilderContext()))
+            return {};
+
+        CompilationPipeline pipeline(ctx);
+        if (!pipeline.runPipeline())
+            return {};
+        return pipeline.dumpAssembly();
+    };
+
+    for (OptimizationLevel opt : { OptimizationLevel::O1, OptimizationLevel::O2, OptimizationLevel::Os })
+    {
+        for (const char *triple : { "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc" })
+        {
+            std::string asm1 = compileAsm(triple, opt, 1);
+            std::string asm2 = compileAsm(triple, opt, 2);
+            ASSERT_FALSE(asm1.empty()) << "Empty assembly for " << triple;
+            EXPECT_EQ(asm1, asm2) << "Non-deterministic middle-end output for " << triple;
+        }
+    }
+
+    std::filesystem::remove(cPath);
+}

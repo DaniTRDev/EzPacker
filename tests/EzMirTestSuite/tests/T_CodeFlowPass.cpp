@@ -381,3 +381,111 @@ TEST_F(TestCodeFlowPass, TestPredecessorMetadataIncludesFallthrough)
     ASSERT_EQ(join->getPredecessors().size(), 1u);
     EXPECT_EQ(join->getPredecessors()[0], fallthrough);
 }
+
+TEST_F(TestCodeFlowPass, TestDominatorTreeDiamondAndUnreachable)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirBlockBuilder blockBuilder(ctx, getTestFunc());
+    MirOperandBuilder opBuilder(ctx);
+    MirTypeTable *types = getTypeTable();
+
+    MirBlock *entry = getTestFunc()->getEntryPoint();
+    MirBlock *left = blockBuilder.build(nullptr, "left");
+    MirBlock *right = blockBuilder.build(nullptr, "right");
+    MirBlock *join = blockBuilder.build(nullptr, "join");
+    MirBlock *dead = blockBuilder.build(nullptr, "dead");
+
+    auto *cond = opBuilder.buildVReg(types->i32(), "c");
+    MirInstructionBuilder eb(ctx, entry, InsertionType::Append);
+    eb.BR_COND(cond, opBuilder.buildRef(left), opBuilder.buildRef(right));
+
+    AddCfgEdge(ctx, left, join);
+    AddCfgEdge(ctx, right, join);
+    MirInstructionBuilder jb(ctx, join, InsertionType::Append);
+    jb.RET(opBuilder.buildInt(types->i32(), FlexInt(0, 32)));
+    MirInstructionBuilder db(ctx, dead, InsertionType::Append);
+    db.RET(opBuilder.buildInt(types->i32(), FlexInt(1, 32)));
+
+    CodeFlowAnalysisPass *pass = runPass<CodeFlowAnalysisPass>(ctx);
+    CodeFlowResult *result = pass->getResult();
+
+    EXPECT_TRUE(result->isReachable(entry->getId()));
+    EXPECT_TRUE(result->isReachable(left->getId()));
+    EXPECT_TRUE(result->isReachable(right->getId()));
+    EXPECT_TRUE(result->isReachable(join->getId()));
+    EXPECT_FALSE(result->isReachable(dead->getId()));
+
+    EXPECT_EQ(result->getIdom(entry->getId()), entry->getId());
+    EXPECT_EQ(result->getIdom(left->getId()), entry->getId());
+    EXPECT_EQ(result->getIdom(right->getId()), entry->getId());
+    EXPECT_EQ(result->getIdom(join->getId()), entry->getId());
+    EXPECT_EQ(result->getIdom(dead->getId()), MIRID_INVALID);
+
+    EXPECT_TRUE(result->dominates(entry->getId(), join->getId()));
+    EXPECT_FALSE(result->dominates(left->getId(), join->getId()));
+    EXPECT_FALSE(result->dominates(right->getId(), join->getId()));
+    EXPECT_FALSE(result->dominates(entry->getId(), dead->getId()));
+}
+
+TEST_F(TestCodeFlowPass, TestNaturalLoopsNestedAndMultiLatch)
+{
+    MirBuilderContext *ctx = getBuilderCtx();
+    MirBlockBuilder blockBuilder(ctx, getTestFunc());
+    MirOperandBuilder opBuilder(ctx);
+    MirTypeTable *types = getTypeTable();
+
+    MirBlock *entry = getTestFunc()->getEntryPoint();
+    MirBlock *outerHdr = blockBuilder.build(nullptr, "outer_hdr");
+    MirBlock *innerHdr = blockBuilder.build(nullptr, "inner_hdr");
+    MirBlock *innerLatch1 = blockBuilder.build(nullptr, "inner_latch1");
+    MirBlock *innerLatch2 = blockBuilder.build(nullptr, "inner_latch2");
+    MirBlock *outerLatch = blockBuilder.build(nullptr, "outer_latch");
+    MirBlock *exitBlk = blockBuilder.build(nullptr, "exit");
+
+    auto *cond = opBuilder.buildVReg(types->i32(), "c");
+    AddCfgEdge(ctx, entry, outerHdr);
+
+    MirInstructionBuilder ohb(ctx, outerHdr, InsertionType::Append);
+    ohb.BR_COND(cond, opBuilder.buildRef(innerHdr), opBuilder.buildRef(exitBlk));
+
+    MirInstructionBuilder ihb(ctx, innerHdr, InsertionType::Append);
+    ihb.BR_COND(cond, opBuilder.buildRef(innerLatch1), opBuilder.buildRef(outerLatch));
+
+    MirInstructionBuilder il1b(ctx, innerLatch1, InsertionType::Append);
+    il1b.BR_COND(cond, opBuilder.buildRef(innerHdr), opBuilder.buildRef(innerLatch2));
+
+    AddCfgEdge(ctx, innerLatch2, innerHdr);
+    AddCfgEdge(ctx, outerLatch, outerHdr);
+
+    MirInstructionBuilder exb(ctx, exitBlk, InsertionType::Append);
+    exb.RET(opBuilder.buildInt(types->i32(), FlexInt(0, 32)));
+
+    CodeFlowAnalysisPass *pass = runPass<CodeFlowAnalysisPass>(ctx);
+    CodeFlowResult *result = pass->getResult();
+
+    const auto loops = result->getLoops(getTestFunc()->getId());
+    ASSERT_EQ(loops.size(), 2u);
+
+    // Innermost-first ordering: loops[0] is inner loop (depth 2), loops[1] is outer loop (depth 1).
+    EXPECT_EQ(loops[0].m_header, innerHdr->getId());
+    EXPECT_EQ(loops[0].m_depth, 2u);
+    EXPECT_EQ(loops[0].m_parentLoopIdx, 1);
+    EXPECT_EQ(loops[0].m_latches.size(), 2u);
+    EXPECT_TRUE(loops[0].contains(innerHdr->getId()));
+    EXPECT_TRUE(loops[0].contains(innerLatch1->getId()));
+    EXPECT_TRUE(loops[0].contains(innerLatch2->getId()));
+    EXPECT_FALSE(loops[0].contains(outerHdr->getId()));
+
+    EXPECT_EQ(loops[1].m_header, outerHdr->getId());
+    EXPECT_EQ(loops[1].m_depth, 1u);
+    EXPECT_EQ(loops[1].m_parentLoopIdx, -1);
+    EXPECT_TRUE(loops[1].contains(outerHdr->getId()));
+    EXPECT_TRUE(loops[1].contains(innerHdr->getId()));
+    EXPECT_TRUE(loops[1].contains(outerLatch->getId()));
+    EXPECT_FALSE(loops[1].contains(exitBlk->getId()));
+
+    EXPECT_EQ(result->getLoopDepth(entry->getId()), 0u);
+    EXPECT_EQ(result->getLoopDepth(outerHdr->getId()), 1u);
+    EXPECT_EQ(result->getLoopDepth(innerHdr->getId()), 2u);
+    EXPECT_EQ(result->getLoopDepth(exitBlk->getId()), 0u);
+}
