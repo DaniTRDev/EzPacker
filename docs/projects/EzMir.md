@@ -181,10 +181,9 @@ EzMir passes operate on `MirFunction` instances and are orchestrated by `MirPass
   7. **Control-Flow Invariants**: Warns on unreachable dead code trailing basic block terminators (`IsTerminator`), allowing `MirPeepholePass` to safely eliminate them.
 
 ### 3.2 `CodeFlowAnalysisPass` (`MirPasses/Passes/CodeFlowAnalysisPass.h`)
-- Traverses basic blocks to establish explicit CFG edges (`predecessors`, `successors`).
-- Removes unreachable dead blocks.
-- Computes the **Dominator Tree** and **Dominance Frontiers** using the Lengauer-Tarjan algorithm.
-- Identifies loop headers and back-edges.
+- Traverses basic blocks to establish explicit CFG edges (`predecessors`, `successors`) stored in dense, sorted per-block slot vectors.
+- Computes the **Dominator Tree** using the Lengauer-Tarjan algorithm, exposing `isReachable()`, `getIdom()`, `dominates()`, `getDomTreeChildren()`, and reverse post-order (`getReversePostOrder()`).
+- Identifies back-edges `L -> H` (where header `H` dominates latch `L`) and constructs the **Natural Loop** hierarchy (`NaturalLoop` with latches, body blocks, exit blocks, nesting depth, and parent loop index), exposed via `getLoops()` (sorted innermost-first) and `getLoopDepth()`.
 - Uses a reclaimable `std::pmr::unsynchronized_pool_resource` (`m_localPool`) so repeated per-function resets do not leak dead map/set nodes.
 
 ### 3.3 `NonSsaToSsaPass` (`MirPasses/Passes/NonSsaToSsaPass.h`)
@@ -225,6 +224,31 @@ Generic SSA-level transformation pass (`IMirTransformPass`) active during optimi
 - **Fall-Through Jump Elimination**:
   - Erases unconditional `JMP` / `BR` instructions whose destination target is the immediately sequential basic block (`block->getNext()`).
 
+### 3.6 `MirCfgSimplifyPass` (`MirPasses/Passes/MirCfgSimplifyPass.h`)
+Fixed-point SSA CFG simplification pass (`IMirTransformPass`, up to 16 rounds) active at `-O1`, `-O2`, and `-Os`:
+- Folds constant `BR_COND` instructions and converts identical-target `BR_COND` instructions to `JMP`.
+- Folds trivial `PHI` nodes (single-input or uniform non-self incoming values).
+- Eliminates unreachable basic blocks and updates successor `PHI` incoming lists.
+- Threads empty trampoline blocks (`JMP` only) and merges linear `A -> B` basic block chains while preserving EzMir `PHI` ascending-`MirId` predecessor ordering and implicit fallthrough semantics.
+
+### 3.7 `MirAliasAnalysisPass` (`MirPasses/Passes/MirAliasAnalysisPass.h`)
+Per-function SSA alias and escape analysis pass (`IMirAnalysisPass`):
+- Traces pointer/address operands through `MirReference`, `MirMemory`, `MOV`, `MOV_ADDR`, `BITCAST`, `ALLOC`, and constant-offset `ADD`/`SUB` into abstract `MemoryLocation` descriptors (`StackObject`, `GlobalVar`, `AllocaReg`, `Unknown`).
+- Tracks escaped `StackObject` and `AllocaReg` bases across calls, stores, and returns (`isEscaped()`).
+- Answers aliasing and memory effect queries via `getLocation()`, `alias()` (`NoAlias`, `MayAlias`, `MustAlias`), and `getModRefInfo()` (`NoModRef`, `Ref`, `Mod`, `ModRef`).
+
+### 3.8 `MirGvnPass` (`MirPasses/Passes/MirGvnPass.h`)
+Dominator-tree scoped Global Value Numbering pass (`IMirTransformPass`, `OPT-01`) active at `-O1`, `-O2`, and `-Os`:
+- Performs constant folding, algebraic simplification, and cross-block Common Subexpression Elimination (CSE) along the dominator tree.
+- Executes local load/store-to-load forwarding guarded by `MirAliasAnalysisPass`.
+- Cleans up dead SSA instructions via a worklist dead-code elimination (DCE) pass.
+
+### 3.9 `MirLicmPass` (`MirPasses/Passes/MirLicmPass.h`)
+Loop-Invariant Code Motion pass (`IMirTransformPass`, `OPT-02`) active at `-O2`:
+- Iterates natural loops from `CodeFlowAnalysisPass` innermost-first (`getLoops()`).
+- Identifies loop-invariant pure/non-trapping instructions and alias-safe header loads (via `MirAliasAnalysisPass`).
+- Lazily reuses or synthesizes dedicated loop preheader blocks and hoists invariant instructions in topological order using `MirInstructionBuilder::moveBefore()` / `moveToBlockEnd()`.
+
 ---
 
 ## 4. Programmatic MIR Construction (Builder API)
@@ -244,7 +268,7 @@ EzMir provides a clean, factory-based builder architecture designed for compiler
 4. **`MirBlockBuilder`** (`Block/MirBlockBuilder.h`):
    Appends `MirBlock` nodes to the function and produces child instruction builders.
 5. **`MirInstructionBuilder`** (`Instruction/MirInstructionBuilder.h`):
-   Constructs instructions at a configurable insertion point (`Append`, `InsertBefore`, `InsertAfter`). Generates high-level opcode methods (`ADD`, `MOV`, `SUB`, `RET`, `JMP`, etc.), target instruction methods (`buildTarget`), and the `setOperand(MirInstruction *instr, size_t pos, MirOperand *newOperand)` utility for in-place operand substitution with automatic def/use tracking synchronization.
+   Constructs instructions at a configurable insertion point (`Append`, `InsertBefore`, `InsertAfter`). Generates high-level opcode methods (`ADD`, `MOV`, `SUB`, `RET`, `JMP`, etc.), target instruction methods (`buildTarget`), `setOperand(MirInstruction *instr, size_t pos, MirOperand *newOperand)` for in-place operand substitution with automatic def/use tracking synchronization, and `moveBefore(MirInstruction *inst, MirInstruction *targetInst)` / `moveToBlockEnd(MirInstruction *inst, MirBlock *targetBlock)` for relocating existing instructions across blocks while keeping `MirFunctionRegisterInfo` def/use pointers intact.
 6. **`MirOperandBuilder`** (`Operand/MirOperandBuilder.h`):
    Constructs virtual registers, physical registers, memory operands, constants, and symbol references.
 
@@ -399,9 +423,13 @@ exit:
 | Builders | `EzMir/include/Operand/MirOperandBuilder.h` | `MirOperandBuilder` |
 | Passes | `EzMir/include/MirPasses/MirPassManager.h` | `MirPassManager` |
 | Passes | `EzMir/include/MirPasses/Passes/MirVerifierPass.h` | `MirVerifierPass`, `MirVerifierPassResult` |
-| Passes | `EzMir/include/MirPasses/Passes/CodeFlowAnalysisPass.h` | `CodeFlowAnalysisPass` |
+| Passes | `EzMir/include/MirPasses/Passes/CodeFlowAnalysisPass.h` | `CodeFlowAnalysisPass`, `CodeFlowResult`, `NaturalLoop` |
 | Passes | `EzMir/include/MirPasses/Passes/NonSsaToSsaPass.h` | `NonSsaToSsaPass` |
 | Passes | `EzMir/include/MirPasses/Passes/LivenessAnalysisPass.h` | `LivenessAnalysisPass`, `LivenessResult` |
 | Passes | `EzMir/include/MirPasses/Passes/MirPeepholePass.h` | `MirPeepholePass` |
+| Passes | `EzMir/include/MirPasses/Passes/MirCfgSimplifyPass.h` | `MirCfgSimplifyPass`, `MirCfgSimplifyResult` |
+| Passes | `EzMir/include/MirPasses/Passes/MirAliasAnalysisPass.h` | `MirAliasAnalysisPass`, `MemoryLocation`, `AliasResult`, `ModRefInfo` |
+| Passes | `EzMir/include/MirPasses/Passes/MirGvnPass.h` | `MirGvnPass`, `MirGvnPassResult` |
+| Passes | `EzMir/include/MirPasses/Passes/MirLicmPass.h` | `MirLicmPass`, `MirLicmPassResult` |
 | Printer | `EzMir/include/Printer/MirPrinter.h` | `MirPrinter`, `MirPrinterMode`, `MirPrinterDetail` |
 | Parser | `EzMir/include/Parser/MirParser.h` | `MirParser`, `MirParserOptions` |

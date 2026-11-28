@@ -8,6 +8,10 @@
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "MirPasses/MirPass.h"
 #include "MirPasses/Passes/CodeFlowAnalysisPass.h"
+#include "MirPasses/Passes/MirAliasAnalysisPass.h"
+#include "MirPasses/Passes/MirCfgSimplifyPass.h"
+#include "MirPasses/Passes/MirGvnPass.h"
+#include "MirPasses/Passes/MirLicmPass.h"
 #include "MirPasses/Passes/NonSsaToSsaPass.h"
 #include "MirPasses/Passes/LivenessAnalysisPass.h"
 #include "MirPasses/Passes/MirPeepholePass.h"
@@ -298,6 +302,7 @@ bool CompilationPipeline::runPipeline()
         MirPassManager middleEndManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
         middleEndManager.setTestMode();
         middleEndManager.addPass<CodeFlowAnalysisPass>(bCtx);
+        middleEndManager.addPass<MirAliasAnalysisPass>(bCtx);
 
         MirPassManager legalizationManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
         legalizationManager.setTestMode();
@@ -349,6 +354,7 @@ bool CompilationPipeline::runPipeline()
         MirPassManager middleEndManager(diagCollector, workerArena);
         middleEndManager.setTestMode();
         middleEndManager.addPass<CodeFlowAnalysisPass>(bCtx);
+        middleEndManager.addPass<MirAliasAnalysisPass>(bCtx);
 
         MirPassManager legalizationManager(diagCollector, workerArena);
         legalizationManager.setTestMode();
@@ -691,10 +697,35 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
 
     if (m_ctx.getOptions().optLevel != OptimizationLevel::O0)
     {
-        if (!runCheckedPass<LivenessAnalysisPass>(
-                    "LivenessAnalysisPass", "MiddleEnd", func, &passManager, "Liveness analysis failed", bCtx))
+        if (!runCheckedPass<MirCfgSimplifyPass>(
+                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "CFG simplification failed", bCtx))
         {
             return false;
+        }
+        passManager.invalidateAnalysis();
+
+        if (!runCheckedPass<MirGvnPass>(
+                    "MirGvnPass", "MiddleEnd", func, &passManager, "GVN optimization failed", bCtx))
+        {
+            return false;
+        }
+        passManager.invalidateAnalysis();
+
+        if (m_ctx.getOptions().optLevel == OptimizationLevel::O2)
+        {
+            if (!runCheckedPass<MirLicmPass>(
+                        "MirLicmPass", "MiddleEnd", func, &passManager, "LICM optimization failed", bCtx))
+            {
+                return false;
+            }
+            passManager.invalidateAnalysis();
+
+            if (!runCheckedPass<MirGvnPass>(
+                        "MirGvnPass", "MiddleEnd", func, &passManager, "Post-LICM GVN optimization failed", bCtx))
+            {
+                return false;
+            }
+            passManager.invalidateAnalysis();
         }
 
         if (!runCheckedPass<MirPeepholePass>(
@@ -703,6 +734,15 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             return false;
         }
         passManager.invalidateAnalysis();
+
+        if (!runCheckedPass<MirCfgSimplifyPass>(
+                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "Post-peephole CFG simplification failed", bCtx))
+        {
+            return false;
+        }
+        passManager.invalidateAnalysis();
+        passManager.getAnalysis<CodeFlowAnalysisPass>(bCtx);
+
         if (!runCheckedPass<LivenessAnalysisPass>(
                     "LivenessAnalysisPass", "MiddleEnd", func, &passManager, "Liveness analysis update failed", bCtx))
         {

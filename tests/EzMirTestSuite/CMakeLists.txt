@@ -109,4 +109,33 @@ EzPacker_AddTest(
         "EzMirTestSuite"
         ""
         "tests/T_MirExceptions.cpp"
-)
+)
+
+EzPacker_AddTest(
+        "T_MirCfgSimplifyPass"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirCfgSimplifyPass.cpp"
+)
+
+EzPacker_AddTest(
+        "T_MirAliasAnalysisPass"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirAliasAnalysisPass.cpp"
+)
+
+EzPacker_AddTest(
+        "T_MirGvnPass"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirGvnPass.cpp"
+)
+
+EzPacker_AddTest(
+        "T_MirLicmPass"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirLicmPass.cpp"
+)
+

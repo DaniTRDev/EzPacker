@@ -168,13 +168,48 @@ Building on Section 6 (`perf/sparse-liveness-and-parallel-emission`), three addi
 
 ---
 
-## 8. Remaining Optimization Roadmap
+## 8. Middle-End Optimization Pipeline: CFG Simplification, Alias Analysis, GVN & LICM (Milestone 2)
+
+Building on Milestone 1 (`feat/middle-end-gvn-licm-cfg-aa`), the SSA middle-end optimization pipeline was expanded with:
+1. **Dominator Tree & Natural Loop Detection (`CodeFlowAnalysisPass`)**: Lengauer-Tarjan dominator tree (`getIdom`, `dominates`, `getDomTreeChildren`), reverse post-order (`getReversePostOrder`), and innermost-first `NaturalLoop` hierarchy (`getLoops`, `getLoopDepth`).
+2. **Fixed-Point CFG Simplification (`MirCfgSimplifyPass`)**: Constant/identical-target `BR_COND` folding, trivial `PHI` folding, unreachable block elimination, empty trampoline jump threading, and linear `A -> B` block merging.
+3. **SSA Alias & Escape Analysis (`MirAliasAnalysisPass`)**: Address tracing (`StackObject`, `GlobalVar`, `AllocaReg`) and escape tracking across calls, stores, and returns (`getLocation`, `alias`, `getModRefInfo`, `isEscaped`).
+4. **Global Value Numbering (`MirGvnPass`, `OPT-01`)**: Dominator-tree scoped GVN/CSE, constant folding, algebraic simplification, local load/store-to-load forwarding, and worklist SSA DCE.
+5. **Loop-Invariant Code Motion (`MirLicmPass`, `OPT-02`, `-O2`)**: Innermost-first loop-invariant instruction and alias-safe header load hoisting into lazily reused/synthesized preheaders, followed by a second `MirGvnPass` pass.
+
+### Measured Results (2 vCPUs, Release Build)
+
+#### `mega_stress.c` (`3,623 lines / 169,997 bytes / 148 functions`)
+| Mode | `.text` Size | `.text` Reduction vs `-O0` | Wall Time | Peak RSS |
+|---|---:|---:|---:|---:|
+| `-O0` | `34,252 B` | — | `0.10s` | `37,160 KB` |
+| `-O1` | `21,479 B` | **-37.3%** | `0.11s` | `36,784 KB` |
+| `-O2` | `21,479 B` | **-37.3%** | `0.11s` | `36,860 KB` |
+| `-Os` | `21,479 B` | **-37.3%** | `0.11s` | `36,840 KB` |
+| `-O2 -g` | `21,479 B` | **-37.3%** | `0.12s` | `37,596 KB` |
+
+#### `synth_bb_600` (`-O2`, 600 if/else diamonds + 24 loops)
+| Mode | Wall Time | Max RSS |
+|---|---:|---:|
+| `-O2` (Milestone 1) | `0.50s` | `135,796 KB` |
+| `-O2` (Milestone 2, post-`MirCfgSimplifyPass`) | **`0.19s`** | **`37,604 KB`** |
+
+---
+
+## 9. Remaining Optimization Roadmap
 
 Completed in Milestone 1:
 - **Sparse Bitset Liveness (`FunctionLivenessData` + backward worklist)** — implemented in `LivenessAnalysisPass`.
 - **Scalable Sparse Interference Graph (`> 1024` nodes)** — implemented in `RegisterAllocatorCtx::ScratchState`.
 - **Deterministic Parallel Per-Function Code Emission** — implemented in `EmissionEngine`.
 
+Completed in Milestone 2:
+- **Dominator Tree & Natural Loops** — implemented in `CodeFlowAnalysisPass`.
+- **CFG Simplification** — implemented in `MirCfgSimplifyPass`.
+- **SSA Alias & Escape Analysis** — implemented in `MirAliasAnalysisPass`.
+- **GVN / CSE, Constant Folding & Worklist DCE (`OPT-01`)** — implemented in `MirGvnPass`.
+- **Loop-Invariant Code Motion (`OPT-02`)** — implemented in `MirLicmPass`.
+
 Remaining future work:
-1. **Middle-End Optimizations & `.text` Size**: `ezc -O2` `.text` remains larger than `gcc -O2`; middle-end dead-code elimination, constant folding, and GVN/CSE passes would close the code-size gap.
+1. **Middle-End & Backend Code-Size / Loop Optimizations**: Native aggregate SROA (`FE-01`), loop-depth weighted register allocation (`OPT-03`), and cross-block store/load elimination to close the remaining `.text` gap vs `gcc -O2`.
 2. **Parallel Frontend**: Extending concurrency beyond the per-function MIR backend and code emission to C parsing/lowering if single-file frontend time becomes a bottleneck.

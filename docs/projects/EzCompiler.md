@@ -319,11 +319,14 @@ private:
 - **0. Input Verification Stage** (Pre-Middle-End):
    - `MirVerifierPass`: Validates input MIR structural invariants, expected operand kinds, DEF register constraints, and opcode flags (`SizeMatch`, `DestLarger`, `DestSmaller`, `TreatAsSigned`) on each function before middle-end transformations begin.
 - **1. Middle-End Stage**:
-   - `CodeFlowAnalysisPass`: CFG construction, loop analysis, dominator tree computation.
+   - `CodeFlowAnalysisPass`: CFG construction, Lengauer-Tarjan dominator tree, RPO, and natural loop hierarchy (`NaturalLoop`).
    - `NonSsaToSsaPass`: Cytron SSA construction with `PHI` node placement.
-   - `LivenessAnalysisPass`: Backwards bit-vector analysis, live intervals calculation.
+   - `MirCfgSimplifyPass` *(enabled when `optLevel != OptimizationLevel::O0`)*: Fixed-point constant/identical-target `BR_COND` folding, trivial `PHI` folding, unreachable block elimination, jump threading, and linear block merging.
+   - `MirGvnPass` *(enabled when `optLevel != OptimizationLevel::O0`)*: Dominator-tree GVN/CSE, constant folding, algebraic simplification, local load/store-to-load forwarding (via `MirAliasAnalysisPass`), and worklist SSA DCE.
+   - `MirLicmPass` *(enabled at `-O2`)*: Innermost-first loop-invariant code motion into lazily reused/synthesized preheaders (using `CodeFlowAnalysisPass` natural loops and `MirAliasAnalysisPass`), followed by a second `MirGvnPass` pass.
    - `MirPeepholePass` *(enabled when `optLevel != OptimizationLevel::O0`)*: Generic SSA algebraic identities, self/reciprocal move elimination, dead code elimination after terminators, and fall-through jump removal.
-   - `LivenessAnalysisPass` *(refreshed when `optLevel != OptimizationLevel::O0`)*: Re-evaluates register intervals following peephole transformations.
+   - `MirCfgSimplifyPass` *(post-peephole, when `optLevel != OptimizationLevel::O0`)*: Final CFG cleanup before backend lowering.
+   - `CodeFlowAnalysisPass` + `LivenessAnalysisPass` *(refreshed when `optLevel != OptimizationLevel::O0`)*: Re-evaluates CFG and register live intervals following middle-end transformations.
 - **2. Legalization Stage**:
    - `MirFunctionSignatureLegalizerPass`: Legalizes formal parameters and returns against target register and stack conventions.
    - `MirLegalizerPass`: Table-driven rewrite of illegal opcodes and types (WidenScalar, NarrowScalar, Libcall, Custom).

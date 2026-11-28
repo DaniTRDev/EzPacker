@@ -3,7 +3,41 @@
 
 #include "EzMirCommon.h"
 #include "MirPasses/IMirAnalysisPass.h"
+#include <algorithm>
 #include <span>
+
+/**
+ * Represents a natural loop in a function's CFG, identified by a back-edge L -> H
+ * where header H dominates latch L.
+ */
+struct NaturalLoop
+{
+    /**
+     * Constructs an empty natural loop backed by the given memory arena.
+     * @param arena Memory resource used for loop block, latch, and exit vectors.
+     */
+    explicit NaturalLoop(std::pmr::memory_resource *arena) :
+        m_latches(arena), m_blocks(arena), m_exits(arena)
+    {
+    }
+
+    MirId m_header{ MIRID_INVALID };   ///< Loop header basic block MirId.
+    std::pmr::vector<MirId> m_latches; ///< Sorted unique back-edge sources L -> H where H dominates L.
+    std::pmr::vector<MirId> m_blocks;  ///< Sorted unique blocks belonging to the natural loop body.
+    std::pmr::vector<MirId> m_exits;   ///< Sorted unique outside successor blocks.
+    size_t m_depth{ 1 };               ///< Nesting depth (1 = outermost, +1 per strictly enclosing loop).
+    int32_t m_parentLoopIdx{ -1 };     ///< Index of immediate enclosing loop in function's loop vector, or -1.
+
+    /**
+     * Returns true if blockId belongs to this natural loop's body.
+     * @param blockId Basic block MirId to test.
+     * @return True if blockId is in m_blocks.
+     */
+    [[nodiscard]] bool contains(MirId blockId) const
+    {
+        return std::binary_search(m_blocks.begin(), m_blocks.end(), blockId);
+    }
+};
 
 /**
  * Control Flow Graph (CFG) representation for the basic blocks of the analysed functions.
@@ -58,11 +92,48 @@ struct CodeFlowResult
     [[nodiscard]] const std::pmr::vector<MirId> &getBlockIds() const;
 
     /**
+     * Returns true if blockId is reachable from its function's entry block.
+     */
+    [[nodiscard]] bool isReachable(MirId blockId) const;
+
+    /**
+     * Returns the immediate dominator of blockId (entry dominates itself), or MIRID_INVALID if unreachable.
+     */
+    [[nodiscard]] MirId getIdom(MirId blockId) const;
+
+    /**
+     * Returns true if block a dominates block b (both must be reachable).
+     */
+    [[nodiscard]] bool dominates(MirId a, MirId b) const;
+
+    /**
+     * Returns the sorted immediate dominator tree children of blockId.
+     */
+    [[nodiscard]] std::span<const MirId> getDomTreeChildren(MirId blockId) const;
+
+    /**
+     * Returns the reachable blocks of funcId in reverse post-order (RPO).
+     */
+    [[nodiscard]] std::span<const MirId> getReversePostOrder(MirId funcId) const;
+
+    /**
+     * Returns the natural loops of funcId sorted innermost-first (descending m_depth, tie-broken by m_header).
+     */
+    [[nodiscard]] std::span<const NaturalLoop> getLoops(MirId funcId) const;
+
+    /**
+     * Returns the loop nesting depth of blockId (0 if outside all loops).
+     */
+    [[nodiscard]] size_t getLoopDepth(MirId blockId) const;
+
+    /**
      * Clears every block slot and edge, ready for another run.
      */
     void reset();
 
   private:
+    friend class CodeFlowAnalysisPass;
+
     /**
      * Returns the slot assigned to blockId or InvalidSlot when it was never assigned.
      */
@@ -75,6 +146,12 @@ struct CodeFlowResult
     std::pmr::vector<std::pmr::vector<MirId>> m_successors;   // slot -> sorted successor MirIds.
     std::pmr::vector<std::pmr::vector<MirId>> m_predecessors; // slot -> sorted predecessor MirIds.
     std::pmr::unordered_map<MirId, size_t> m_slotById;        // block MirId -> slot.
+
+    std::pmr::unordered_map<MirId, MirId> m_idom;                            // blockId -> immediate dominator MirId.
+    std::pmr::unordered_map<MirId, std::pmr::vector<MirId>> m_domTreeChildren; // blockId -> sorted dom-tree children.
+    std::pmr::unordered_map<MirId, std::pmr::vector<MirId>> m_funcRpoOrder;  // funcId -> RPO block MirIds.
+    std::pmr::unordered_map<MirId, std::pmr::vector<NaturalLoop>> m_funcLoops; // funcId -> natural loops.
+    std::pmr::unordered_map<MirId, size_t> m_blockLoopDepth;                 // blockId -> nesting depth.
 };
 
 /**
