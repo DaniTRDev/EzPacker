@@ -19,7 +19,14 @@ class MirInstructionSelectorPass : public IMirTransformPass
     MirInstructionSelectorPass(MirBuilderContext *ctx, TargetDesc *targetDesc);
     ~MirInstructionSelectorPass() override = default;
 
+    /**
+     * Overrides the target instruction selector with a per-worker isolated instance.
+     */
     void setInstructionSelector(class MirInstructionSelector *selector) noexcept { m_overrideSelector = selector; }
+
+    /**
+     * Overrides the target addressing mode matcher with a per-worker isolated instance.
+     */
     void setAddressingModeMatcher(class MirAddressingModeMatcher *matcher) noexcept { m_overrideMatcher = matcher; }
 
     /// Returns the stable pass name used by the pass manager for scheduling and diagnostics.

@@ -96,8 +96,8 @@ struct FunctionTelemetry
  */
 struct FunctionTelemetryBuffer
 {
-    std::vector<PassTelemetryRecord> passes;
-    std::vector<std::pair<std::string, FunctionTelemetry>> functionAnalyses;
+    std::vector<PassTelemetryRecord> passes;                               ///< Per-pass timing records for this function.
+    std::vector<std::pair<std::string, FunctionTelemetry>> functionAnalyses; ///< Captured CFG, liveness, and frame layout snapshots.
 };
 
 /**

@@ -17,6 +17,9 @@ class MirLegalizerPass : public IMirTransformPass
     MirLegalizerPass(MirBuilderContext *ctx, TargetDesc *targetDesc);
     ~MirLegalizerPass() override = default;
 
+    /**
+     * Overrides the target legalizer with a per-worker isolated instance.
+     */
     void setLegalizer(class MirLegalizer *legalizer) noexcept { m_overrideLegalizer = legalizer; }
 
     const char *getName() const override;

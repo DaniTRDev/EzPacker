@@ -124,6 +124,10 @@ class DiagnosticCollector
      * Binds or clears a thread-local diagnostic message buffer for deterministic per-function buffering.
      */
     static void setThreadBuffer(std::pmr::vector<DiagnosticMessage> *buffer) noexcept;
+
+    /**
+     * Returns the thread-local diagnostic message buffer bound to the current thread, or nullptr.
+     */
     static std::pmr::vector<DiagnosticMessage> *getThreadBuffer() noexcept;
 
     /**
@@ -165,7 +169,14 @@ class DiagnosticCollector
 class EZ_CORE_API DiagnosticThreadBufferGuard
 {
   public:
+    /**
+     * Binds the given thread-local diagnostic buffer for the lifetime of this guard.
+     */
     explicit DiagnosticThreadBufferGuard(std::pmr::vector<DiagnosticMessage> *buffer) noexcept;
+
+    /**
+     * Restores the previously bound thread-local diagnostic buffer.
+     */
     ~DiagnosticThreadBufferGuard() noexcept;
 
     DiagnosticThreadBufferGuard(const DiagnosticThreadBufferGuard &) = delete;

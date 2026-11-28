@@ -90,12 +90,20 @@ class MirBuilderContext
      * Binds or clears the thread-local active MirFunction for per-function ID partitioning and lookups.
      */
     static void setActiveFunction(class MirFunction *func) noexcept;
+
+    /**
+     * Returns the thread-local active MirFunction, or nullptr if executing in module scope.
+     */
     static class MirFunction *getActiveFunction() noexcept;
 
     /**
      * Binds or clears the thread-local worker PMR arena overriding getGlobalAllocator().
      */
     static void setWorkerArena(std::pmr::monotonic_buffer_resource *arena) noexcept;
+
+    /**
+     * Returns the thread-local worker PMR arena, or nullptr if no worker scope is active.
+     */
     static std::pmr::monotonic_buffer_resource *getWorkerArena() noexcept;
 
     /**
@@ -158,7 +166,14 @@ class MirBuilderContext
 class MirWorkerScope
 {
   public:
+    /**
+     * Binds func and arena as the active thread-local function and worker arena for this scope.
+     */
     MirWorkerScope(class MirFunction *func, std::pmr::monotonic_buffer_resource *arena) noexcept;
+
+    /**
+     * Restores the previous thread-local active function and worker arena.
+     */
     ~MirWorkerScope() noexcept;
 
     MirWorkerScope(const MirWorkerScope &) = delete;

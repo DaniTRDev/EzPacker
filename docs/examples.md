@@ -680,13 +680,13 @@ ezc -O2 examples/09_freestanding_kernel.c -o uart_frame.o
 ### 2.17 10_hosted_c11_pipeline.c: Hosted C11 Sensor Telemetry Pipeline with EzMusl
 Demonstrates compiling a complete, real-world hosted ISO C11 pipeline leveraging the vendored `musl` 1.2.5 (`EzMusl`) runtime library:
 - **Standard Library Ingestion**: Includes <stdio.h>, <stdlib.h>, <string.h>, <ctype.h>, <time.h>, and <assert.h>.
-- **Dynamic Memory Allocation**: Allocates telemetry batch structures dynamically using malloc() and frees them via ree().
-- **String Parsing & Normalization**: Iterates through sensor tag strings, normalizing characters using isalpha() and 	oupper().
+- **Dynamic Memory Allocation**: Allocates telemetry batch structures dynamically using malloc() and frees them via `free()`.
+- **String Parsing & Normalization**: Iterates through sensor tag strings, normalizing characters using isalpha() and `toupper()`.
 - **In-Place Sorting Algorithm**: Sorts telemetry sensor records by health score using standard qsort() with a custom comparator callback.
-- **Diagnostics & Self-Validation**: Validates structural constraints and invariant guarantees using ssert().
-- **Formatted Telemetry Reporting**: Formats statistical summaries (min, max, average, health) into output buffers via snprintf() and printf().
+- **Diagnostics & Self-Validation**: Validates structural constraints and invariant guarantees using `assert()`.
+- **Formatted Telemetry Reporting**: Formats statistical summaries (min, max, average, health) into output buffers via `vsnprintf()` and printf().
 
-`c
+```c
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -723,7 +723,7 @@ static int compare_sensors_by_health(const void *a, const void *b) {
     const SensorRecord *sb = (const SensorRecord *)b;
     return sb->health_score - sa->health_score;
 }
-`
+```
 
 #### Compilation & Automated Linking:
 `ash

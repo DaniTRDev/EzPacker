@@ -10,7 +10,7 @@ namespace CodeGenerators
 
 /**
  * Synthesizes target-specific instruction selector engine header and implementation files
- * (<Target>InstructionSelector.h and .cpp) from EzDSL .isf pattern matching rules.
+ * (`<Target>InstructionSelector.h` and `.cpp`) from EzDSL .isf pattern matching rules.
  * Generates bottom-up decision trees, memory addressing mode folding, register class assignments,
  * commutative matching, and folded dead-code elimination.
  */

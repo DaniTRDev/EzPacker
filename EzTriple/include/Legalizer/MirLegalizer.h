@@ -51,6 +51,8 @@ class MirLegalizer
      * are no longer needed are cleared, so the legality loop can safely reuse one stack query
      * without leaking stale operand data (generated matchers read operand 1 unconditionally).
      *
+     * @param inst Instruction to inspect.
+     * @param q Output legality query populated for inst.
      * @param prevOperandCount In/out high-water mark of slots populated by the previous fill.
      */
     void fillQuery(MirInstruction *inst, LegalityQuery &q, size_t &prevOperandCount);

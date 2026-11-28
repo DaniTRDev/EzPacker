@@ -11,8 +11,8 @@
  */
 enum class EscapeMode
 {
-    CppStringLiteral, ///< Escapes C++ string-literal syntax (\ and " plus the common control escapes).
-    Json              ///< Escapes JSON string syntax, including \b, \f, \r and \uXXXX control sequences.
+    CppStringLiteral, ///< Escapes C++ string-literal syntax (`\` and `"` plus the common control escapes).
+    Json              ///< Escapes JSON string syntax, including `\b`, `\f`, `\r` and `\uXXXX` control sequences.
 };
 
 /**

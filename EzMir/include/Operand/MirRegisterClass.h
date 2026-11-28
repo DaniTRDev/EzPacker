@@ -114,6 +114,10 @@ class MirRegisterClass
      * Inserts a register descriptor into this class if not already registered.
      * Returns true upon successful insertion, false if a register with the same name exists.
      *
+     * @param name Register name.
+     * @param bitSize Width of the register in bits.
+     * @param partOffsetInBits Bit offset within a parent register, if any.
+     * @param subParts Sub-register descriptors comprising this register.
      * @param hwEncoding Explicit hardware encoding for the encoder; defaults to m_id to
      *                   preserve the behavior of targets that use identity-mapped encodings.
      */

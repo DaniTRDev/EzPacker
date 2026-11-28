@@ -80,7 +80,7 @@ The pass navigator renders the compiler's execution history in strict chronologi
   - `TargetLowering` (purple): `MirAbiLowererPass`, `MirInstructionSelectorPass`, `MirRegisterAllocatorPass`, `MirFrameLowererPass`, `MirTargetPeepholePass`.
 - **Target Function Attribution**: Indicates which function the pass was executed on (`@calculate`, `@dot3`, `@main`).
 - **Precision Timings**: Displays high-resolution pass execution duration in milliseconds (e.g. `0.045 ms`).
-- **Mutation Tracking ($\Delta$ MUTATED)**: Flags passes that modified the instruction stream or CFG topology. Unmutated passes are labeled `No change`, allowing developers to instantly spot where transformations occurred.
+- **Mutation Tracking (Δ MUTATED)**: Flags passes that modified the instruction stream or CFG topology. Unmutated passes are labeled `No change`, allowing developers to instantly spot where transformations occurred.
 - **Developer Filters**:
   - `All`: View complete execution sequence.
   - `Mutations (Δ)`: View only the passes that changed instructions or basic blocks.
@@ -90,7 +90,7 @@ The pass navigator renders the compiler's execution history in strict chronologi
 ### 3.2 Multi-Mode Pass Inspector (`PassInspector.tsx`)
 Clicking any pass opens the inspector with multiple analytical modes:
 1. **Snapshot View**: Full Monaco Editor displaying the complete MIR textual dump immediately after the selected pass executed.
-2. **Diff vs Prev ($\Delta$)**: Interactive side-by-side or inline diff comparing the immediate predecessor pass against the selected pass. Highlighted additions, deletions, and instruction modifications pinpoint exactly what the pass transformed.
+2. **Diff vs Prev (Δ)**: Interactive side-by-side or inline diff comparing the immediate predecessor pass against the selected pass. Highlighted additions, deletions, and instruction modifications pinpoint exactly what the pass transformed.
 3. **Diff vs Initial**: Compares the current pass against the input frontend MIR to evaluate cumulative optimization effects.
 4. **CFG at Pass**: Displays basic blocks, instruction counts, and predecessor/successor connections at this point in the pipeline.
 5. **Liveness Sets**: Displays register definition (`Def`), usage (`Use`), `LiveIn`, and `LiveOut` sets per basic block.

@@ -197,7 +197,7 @@ A form selects the structural encoding algorithm:
 The encoder supports AVX and AVX2 vector instructions using 2-byte (`0xC5`) and 3-byte (`0xC4`) VEX prefixes:
 - **Automatic Prefix Compression**: Emits the compact 2-byte VEX prefix (`0xC5`) whenever the opcode map is `0F` (`map == 1`), `X == 0`, `B == 0`, and `W == 0`. Emits the 3-byte VEX prefix (`0xC4`) when extended registers (`r8`..`r15`, `ymm8`..`ymm15`) are used in `ModR/M.rm` or SIB index positions (`B=1` or `X=1`), when 64-bit operand sizing is required (`W=1`), or for non-`0F` opcode maps (`0F38`, `0F3A`).
 - **Non-Destructive 3-Operand Syntax**: 3-register AVX operations (e.g. `VADDPS dst, src1, src2`) encode `src1` in the inverted `vvvv` field:
-  $$\text{VEX.vvvv} = (\sim \text{reg\_idx}) \ \& \ 0\text{xF}$$
+  `VEX.vvvv = (~reg_idx) & 0xF`
 - **Vector Length (`L`)**: Encodes `L = 0` for 128-bit vector operations (`vex_l: false`) and `L = 1` for 256-bit operations (`vex_l: true`).
 - **Opcode Map & Prefix Bits (`m-mmmm` & `pp`)**: Maps legacy prefixes (`0x66`, `0xF3`, `0xF2`) into 2-bit `pp` fields and maps escape byte sequences (`0x0F`, `0x0F 0x38`, `0x0F 0x3A`) into `m-mmmm` fields without emitting extra prefix bytes.
 - **256-bit Register Copies**: `encodeRegisterMove` natively emits `VMOVAPS` for 256-bit register-to-register transfers (`ymm1` -> `ymm2`).

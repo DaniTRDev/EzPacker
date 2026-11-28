@@ -102,7 +102,7 @@ class CodeGenerator
 
     /**
      * Resolves header and source file paths from m_outputPath.
-     * If m_outputPath is a directory or has no extension, produces <dir>/<defaultBaseName>.h and .cpp.
+     * If m_outputPath is a directory or has no extension, produces `<dir>/<defaultBaseName>.h` and `.cpp`.
      * If m_outputPath has .h/.hpp extension, sets header to it and replaces extension with .cpp for source.
      * If m_outputPath has .cpp/.cxx extension, sets source to it and replaces extension with .h for header.
      */

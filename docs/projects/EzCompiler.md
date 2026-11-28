@@ -142,6 +142,10 @@ public:
 
     std::pmr::memory_resource *getSessionAllocator();
 
+    // Per-worker session-lifetime PMR arenas for parallel per-function passes
+    void ensureWorkerArenas(size_t workerCount);
+    std::pmr::monotonic_buffer_resource *getWorkerArena(size_t workerIdx);
+
     const CommandLineOptions &getOptions() const;
 
 
@@ -270,7 +274,7 @@ public:
 
 
 
-`CompilationPipeline` orchestrates pass execution across all functions in the module, respecting early emission gates (`--emit-mir`, `--emit-legalized-mir`, `--emit-lowered-mir`, `--emit-asm`):
+`CompilationPipeline` orchestrates pass execution across all functions in the module, respecting early emission gates (`--emit-mir`, `--emit-legalized-mir`, `--emit-lowered-mir`, `--emit-asm`). When `-j <N>` / `--jobs <N>` is configured with `N != 1` (e.g., `-j 0` for hardware concurrency auto-detection or `-j 2`+) and multiple function definitions exist, `CompilationPipeline` executes the per-function pipeline concurrently via `EzCore::Concurrency::ThreadPool` and `parallelFor`. Each worker binds a `MirWorkerScope` (per-function ID partitioning and worker PMR arena), isolated `TargetDesc::create*()` pass instances, a `DiagnosticThreadBufferGuard`, and a `FunctionTelemetryBuffer`, merging diagnostics and telemetry deterministically in function declaration order.
 
 
 
@@ -312,38 +316,22 @@ private:
 
 ### Pass Sequence:
 
-0. **Input Verification Stage** (Pre-Middle-End):
-
+- **0. Input Verification Stage** (Pre-Middle-End):
    - `MirVerifierPass`: Validates input MIR structural invariants, expected operand kinds, DEF register constraints, and opcode flags (`SizeMatch`, `DestLarger`, `DestSmaller`, `TreatAsSigned`) on each function before middle-end transformations begin.
-
-1. **Middle-End Stage**:
-
+- **1. Middle-End Stage**:
    - `CodeFlowAnalysisPass`: CFG construction, loop analysis, dominator tree computation.
-
    - `NonSsaToSsaPass`: Cytron SSA construction with `PHI` node placement.
-
    - `LivenessAnalysisPass`: Backwards bit-vector analysis, live intervals calculation.
-
    - `MirPeepholePass` *(enabled when `optLevel != OptimizationLevel::O0`)*: Generic SSA algebraic identities, self/reciprocal move elimination, dead code elimination after terminators, and fall-through jump removal.
-
    - `LivenessAnalysisPass` *(refreshed when `optLevel != OptimizationLevel::O0`)*: Re-evaluates register intervals following peephole transformations.
-
-2. **Legalization Stage**:
-
+- **2. Legalization Stage**:
    - `MirFunctionSignatureLegalizerPass`: Legalizes formal parameters and returns against target register and stack conventions.
-
    - `MirLegalizerPass`: Table-driven rewrite of illegal opcodes and types (WidenScalar, NarrowScalar, Libcall, Custom).
-
-3. **Target Lowering Stage**:
-
+- **3. Target Lowering Stage**:
    - `MirAbiLowererPass`: ABI calling convention parameter and return token lowering.
-
    - `MirInstructionSelectorPass`: Bottom-Up Maximal Munch pattern matching and load folding.
-
-   - `MirRegisterAllocatorPass`: Chaitin-Briggs graph coloring, spilling, and register rewriting. Runs with conservative coalescing (`coalesce()`), copy affinity biasing, and redundant copy removal enabled when `optLevel != OptimizationLevel::O0`.
-
+   - `MirRegisterAllocatorPass`: Uses `LinearScanStrategy` at `-O0` for fast compilation, and `GraphColoringStrategy` (Chaitin-Briggs graph coloring, spilling, conservative coalescing, copy affinity biasing, and redundant copy removal) when `optLevel != OptimizationLevel::O0`.
    - `MirFrameLowererPass`: Prologue/epilogue insertion and abstract stack offset resolution.
-
    - `MirTargetPeepholePass` *(enabled when `optLevel != OptimizationLevel::O0`)*: Target machine-level peephole optimization (machine move/jump elimination, spill/reload forwarding, zero-identity ALU simplification, dead store elimination).
 
 
@@ -468,13 +456,15 @@ Pipeline Stopping Gates:
 
 Optimization Level:
 
-  -O0                            No optimization
+  -O0                            No optimization (uses LinearScanStrategy register allocation)
 
   -O1                            Basic optimizations
 
   -O2                            Full optimization pipeline
 
   -Os                            Size-focused optimization
+
+  -j, --jobs <N>                 Number of parallel worker threads (0 = auto-detect hardware concurrency, 1 = serial [default])
 
 
 
@@ -782,30 +772,31 @@ EzCompiler includes a high-performance native pipeline telemetry recorder (Pipel
 
 ### Core Capabilities
 - **Per-Pass Telemetry Records**:
-  - 
-ame: Name of the executed pass (e.g., MirVerifierPass, NonSsaToSsaPass, MirPeepholePass, MirLegalizerPass, MirInstructionSelectorPass, MirRegisterAllocatorPass, MirFrameLowererPass).
-  - stage: Compilation stage (Verification, MiddleEnd, Legalization, TargetLowering).
-  - unction: Target function name for function-level passes.
-  - 	ype: FunctionPass or ModulePass.
-  - durationMs: High-resolution pass execution duration in milliseconds.
-  - modifiedMir: Boolean mutation flag indicating whether the pass modified instructions, operands, or basic blocks.
-  - instructionCount & lockCount: Function metrics post-pass.
-  - mirDump: Complete formatted MIR text snapshot immediately following the pass.
+  - `name`: Name of the executed pass (e.g., `MirVerifierPass`, `NonSsaToSsaPass`, `MirPeepholePass`, `MirLegalizerPass`, `MirInstructionSelectorPass`, `MirRegisterAllocatorPass`, `MirFrameLowererPass`).
+  - `stage`: Compilation stage (`Verification`, `MiddleEnd`, `Legalization`, `TargetLowering`).
+  - `function`: Target function name for function-level passes.
+  - `type`: `FunctionPass` or `ModulePass`.
+  - `durationMs`: High-resolution pass execution duration in milliseconds.
+  - `modifiedMir`: Boolean mutation flag indicating whether the pass modified instructions, operands, or basic blocks.
+  - `instructionCount` & `blockCount`: Function metrics post-pass.
+  - `mirDump`: Complete formatted MIR text snapshot immediately following the pass.
+- **Deterministic Parallel Merging (`FunctionTelemetryBuffer` / `mergeBuffer()`)**:
+  - Worker threads record per-function pass and analysis snapshots into isolated `FunctionTelemetryBuffer` instances and merge them into `PipelineTelemetry` in deterministic function order after `parallelFor` completes.
 - **Deep Analysis Topologies**:
-  - locks: Basic block definitions with numeric IDs, label names, entry flags, predecessors, successors, and instruction listings.
-  - liveness: Register definition (def), use (use), liveIn, and liveOut sets per block.
-  - rameLayout: Total stack frame size, callee-saved registers, and stack slots.
+  - `blocks`: Basic block definitions with numeric IDs, label names, entry flags, predecessors, successors, and instruction listings.
+  - `liveness`: Register definition (`def`), use (`use`), `liveIn`, and `liveOut` sets per block.
+  - `frameLayout`: Total stack frame size, callee-saved registers, and stack slots.
 - **Diagnostics Trapping**:
-  - Structured capture of all frontend, parser, and pass diagnostics (error, warning, 	race, debug) with source locations.
+  - Structured capture of all frontend, parser, and pass diagnostics (`error`, `warning`, `trace`, `debug`) with source locations.
   - Telemetry JSON is written deterministically even when compilation fails, providing compiler engineers with complete diagnostic and pass history up to the point of failure.
 
 - **Debug Information Telemetry (`DebugInfoTelemetry`)**:
   - Captures whether debug info is enabled, resolved format (`DWARF5`, `CodeView`), granularity level, file/type/function/global/line-entry counts, and emitted debug section names.
 
 ### Command-Line Usage
-`ash
+```bash
 ezc input.mir -o output.o --dump-pipeline-json pipeline.json
-`
+```
 
 For full details on inspecting these JSON telemetry files within an interactive graphical UI, see the [Web Developer Workbench Guide](../web_workbench.md).
 

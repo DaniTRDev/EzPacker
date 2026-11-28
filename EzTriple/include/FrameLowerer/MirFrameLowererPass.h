@@ -16,6 +16,9 @@ class MirFrameLowererPass : public IMirTransformPass
      */
     MirFrameLowererPass(class MirBuilderContext *ctx, class TargetDesc *targetDesc);
 
+    /**
+     * Overrides the target frame lowerer with a per-worker isolated instance.
+     */
     void setFrameLowerer(class MirFrameLowerer *lowerer) noexcept { m_overrideLowerer = lowerer; }
 
     /**

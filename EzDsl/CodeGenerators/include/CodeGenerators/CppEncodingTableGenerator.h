@@ -11,7 +11,7 @@ namespace CodeGenerators
 
 /**
  * Synthesizes the target instruction encoding table header
- * (<Target>EncodingTable.h) from EzDSL .idf generic ENCODING blocks.
+ * (`<Target>EncodingTable.h`) from EzDSL .idf generic ENCODING blocks.
  *
  * The generator is architecture-neutral: it emits the array, count, name table
  * and lookup helpers, and delegates the runtime header, namespace, element type

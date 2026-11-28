@@ -107,6 +107,10 @@ class MirPassManager
      * Scopes pass and analysis execution to a single MirFunction (or nullptr for module-wide execution).
      */
     void setActiveFunction(class MirFunction *func) noexcept { m_activeFunction = func; }
+
+    /**
+     * Returns the currently active MirFunction scope, or nullptr if module-wide.
+     */
     class MirFunction *getActiveFunction() const noexcept { return m_activeFunction; }
 
     /**

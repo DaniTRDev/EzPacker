@@ -24,17 +24,26 @@ class MirRegisterAllocatorPass : public IMirTransformPass
 {
   public:
     /**
-     * Creates the pass linked to the given builder context and target descriptor.
+     * Creates the pass linked to the given builder context, target descriptor, coalescing setting, and allocation strategy.
      */
     MirRegisterAllocatorPass(class MirBuilderContext *ctx,
                              class TargetDesc *targetDesc,
                              bool coalescingEnabled = true,
                              RegAllocStrategyKind strategyKind = RegAllocStrategyKind::GraphColoring);
 
+    /// Enables or disables move coalescing during graph coloring.
     void setCoalescingEnabled(bool enabled) { m_coalescingEnabled = enabled; }
+
+    /// Returns true if move coalescing is enabled.
     [[nodiscard]] bool isCoalescingEnabled() const { return m_coalescingEnabled; }
+
+    /// Sets the register allocation strategy (GraphColoring or LinearScan).
     void setStrategyKind(RegAllocStrategyKind kind) { m_strategyKind = kind; }
+
+    /// Returns the configured register allocation strategy.
     [[nodiscard]] RegAllocStrategyKind getStrategyKind() const { return m_strategyKind; }
+
+    /// Overrides the target register allocator with a per-worker isolated instance.
     void setRegisterAllocator(class MirRegisterAllocator *regAllocator) noexcept { m_regAllocator = regAllocator; }
 
     /**

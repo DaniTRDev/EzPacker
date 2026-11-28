@@ -1,6 +1,10 @@
 #ifndef EZCORE_COMMON_H
 #define EZCORE_COMMON_H
 
+/**
+ * @def EZ_CORE_API
+ * Symbol visibility macro for EzCore public classes and functions across shared/static builds.
+ */
 #if defined(_WIN32)
   #if defined(EZCORE_EXPORTS)
     #define EZ_CORE_API __declspec(dllexport)

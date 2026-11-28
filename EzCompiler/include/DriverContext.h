@@ -47,9 +47,13 @@ class DriverContext
     std::pmr::memory_resource *getSessionAllocator();
 
     /**
-     * Ensures at least workerCount session-lifetime worker arenas exist and returns the arena for workerIdx.
+     * Ensures at least workerCount session-lifetime worker arenas exist.
      */
     void ensureWorkerArenas(size_t workerCount);
+
+    /**
+     * Returns the session-lifetime PMR arena for the given worker index (allocating if needed).
+     */
     std::pmr::monotonic_buffer_resource *getWorkerArena(size_t workerIdx);
 
     const CommandLineOptions &getOptions() const { return m_options; } ///< Read-only options accessor.
