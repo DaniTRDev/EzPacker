@@ -165,6 +165,18 @@ class MirInstructionBuilder : public MirBuilder<class MirInstruction>
     MirInstructionBuilder &erase(MirInstruction *instr);
 
     /**
+     * Moves an existing instruction to immediately precede targetInst in targetInst's owning block,
+     * keeping MirFunctionRegisterInfo def/use pointers intact.
+     */
+    void moveBefore(MirInstruction *inst, MirInstruction *targetInst);
+
+    /**
+     * Moves an existing instruction to the end of targetBlock's instruction list,
+     * keeping MirFunctionRegisterInfo def/use pointers intact.
+     */
+    void moveToBlockEnd(MirInstruction *inst, class MirBlock *targetBlock);
+
+    /**
      * Swap operand at the given index with the one provided. Throws std::runtime_error when instr or
      * newOperand is null, or when index is out of range.
      */

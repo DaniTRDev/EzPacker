@@ -33,7 +33,16 @@ void insertSortedUnique(std::pmr::vector<MirId> &list, MirId id)
  * Initializes the result storage using the supplied arena.
  */
 CodeFlowResult::CodeFlowResult(std::pmr::memory_resource *arena) :
-    m_arena(arena), m_blockIds(arena), m_successors(arena), m_predecessors(arena), m_slotById(arena)
+    m_arena(arena),
+    m_blockIds(arena),
+    m_successors(arena),
+    m_predecessors(arena),
+    m_slotById(arena),
+    m_idom(arena),
+    m_domTreeChildren(arena),
+    m_funcRpoOrder(arena),
+    m_funcLoops(arena),
+    m_blockLoopDepth(arena)
 {
 }
 
@@ -105,6 +114,67 @@ std::span<const MirId> CodeFlowResult::getPredecessors(MirId blockId) const
  */
 const std::pmr::vector<MirId> &CodeFlowResult::getBlockIds() const { return m_blockIds; }
 
+bool CodeFlowResult::isReachable(MirId blockId) const { return m_idom.find(blockId) != m_idom.end(); }
+
+MirId CodeFlowResult::getIdom(MirId blockId) const
+{
+    auto it = m_idom.find(blockId);
+    return it != m_idom.end() ? it->second : MIRID_INVALID;
+}
+
+bool CodeFlowResult::dominates(MirId a, MirId b) const
+{
+    if (!isReachable(a) || !isReachable(b))
+    {
+        return false;
+    }
+    if (a == b)
+    {
+        return true;
+    }
+
+    MirId cur = b;
+    while (cur != a)
+    {
+        auto it = m_idom.find(cur);
+        if (it == m_idom.end())
+        {
+            return false;
+        }
+        MirId parent = it->second;
+        if (parent == cur)
+        {
+            return false;
+        }
+        cur = parent;
+    }
+    return true;
+}
+
+std::span<const MirId> CodeFlowResult::getDomTreeChildren(MirId blockId) const
+{
+    auto it = m_domTreeChildren.find(blockId);
+    return it != m_domTreeChildren.end() ? std::span<const MirId>{ it->second } : std::span<const MirId>{};
+}
+
+std::span<const MirId> CodeFlowResult::getReversePostOrder(MirId funcId) const
+{
+    auto it = m_funcRpoOrder.find(funcId);
+    return it != m_funcRpoOrder.end() ? std::span<const MirId>{ it->second } : std::span<const MirId>{};
+}
+
+std::span<const NaturalLoop> CodeFlowResult::getLoops(MirId funcId) const
+{
+    auto it = m_funcLoops.find(funcId);
+    return it != m_funcLoops.end() ? std::span<const NaturalLoop>{ it->second } : std::span<const NaturalLoop>{};
+}
+
+size_t CodeFlowResult::getLoopDepth(MirId blockId) const
+{
+    auto it = m_blockLoopDepth.find(blockId);
+    return it != m_blockLoopDepth.end() ? it->second : 0;
+}
+
 /**
  * Clears every block slot and edge so the graph can be rebuilt for another module.
  */
@@ -114,6 +184,11 @@ void CodeFlowResult::reset()
     m_successors.clear();
     m_predecessors.clear();
     m_slotById.clear();
+    m_idom.clear();
+    m_domTreeChildren.clear();
+    m_funcRpoOrder.clear();
+    m_funcLoops.clear();
+    m_blockLoopDepth.clear();
 }
 
 /**
@@ -154,6 +229,23 @@ MirPassResult CodeFlowAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
     diag->trace(getName(), "Computing Control Flow Graph (CFG) topology for: '{}'", func->getName());
 
     const auto &blockList = func->getBlocks();
+
+    // Clear any prior CFG, dominance, and loop entries for this function if run() is invoked again without reset().
+    m_result.m_funcRpoOrder.erase(func->getId());
+    m_result.m_funcLoops.erase(func->getId());
+    for (const MirBlock *blk : blockList)
+    {
+        const MirId bid = blk->getId();
+        const size_t slot = m_result.slotOf(bid);
+        if (slot != CodeFlowResult::InvalidSlot)
+        {
+            m_result.m_successors[slot].clear();
+            m_result.m_predecessors[slot].clear();
+        }
+        m_result.m_idom.erase(bid);
+        m_result.m_domTreeChildren.erase(bid);
+        m_result.m_blockLoopDepth.erase(bid);
+    }
 
     for (auto blockIt = blockList.begin(); blockIt != blockList.end(); ++blockIt)
     {
@@ -260,6 +352,279 @@ MirPassResult CodeFlowAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
             }
         }
         block->setPredecessors(std::move(preds));
+    }
+
+    // --- Dominator Tree & Natural Loop Analysis ---
+    MirBlock *entryBlock = func->getEntryPoint();
+    if (!entryBlock && !blockList.empty())
+    {
+        entryBlock = blockList.front();
+    }
+
+    if (entryBlock)
+    {
+        const MirId entryId = entryBlock->getId();
+
+        // 1. Iterative DFS from entry to compute Reverse Post-Order (RPO) without recursion.
+        struct DfsFrame
+        {
+            MirId blockId;
+            size_t nextSuccIdx;
+        };
+
+        std::pmr::unordered_set<MirId> visited(m_arena);
+        std::pmr::vector<DfsFrame> dfsStack(m_arena);
+        std::pmr::vector<MirId> postOrder(m_arena);
+        visited.reserve(blockList.size());
+        dfsStack.reserve(blockList.size());
+        postOrder.reserve(blockList.size());
+
+        visited.insert(entryId);
+        dfsStack.push_back({ entryId, 0 });
+
+        while (!dfsStack.empty())
+        {
+            DfsFrame &top = dfsStack.back();
+            const std::span<const MirId> succs = m_result.getSuccessors(top.blockId);
+            if (top.nextSuccIdx < succs.size())
+            {
+                const MirId succId = succs[top.nextSuccIdx++];
+                if (visited.insert(succId).second)
+                {
+                    dfsStack.push_back({ succId, 0 });
+                }
+            }
+            else
+            {
+                postOrder.push_back(top.blockId);
+                dfsStack.pop_back();
+            }
+        }
+
+        std::pmr::vector<MirId> &rpoOrder =
+                m_result.m_funcRpoOrder.try_emplace(func->getId(), std::pmr::vector<MirId>(m_arena)).first->second;
+        rpoOrder.assign(postOrder.rbegin(), postOrder.rend());
+
+        const size_t numReachable = rpoOrder.size();
+        std::pmr::unordered_map<MirId, int32_t> rpoIndexById(m_arena);
+        rpoIndexById.reserve(numReachable);
+        for (size_t i = 0; i < numReachable; ++i)
+        {
+            rpoIndexById.emplace(rpoOrder[i], static_cast<int32_t>(i));
+        }
+
+        // 2. Cooper-Harvey-Kennedy immediate dominator fixed point over RPO indices [0, numReachable).
+        std::pmr::vector<int32_t> idomRpo(numReachable, -1, m_arena);
+        idomRpo[0] = 0;
+
+        auto intersect = [&idomRpo](int32_t b1, int32_t b2) -> int32_t
+        {
+            int32_t f1 = b1;
+            int32_t f2 = b2;
+            while (f1 != f2)
+            {
+                while (f1 > f2)
+                {
+                    f1 = idomRpo[static_cast<size_t>(f1)];
+                }
+                while (f2 > f1)
+                {
+                    f2 = idomRpo[static_cast<size_t>(f2)];
+                }
+            }
+            return f1;
+        };
+
+        bool idomChanged = true;
+        while (idomChanged)
+        {
+            idomChanged = false;
+            for (size_t i = 1; i < numReachable; ++i)
+            {
+                const MirId bId = rpoOrder[i];
+                int32_t newIdom = -1;
+                for (MirId predId : m_result.getPredecessors(bId))
+                {
+                    auto rpoIt = rpoIndexById.find(predId);
+                    if (rpoIt == rpoIndexById.end())
+                    {
+                        continue; // Unreachable predecessor.
+                    }
+                    const int32_t predRpo = rpoIt->second;
+                    if (idomRpo[static_cast<size_t>(predRpo)] < 0)
+                    {
+                        continue; // Not yet processed.
+                    }
+                    newIdom = (newIdom < 0) ? predRpo : intersect(predRpo, newIdom);
+                }
+
+                if (newIdom >= 0 && idomRpo[i] != newIdom)
+                {
+                    idomRpo[i] = newIdom;
+                    idomChanged = true;
+                }
+            }
+        }
+
+        // 3. Populate m_idom and sorted m_domTreeChildren.
+        for (size_t i = 0; i < numReachable; ++i)
+        {
+            const MirId bId = rpoOrder[i];
+            const MirId parentId = rpoOrder[static_cast<size_t>(idomRpo[i])];
+            m_result.m_idom[bId] = parentId;
+            m_result.m_domTreeChildren.try_emplace(bId, std::pmr::vector<MirId>(m_arena));
+        }
+
+        for (size_t i = 1; i < numReachable; ++i)
+        {
+            const MirId bId = rpoOrder[i];
+            const MirId parentId = rpoOrder[static_cast<size_t>(idomRpo[i])];
+            insertSortedUnique(m_result.m_domTreeChildren[parentId], bId);
+        }
+
+        // 4. Identify back-edges (L -> H) where H dominates L, merge multi-latch loops sharing H.
+        std::pmr::unordered_map<MirId, std::pmr::vector<MirId>> latchesByHeader(m_arena);
+        std::pmr::vector<MirId> headerOrder(m_arena);
+
+        for (MirId latchId : rpoOrder)
+        {
+            for (MirId succId : m_result.getSuccessors(latchId))
+            {
+                if (m_result.dominates(succId, latchId))
+                {
+                    auto [it, inserted] =
+                            latchesByHeader.try_emplace(succId, std::pmr::vector<MirId>(m_arena));
+                    if (inserted)
+                    {
+                        headerOrder.push_back(succId);
+                    }
+                    insertSortedUnique(it->second, latchId);
+                }
+            }
+        }
+
+        std::pmr::vector<NaturalLoop> &loops =
+                m_result.m_funcLoops.try_emplace(func->getId(), std::pmr::vector<NaturalLoop>(m_arena)).first->second;
+        loops.reserve(headerOrder.size());
+
+        std::pmr::vector<MirId> walkStack(m_arena);
+        std::pmr::unordered_set<MirId> bodySet(m_arena);
+
+        for (MirId headerId : headerOrder)
+        {
+            NaturalLoop loop(m_arena);
+            loop.m_header = headerId;
+            loop.m_latches = std::move(latchesByHeader[headerId]);
+
+            bodySet.clear();
+            walkStack.clear();
+            bodySet.insert(headerId);
+
+            for (MirId latchId : loop.m_latches)
+            {
+                if (bodySet.insert(latchId).second)
+                {
+                    walkStack.push_back(latchId);
+                }
+            }
+
+            while (!walkStack.empty())
+            {
+                const MirId cur = walkStack.back();
+                walkStack.pop_back();
+                for (MirId predId : m_result.getPredecessors(cur))
+                {
+                    if (m_result.isReachable(predId) && bodySet.insert(predId).second)
+                    {
+                        walkStack.push_back(predId);
+                    }
+                }
+            }
+
+            loop.m_blocks.assign(bodySet.begin(), bodySet.end());
+            std::sort(loop.m_blocks.begin(), loop.m_blocks.end());
+
+            for (MirId bId : loop.m_blocks)
+            {
+                for (MirId succId : m_result.getSuccessors(bId))
+                {
+                    if (!loop.contains(succId))
+                    {
+                        insertSortedUnique(loop.m_exits, succId);
+                    }
+                }
+            }
+
+            loops.push_back(std::move(loop));
+        }
+
+        // 5. Compute nesting depth, sort innermost-first (descending m_depth, tie-broken by m_header),
+        //    and resolve immediate enclosing m_parentLoopIdx.
+        const size_t numLoops = loops.size();
+        for (size_t i = 0; i < numLoops; ++i)
+        {
+            size_t depth = 1;
+            for (size_t j = 0; j < numLoops; ++j)
+            {
+                if (i == j)
+                {
+                    continue;
+                }
+                if (loops[j].m_blocks.size() > loops[i].m_blocks.size() && loops[j].contains(loops[i].m_header))
+                {
+                    ++depth;
+                }
+            }
+            loops[i].m_depth = depth;
+        }
+
+        std::sort(loops.begin(),
+                  loops.end(),
+                  [](const NaturalLoop &a, const NaturalLoop &b)
+                  {
+                      if (a.m_depth != b.m_depth)
+                      {
+                          return a.m_depth > b.m_depth;
+                      }
+                      return a.m_header < b.m_header;
+                  });
+
+        for (size_t i = 0; i < numLoops; ++i)
+        {
+            int32_t parentIdx = -1;
+            size_t bestSize = SIZE_MAX;
+            for (size_t j = 0; j < numLoops; ++j)
+            {
+                if (i == j)
+                {
+                    continue;
+                }
+                if (loops[j].m_blocks.size() > loops[i].m_blocks.size() && loops[j].contains(loops[i].m_header))
+                {
+                    if (loops[j].m_blocks.size() < bestSize)
+                    {
+                        bestSize = loops[j].m_blocks.size();
+                        parentIdx = static_cast<int32_t>(j);
+                    }
+                }
+            }
+            loops[i].m_parentLoopIdx = parentIdx;
+        }
+
+        // 6. Populate m_blockLoopDepth (loops is sorted descending by depth, so first match is deepest).
+        for (MirId bId : rpoOrder)
+        {
+            size_t depth = 0;
+            for (const NaturalLoop &loop : loops)
+            {
+                if (loop.contains(bId))
+                {
+                    depth = loop.m_depth;
+                    break;
+                }
+            }
+            m_result.m_blockLoopDepth[bId] = depth;
+        }
     }
 
     // Analysis passes never mutate bytecode layouts

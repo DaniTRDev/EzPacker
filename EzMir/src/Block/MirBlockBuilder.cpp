@@ -75,5 +75,7 @@ void MirBlockBuilder::erase(MirBlock *block)
     if (auto *owner = block->getOwner())
     {
         owner->m_blocks.remove(block);
+        owner->m_blockIdToBlock.erase(block->getId());
+        block->setOwner(nullptr);
     }
 }

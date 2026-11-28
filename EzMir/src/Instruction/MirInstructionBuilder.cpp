@@ -274,6 +274,54 @@ MirInstructionBuilder &MirInstructionBuilder::erase(MirInstruction *instr)
 }
 
 /**
+ * Moves inst to immediately precede targetInst in targetInst's owning block, preserving register def/use links.
+ */
+void MirInstructionBuilder::moveBefore(MirInstruction *inst, MirInstruction *targetInst)
+{
+    if (!inst || !targetInst || !targetInst->getOwner())
+    {
+        throw std::runtime_error(
+                "Internal Compiler Error: moveBefore requires valid instructions with a target owning block");
+    }
+
+    if (inst == targetInst)
+    {
+        return;
+    }
+
+    MirBlock *oldOwner = inst->getOwner();
+    MirBlock *targetBlock = targetInst->getOwner();
+
+    if (oldOwner)
+    {
+        oldOwner->m_instructions.remove(inst);
+    }
+
+    auto pos = targetBlock->m_instructions.to_iterator(targetInst);
+    targetBlock->m_instructions.insert(pos, inst);
+    inst->m_owner = targetBlock;
+}
+
+/**
+ * Moves inst to the end of targetBlock's instruction list, preserving register def/use links.
+ */
+void MirInstructionBuilder::moveToBlockEnd(MirInstruction *inst, MirBlock *targetBlock)
+{
+    if (!inst || !targetBlock)
+    {
+        throw std::runtime_error("Internal Compiler Error: moveToBlockEnd requires valid instruction and target block");
+    }
+
+    if (MirBlock *oldOwner = inst->getOwner())
+    {
+        oldOwner->m_instructions.remove(inst);
+    }
+
+    targetBlock->m_instructions.push_back(inst);
+    inst->m_owner = targetBlock;
+}
+
+/**
  * Replaces the operand at index, unregistering the old operand and registering the new one. Throws
  * std::runtime_error when instr or newOperand is null, or index is out of range.
  */

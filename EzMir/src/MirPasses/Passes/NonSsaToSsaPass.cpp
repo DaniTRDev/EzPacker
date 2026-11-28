@@ -608,13 +608,19 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                 }
                 if (auto *mem = inst->getOperand(i)->get<MirMemory>())
                 {
-                    if (mem->getBase() && mem->getBase()->isVirtual())
+                    MirRegister *oldBase = mem->getBase();
+                    MirRegister *oldIndex = mem->getIndex();
+                    MirRegister *newBase = (oldBase && oldBase->isVirtual()) ? renameReadReg(oldBase) : oldBase;
+                    MirRegister *newIndex = (oldIndex && oldIndex->isVirtual()) ? renameReadReg(oldIndex) : oldIndex;
+                    if (newBase != oldBase || newIndex != oldIndex)
                     {
-                        mem->setBase(renameReadReg(mem->getBase()));
-                    }
-                    if (mem->getIndex() && mem->getIndex()->isVirtual())
-                    {
-                        mem->setIndex(renameReadReg(mem->getIndex()));
+                        MirMemory *newMem = oBuilder.buildMem(mem->getMirType(),
+                                                               newBase,
+                                                               mem->getDisplacement(),
+                                                               newIndex,
+                                                               mem->getScale(),
+                                                               mem->getSourceRef());
+                        iBuilder.swapOperand(inst, newMem, i);
                     }
                 }
             }
