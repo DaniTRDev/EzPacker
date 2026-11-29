@@ -67,6 +67,11 @@ uint8_t operandSizeBytes(MirOperand *op, MirRegister *reg)
 void X86_64CodeEmitter::beginFunction(CodeEmitterContext *ctx, std::string_view name)
 {
     m_ctx = ctx;
+    m_relaxer.clear();
+    m_pendingRelocs.clear();
+    m_branchRefs.clear();
+    m_finalItemOffsets.clear();
+    m_inFunction = (m_ctx != nullptr);
     if (!m_ctx)
     {
         return;
@@ -88,15 +93,98 @@ void X86_64CodeEmitter::bindLabel(MirId labelId)
     {
         return;
     }
+    if (m_inFunction)
+    {
+        m_relaxer.defineLabel(labelId);
+        return;
+    }
     CodeSection *sec = m_ctx->getCurrentSection();
     CodeLabel *label = m_ctx->getOrCreateLabel(sec, labelId, "");
     m_ctx->bindLabel(label);
+}
+
+uint64_t X86_64CodeEmitter::getEmitMarker() const
+{
+    if (!m_inFunction)
+    {
+        return std::numeric_limits<uint64_t>::max();
+    }
+    return static_cast<uint64_t>(m_relaxer.getItems().size());
+}
+
+uint64_t X86_64CodeEmitter::resolveEmitMarker(uint64_t marker) const
+{
+    if (marker < m_finalItemOffsets.size())
+    {
+        return m_finalItemOffsets[static_cast<size_t>(marker)];
+    }
+    return m_finalItemOffsets.empty() ? 0 : m_finalItemOffsets.back();
 }
 
 void X86_64CodeEmitter::endFunction(CodeEmitterContext *ctx) { endFunction(ctx, nullptr); }
 
 void X86_64CodeEmitter::endFunction(CodeEmitterContext *ctx, MirFunction *func)
 {
+    if (m_inFunction && m_ctx)
+    {
+        CodeSection *sec = m_ctx->getCurrentSection();
+        const uint64_t fnStartOffset = sec ? sec->getCurrentOffset() : 0;
+
+        std::vector<uint8_t> finalCode;
+        std::unordered_map<MirId, uint64_t> resolvedLabels;
+        m_relaxer.relaxAndResolve(finalCode, resolvedLabels, &m_finalItemOffsets);
+
+        if (sec)
+        {
+            const auto &items = m_relaxer.getItems();
+            uint64_t emittedBytes = 0;
+            for (size_t i = 0; i < items.size(); ++i)
+            {
+                if (items[i].m_kind == StreamItemKind::LabelDef)
+                {
+                    const uint64_t labelByteOffset = m_finalItemOffsets[i];
+                    if (labelByteOffset > emittedBytes)
+                    {
+                        sec->emitBytes(finalCode.data() + emittedBytes,
+                                       static_cast<size_t>(labelByteOffset - emittedBytes));
+                        emittedBytes = labelByteOffset;
+                    }
+                    CodeLabel *label = m_ctx->getOrCreateLabel(sec, items[i].m_labelId, "");
+                    m_ctx->bindLabel(label);
+                }
+            }
+            if (finalCode.size() > emittedBytes)
+            {
+                sec->emitBytes(finalCode.data() + emittedBytes, finalCode.size() - static_cast<size_t>(emittedBytes));
+            }
+        }
+
+        // Emit fallback BranchRel32 relocations for any branch targeting a label not defined in this function.
+        for (const auto &[itemIdx, ref] : m_branchRefs)
+        {
+            if (ref && !resolvedLabels.contains(ref->getRefId()) && itemIdx < m_finalItemOffsets.size())
+            {
+                m_ctx->addRelocAt(ref, TargetCodeRelocationType::BranchRel32, fnStartOffset + m_finalItemOffsets[itemIdx]);
+            }
+        }
+
+        // Emit all deferred non-relaxable relocations at their exact post-relaxation offsets.
+        for (const PendingReloc &reloc : m_pendingRelocs)
+        {
+            if (reloc.m_ref && reloc.m_itemIndex < m_finalItemOffsets.size())
+            {
+                m_ctx->addRelocAt(reloc.m_ref,
+                                  reloc.m_type,
+                                  fnStartOffset + m_finalItemOffsets[reloc.m_itemIndex] + reloc.m_offsetInItem);
+            }
+        }
+    }
+
+    m_inFunction = false;
+    m_relaxer.clear();
+    m_pendingRelocs.clear();
+    m_branchRefs.clear();
+
     if (ctx)
     {
         ctx->resetFuncState(func);
@@ -293,6 +381,45 @@ bool X86_64CodeEmitter::tryEmitTableDriven(const MirTargetInstructionDesc *desc,
         return false;
     }
 
+    // Intra-function direct JMP / Jcc to a basic-block label: route through BranchRelaxer
+    // so short [-128, +127] jumps emit compact 2-byte rel8 encodings instead of 5/6-byte rel32.
+    if (m_inFunction && (enc->m_form == EncForm::Jmp || enc->m_form == EncForm::Jcc))
+    {
+        MirReference *blockRef = nullptr;
+        bool isRegisterJump = false;
+        for (size_t i = 0; i < operands.size(); ++i)
+        {
+            if (resolved[i].m_kind == ResolvedOperand::Kind::Register)
+            {
+                isRegisterJump = true;
+                break;
+            }
+            if (operands[i] && operands[i]->getType() == MirOperandType::Reference)
+            {
+                auto *ref = operands[i]->get<MirReference>();
+                if (ref && ref->isBlock())
+                {
+                    blockRef = ref;
+                }
+            }
+        }
+
+        if (!isRegisterJump && blockRef)
+        {
+            const size_t itemIdx = m_relaxer.getItems().size();
+            m_branchRefs.emplace_back(itemIdx, blockRef);
+            if (enc->m_form == EncForm::Jmp)
+            {
+                m_relaxer.emitJmp(blockRef->getRefId());
+            }
+            else
+            {
+                m_relaxer.emitJcc(static_cast<ConditionCode>(enc->m_condCode & 0x0F), blockRef->getRefId());
+            }
+            return true;
+        }
+    }
+
     std::vector<uint8_t> bytes;
 
     // Two-address coalescing: materialize the copy implied by a destructive operation
@@ -312,6 +439,40 @@ bool X86_64CodeEmitter::tryEmitTableDriven(const MirTargetInstructionDesc *desc,
     if (!InstructionEncoder::encode(*enc, resolved, bytes, result))
     {
         return false;
+    }
+
+    if (m_inFunction)
+    {
+        const size_t itemIdx = m_relaxer.getItems().size();
+        if (result.m_hasReloc)
+        {
+            MirReference *relocRef = nullptr;
+            for (size_t i = 0; i < resolved.size() && !relocRef; ++i)
+            {
+                bool needsReloc = resolved[i].m_needsReloc ||
+                        (resolved[i].m_kind == ResolvedOperand::Kind::Memory && resolved[i].m_mem.m_needsReloc);
+                if (needsReloc && operands[i]->getType() == MirOperandType::Reference)
+                {
+                    relocRef = operands[i]->get<MirReference>();
+                }
+            }
+
+            if (relocRef)
+            {
+                m_pendingRelocs.push_back(
+                        { .m_itemIndex = itemIdx,
+                          .m_offsetInItem = result.m_isBranch ? 0 : result.m_relocOffset,
+                          .m_ref = relocRef,
+                          .m_type = result.m_isBranch ? TargetCodeRelocationType::BranchRel32
+                                                      : TargetCodeRelocationType::PCRel32 });
+            }
+        }
+
+        if (!bytes.empty())
+        {
+            m_relaxer.emitBytes(bytes);
+        }
+        return true;
     }
 
     if (result.m_hasReloc)

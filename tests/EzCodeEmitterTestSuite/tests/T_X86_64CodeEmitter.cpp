@@ -286,3 +286,66 @@ TEST_F(EzCodeEmitterTestSuite, TestCompareBranchFusionAndFallthroughElision)
         EXPECT_FALSE(has("JMP"));
     }
 }
+
+// Verifies X86_64CodeEmitter emits 2-byte rel8 short branches for intra-function JMP/Jcc
+// and records post-relaxation offsets for subsequent CALL relocations and block labels.
+TEST_F(EzCodeEmitterTestSuite, TestBranchRelaxerShortAndRelocOffsets)
+{
+    std::pmr::unordered_map<SectionType, CodeSection *> sections(getAllocator());
+    Helpers::ObjectFormat::CreateElfSections(sections, getAllocator());
+    CodeEmitterContext context(getDiagCollector(), sections, getAllocator());
+
+    X86_64CodeEmitter emitter;
+    emitter.setEncodingResolver([](const MirTargetInstructionDesc *desc) -> const EncodingDesc *
+                                { return findEncodingDesc(desc->getName()); });
+
+    MirBuilderContext *ctx = getBuilderCtx();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(getTypeTable()->_void(), {}, "relax_fn");
+    MirFunction *callee = fb.build(getTypeTable()->_void(), {}, "ext_callee");
+    MirBlockBuilder bb(ctx, fn);
+    MirBlock *targetBlk = bb.build(nullptr, "target_blk");
+
+    MirReference *blkRef = ob.buildRef(targetBlk);
+    MirReference *calleeRef = ob.buildRef(callee);
+
+    MirTargetInstructionDesc descJE("JE", 1);
+    MirTargetInstructionDesc descJMP("JMP", 2);
+    MirTargetInstructionDesc descCALL("CALL", 3);
+    MirTargetInstructionDesc descRET("RET", 4);
+
+    emitter.beginFunction(&context, fn);
+    MirOperand *jeOps[] = { blkRef };
+    emitter.emitInst(&descJE, jeOps);   // 2 bytes: 74 <disp8>
+    MirOperand *jmpOps[] = { blkRef };
+    emitter.emitInst(&descJMP, jmpOps); // 2 bytes: EB <disp8>
+    emitter.bindLabel(targetBlk->getId());
+    MirOperand *callOps[] = { calleeRef };
+    emitter.emitInst(&descCALL, callOps); // 5 bytes: E8 00 00 00 00 at offset 4
+    emitter.emitInst(&descRET, {});       // 1 byte: C3 at offset 9
+    emitter.endFunction(&context, fn);
+
+    CodeSection *textSec = sections[SectionType::Text];
+    textSec->finalize();
+
+    std::span<const uint8_t> code = textSec->getData();
+    ASSERT_EQ(code.size(), 10u);
+    EXPECT_EQ(code[0], 0x74); // JE rel8
+    EXPECT_EQ(code[1], 0x02); // skips 2-byte JMP
+    EXPECT_EQ(code[2], 0xEB); // JMP rel8
+    EXPECT_EQ(code[3], 0x00); // target immediately follows
+    EXPECT_EQ(code[4], 0xE8); // CALL rel32
+    EXPECT_EQ(code[9], 0xC3); // RET
+
+    // Verify CALL relocation was recorded at exact post-relaxation offset 4 (not pre-relaxation 11).
+    const auto &relocMap = context.getRelocations();
+    auto it = relocMap.find(textSec);
+    ASSERT_NE(it, relocMap.end());
+    ASSERT_EQ(it->second.size(), 1u);
+    EXPECT_EQ(it->second[0]->m_relocType, TargetCodeRelocationType::BranchRel32);
+    EXPECT_EQ(it->second[0]->m_address, 4u);
+}
