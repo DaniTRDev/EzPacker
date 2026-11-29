@@ -140,9 +140,13 @@ class BranchRelaxer
     /**
      * Performs iterative branch relaxation until fixed point convergence.
      * Generates exact byte-level output into outCode and records final label offsets.
+     * If outItemOffsets is non-null, populates m_items.size() + 1 final byte offsets
+     * (index i is the start offset of m_items[i], and the last element is outCode.size()).
      * Returns the total count of relaxed branches.
      */
-    size_t relaxAndResolve(std::vector<uint8_t> &outCode, std::unordered_map<MirId, uint64_t> &resolvedLabels);
+    size_t relaxAndResolve(std::vector<uint8_t> &outCode,
+                           std::unordered_map<MirId, uint64_t> &resolvedLabels,
+                           std::vector<uint64_t> *outItemOffsets = nullptr);
 
     /**
      * Returns all items currently in the stream.

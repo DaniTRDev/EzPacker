@@ -6,10 +6,44 @@
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
+#include "Operand/MirRegisterBank.h"
+#include "Descriptors/TargetDesc.h"
 #include "riscv64TargetInstructionTable.h"
 
 namespace EzTargets::RiscV64
 {
+
+void RiscV64RegisterAllocator::collectTargetReservedRegs(TargetDesc *targetDesc,
+                                                         std::pmr::unordered_set<MirRegisterRef> &reservedRegs) const
+{
+    if (!targetDesc)
+    {
+        return;
+    }
+
+    // RISC-V ABI permanently reserves x0 (zero, hardwired 0), x3 (gp), and x4 (tp).
+    for (MirRegisterBank *bank : targetDesc->getAvailableRegisterBanks())
+    {
+        if (!bank || bank->getName() != "GPR")
+        {
+            continue;
+        }
+        for (const auto &[clsName, regClass] : bank->getClasses())
+        {
+            if (!regClass)
+            {
+                continue;
+            }
+            for (const auto &[regName, regDesc] : regClass->getRegs())
+            {
+                if (regDesc && (regDesc->m_id == 0 || regDesc->m_id == 3 || regDesc->m_id == 4))
+                {
+                    reservedRegs.insert(MirRegisterRef::preg(regDesc));
+                }
+            }
+        }
+    }
+}
 
 /// True when instr is a dynamic allocation, which forces the function to use a frame pointer.
 bool RiscV64RegisterAllocator::isInstructionDAlloc(MirInstruction *instr)

@@ -25,7 +25,8 @@ void BranchRelaxer::emitJcc(ConditionCode cc, MirId targetLabelId)
 void BranchRelaxer::clear() { m_items.clear(); }
 
 size_t BranchRelaxer::relaxAndResolve(std::vector<uint8_t> &outCode,
-                                      std::unordered_map<MirId, uint64_t> &resolvedLabels)
+                                      std::unordered_map<MirId, uint64_t> &resolvedLabels,
+                                      std::vector<uint64_t> *outItemOffsets)
 {
     size_t relaxedCount = 0;
     bool changed = true;
@@ -77,7 +78,14 @@ size_t BranchRelaxer::relaxAndResolve(std::vector<uint8_t> &outCode,
                         relaxedCount++;
                     }
                 }
-                currentOffset += item.m_branch.getSize();
+                else if (!item.m_branch.m_isRelaxed)
+                {
+                    // Undefined/external target label must always use a relocatable near rel32 branch.
+                    item.m_branch.m_isRelaxed = true;
+                    changed = true;
+                    relaxedCount++;
+                }
+                currentOffset += branchLen;
             }
             else if (item.m_kind == StreamItemKind::RawData)
             {
@@ -88,9 +96,18 @@ size_t BranchRelaxer::relaxAndResolve(std::vector<uint8_t> &outCode,
 
     // Final offset computation
     resolvedLabels.clear();
+    if (outItemOffsets)
+    {
+        outItemOffsets->clear();
+        outItemOffsets->reserve(m_items.size() + 1);
+    }
     uint64_t currentOffset = 0;
     for (const auto &item : m_items)
     {
+        if (outItemOffsets)
+        {
+            outItemOffsets->push_back(currentOffset);
+        }
         switch (item.m_kind)
         {
             case StreamItemKind::RawData:
@@ -104,9 +121,14 @@ size_t BranchRelaxer::relaxAndResolve(std::vector<uint8_t> &outCode,
                 break;
         }
     }
+    if (outItemOffsets)
+    {
+        outItemOffsets->push_back(currentOffset);
+    }
 
     // Pass 3: Emit final linearized byte stream
     outCode.clear();
+    outCode.reserve(static_cast<size_t>(currentOffset));
     currentOffset = 0;
     for (const auto &item : m_items)
     {
@@ -121,10 +143,12 @@ size_t BranchRelaxer::relaxAndResolve(std::vector<uint8_t> &outCode,
                 break;
             case StreamItemKind::Branch:
             {
-                uint64_t targetOffset = resolvedLabels[item.m_branch.m_targetId];
                 size_t branchLen = item.m_branch.getSize();
                 uint64_t nextIp = currentOffset + branchLen;
-                int64_t disp = static_cast<int64_t>(targetOffset) - static_cast<int64_t>(nextIp);
+                auto it = resolvedLabels.find(item.m_branch.m_targetId);
+                int64_t disp = (it != resolvedLabels.end())
+                                       ? (static_cast<int64_t>(it->second) - static_cast<int64_t>(nextIp))
+                                       : 0;
 
                 if (!item.m_branch.m_isRelaxed)
                 {

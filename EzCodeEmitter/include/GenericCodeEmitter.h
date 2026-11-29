@@ -4,6 +4,7 @@
 #include "EzCodeEmitterCommon.h"
 #include "CodeEmitterContext.h"
 #include "Function/MirFunction.h"
+#include <limits>
 
 class MirOperand;
 class MirTargetInstructionDesc;
@@ -63,6 +64,18 @@ class GenericCodeEmitter
      * graph; implementations throw when the instruction cannot be encoded.
      */
     virtual void emitInst(const MirTargetInstructionDesc *desc, std::span<MirOperand *const> operands) = 0;
+
+    /**
+     * Returns an opaque position marker when the emitter buffers instructions until endFunction()
+     * (e.g. for branch relaxation), or UINT64_MAX when emitting directly into CodeSection.
+     */
+    virtual uint64_t getEmitMarker() const { return std::numeric_limits<uint64_t>::max(); }
+
+    /**
+     * After endFunction(), translates a marker returned by getEmitMarker() into its final byte
+     * offset relative to the start of the emitted function.
+     */
+    virtual uint64_t resolveEmitMarker(uint64_t marker) const { return marker; }
 };
 
 #endif // EZPACKER_GENERICCODEEMITTER_H

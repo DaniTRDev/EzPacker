@@ -31,12 +31,12 @@ struct MirTargetPeepholeMetrics
 /**
  * Target-level peephole optimization pass executing machine-specific and target-agnostic
  * simplifications after register allocation and frame lowering:
- *  - Machine and cross-class self-move elimination (`MOV %r, %r`)
+ *  - Machine and cross-class self-move elimination (`MOV %r, %r`, RISC-V `MV` / `ADDI64ri rd, rd, 0`)
  *  - Reciprocal move elimination (`MOV %r1, %r2; MOV %r2, %r1`)
- *  - Redundant adjacent fall-through branch/jump elimination
- *  - Zero-identity arithmetic elimination (`ADD %r, %r, 0`; `SUB %r, %r, 0`)
+ *  - Redundant adjacent fall-through jump elimination and conditional branch inversion over fallthrough (x86-64 and RISC-V)
+ *  - Zero-identity arithmetic elimination (`ADD %r, %r, 0`; `SUB %r, %r, 0`, preserving RISC-V `ADDI32ri`/`sext.w`)
  *  - Spill/reload forwarding and redundant memory access elimination
- *  - Intra-block dead register write elimination
+ *  - Intra-block dead register write elimination (including RISC-V flagless ALU and immediate producers)
  */
 class MirTargetPeepholePass : public IMirTransformPass
 {

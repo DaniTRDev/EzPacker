@@ -552,10 +552,13 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
                     bool seenPrologueInst = false;
                     bool emittedPrologueEnd = false;
+                    uint64_t prologueMarker = 0;
 
                     try
                     {
                         localEmitter->beginFunction(&localCtx, func);
+                        const bool deferredEmit =
+                                (localEmitter->getEmitMarker() != std::numeric_limits<uint64_t>::max());
 
                         for (MirBlock *block : func->getBlocks())
                         {
@@ -572,7 +575,8 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                                     continue;
                                 }
 
-                                const uint64_t instStartOffset = localText.getCurrentOffset();
+                                const uint64_t instStartOffset =
+                                        deferredEmit ? localEmitter->getEmitMarker() : localText.getCurrentOffset();
                                 const auto &ops = inst->getOperands();
                                 localEmitter->emitInst(
                                         inst->getTargetDesc(), std::span<MirOperand *const>(ops.data(), ops.size()));
@@ -582,7 +586,14 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                                     bool isPrologueEnd = false;
                                     if (inst->isPrologue())
                                     {
-                                        res.prologueSize = static_cast<uint32_t>(localText.getCurrentOffset());
+                                        if (deferredEmit)
+                                        {
+                                            prologueMarker = localEmitter->getEmitMarker();
+                                        }
+                                        else
+                                        {
+                                            res.prologueSize = static_cast<uint32_t>(localText.getCurrentOffset());
+                                        }
                                         seenPrologueInst = true;
                                     }
                                     else if (seenPrologueInst && !emittedPrologueEnd)
@@ -616,6 +627,18 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                         }
 
                         localEmitter->endFunction(&localCtx, func);
+
+                        if (deferredEmit && emitDebug)
+                        {
+                            if (seenPrologueInst)
+                            {
+                                res.prologueSize = static_cast<uint32_t>(localEmitter->resolveEmitMarker(prologueMarker));
+                            }
+                            for (auto &entry : res.rawLineEntries)
+                            {
+                                entry.relOffset = localEmitter->resolveEmitMarker(entry.relOffset);
+                            }
+                        }
                     }
                     catch (const std::exception &ex)
                     {
@@ -774,6 +797,8 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
             bool seenPrologueInst = false;
             bool emittedPrologueEnd = false;
             uint32_t prologueSize = 0;
+            uint64_t prologueMarker = 0;
+            const bool deferredEmit = (emitter->getEmitMarker() != std::numeric_limits<uint64_t>::max());
             std::vector<EzCore::Debug::DebugLineEntry> fnLineEntries;
 
             for (MirBlock *block : func->getBlocks())
@@ -792,7 +817,8 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                     }
                     if (inst->getTargetDesc())
                     {
-                        const uint64_t instStartOffset = textSection->getCurrentOffset();
+                        const uint64_t instStartOffset =
+                                deferredEmit ? emitter->getEmitMarker() : textSection->getCurrentOffset();
                         const auto &ops = inst->getOperands();
                         emitter->emitInst(inst->getTargetDesc(), std::span<MirOperand *const>(ops.data(), ops.size()));
 
@@ -801,7 +827,14 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                             bool isPrologueEnd = false;
                             if (inst->isPrologue())
                             {
-                                prologueSize = static_cast<uint32_t>(textSection->getCurrentOffset() - fnOffset);
+                                if (deferredEmit)
+                                {
+                                    prologueMarker = emitter->getEmitMarker();
+                                }
+                                else
+                                {
+                                    prologueSize = static_cast<uint32_t>(textSection->getCurrentOffset() - fnOffset);
+                                }
                                 seenPrologueInst = true;
                             }
                             else if (seenPrologueInst && !emittedPrologueEnd)
@@ -824,7 +857,7 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                                                     ? static_cast<uint32_t>(
                                                               srcRef->m_beginOffset - lr->m_beginOffset + 1)
                                                     : 1;
-                                    const uint64_t relOffset = instStartOffset - fnOffset;
+                                    const uint64_t relOffset = deferredEmit ? instStartOffset : (instStartOffset - fnOffset);
 
                                     if (fnLineEntries.empty())
                                     {
@@ -860,6 +893,18 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
             emitter->endFunction(&emitterCtx, func);
             uint64_t fnSize = textSection->getCurrentOffset() - fnOffset;
+
+            if (deferredEmit && emitDebug)
+            {
+                if (seenPrologueInst)
+                {
+                    prologueSize = static_cast<uint32_t>(emitter->resolveEmitMarker(prologueMarker));
+                }
+                for (auto &entry : fnLineEntries)
+                {
+                    entry.codeOffset = emitter->resolveEmitMarker(entry.codeOffset);
+                }
+            }
 
             if (emitDebug)
             {

@@ -25,6 +25,10 @@ class RiscV64RegisterAllocator : public MirRegisterAllocator
     RiscV64RegisterAllocator() = default;
     ~RiscV64RegisterAllocator() override = default;
 
+    /// Reserves RISC-V ABI non-allocatable GPRs: x0 (zero), x3 (gp), and x4 (tp).
+    void collectTargetReservedRegs(TargetDesc *targetDesc,
+                                   std::pmr::unordered_set<MirRegisterRef> &reservedRegs) const override;
+
   protected:
     /// Returns true when the instruction is a DALLOC that pins the frame pointer.
     bool isInstructionDAlloc(MirInstruction *instr) override;

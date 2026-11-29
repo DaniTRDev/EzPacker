@@ -3,10 +3,12 @@
 
 #include "EzTargetsX86_64Common.h"
 #include "GenericCodeEmitter.h"
+#include "BranchRelaxation/BranchRelaxer.h"
 #include "Encoding/X86_64EncodingDesc.h"
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Operand/MirOperands.h"
 #include <functional>
+#include <utility>
 #include <vector>
 
 namespace EzTargets::X86_64
@@ -69,6 +71,12 @@ class X86_64CodeEmitter : public GenericCodeEmitter
      */
     void setEncodingResolver(EncodingResolver resolver) { m_encodingResolver = std::move(resolver); }
 
+    /// Returns the current BranchRelaxer item index when emitting inside a function.
+    uint64_t getEmitMarker() const override;
+
+    /// Translates a previously recorded BranchRelaxer item index to its post-relaxation offset.
+    uint64_t resolveEmitMarker(uint64_t marker) const override;
+
   private:
     /**
      * Maps a physical register operand to its hardware encoding. The returned value is in
@@ -91,9 +99,22 @@ class X86_64CodeEmitter : public GenericCodeEmitter
                                std::vector<ResolvedOperand> &resolved) const;
 
   private:
+    struct PendingReloc
+    {
+        size_t m_itemIndex{ 0 };
+        size_t m_offsetInItem{ 0 };
+        MirReference *m_ref{ nullptr };
+        TargetCodeRelocationType m_type{ TargetCodeRelocationType::PCRel32 };
+    };
+
     CodeEmitterContext *m_ctx{ nullptr };  ///< Active emission context (labels/relocations/sections).
     MirFunction *m_currentFunc{ nullptr }; ///< Function currently being emitted, if any.
     EncodingResolver m_encodingResolver;   ///< Resolves instruction descriptors to encoding descriptors.
+    BranchRelaxer m_relaxer;               ///< Buffers intra-function code for rel8/rel32 branch relaxation.
+    std::vector<PendingReloc> m_pendingRelocs; ///< Relocations deferred until post-relaxation offsets are known.
+    std::vector<std::pair<size_t, MirReference *>> m_branchRefs; ///< Block refs for relaxable branches (fallback if external).
+    std::vector<uint64_t> m_finalItemOffsets; ///< Post-relaxation byte offsets per BranchRelaxer item.
+    bool m_inFunction{ false };            ///< True between beginFunction() and endFunction().
 };
 
 } // namespace EzTargets::X86_64

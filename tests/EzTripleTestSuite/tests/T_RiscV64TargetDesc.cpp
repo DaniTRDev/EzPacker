@@ -297,3 +297,47 @@ TEST_F(EzTripleTestSuite, TestRiscV64Vector256LegalizerQueries)
         EXPECT_TRUE(legalizerInfo->query(qStore).isLegal()) << vec256->getName();
     }
 }
+
+// Verifies RISC-V ELF .text uses 4-byte alignment and 0x00 padding (never x86 0x90 padding).
+TEST_F(EzTripleTestSuite, TestRiscV64ElfTextAlignmentAndPadByte)
+{
+    RiscV64TargetDesc target(getBuilderCtx());
+    target.initialize();
+
+    auto *binDesc = target.getElfBinaryDesc();
+    ASSERT_NE(binDesc, nullptr);
+    EXPECT_EQ(binDesc->getFunctionAlignment(), 4u);
+
+    auto *textSec = binDesc->getSection(SectionType::Text);
+    ASSERT_NE(textSec, nullptr);
+    EXPECT_EQ(textSec->getAlignment(), 4u);
+    EXPECT_EQ(textSec->getPadByte(), 0x00u);
+}
+
+// Verifies RISC-V register allocator permanently reserves x0 (zero), x3 (gp), and x4 (tp).
+TEST_F(EzTripleTestSuite, TestRiscV64ReservedRegistersZeroGpTp)
+{
+    RiscV64TargetDesc target(getBuilderCtx());
+    target.initialize();
+
+    auto *ra = target.getRegisterAllocator();
+    ASSERT_NE(ra, nullptr);
+
+    std::pmr::unordered_set<MirRegisterRef> reserved(std::pmr::get_default_resource());
+    ra->collectTargetReservedRegs(&target, reserved);
+
+    auto banks = target.getAvailableRegisterBanks();
+    ASSERT_FALSE(banks.empty());
+    MirRegisterBank *gprBank = banks[0];
+    ASSERT_NE(gprBank, nullptr);
+
+    for (const char *clsName : { "GPR64", "GPR32" })
+    {
+        MirRegisterClass *cls = gprBank->getClass(clsName);
+        ASSERT_NE(cls, nullptr) << clsName;
+        EXPECT_TRUE(reserved.contains(MirRegisterRef::preg(cls->getReg("zero")))) << clsName;
+        EXPECT_TRUE(reserved.contains(MirRegisterRef::preg(cls->getReg("gp")))) << clsName;
+        EXPECT_TRUE(reserved.contains(MirRegisterRef::preg(cls->getReg("tp")))) << clsName;
+        EXPECT_FALSE(reserved.contains(MirRegisterRef::preg(cls->getReg("t0")))) << clsName;
+    }
+}

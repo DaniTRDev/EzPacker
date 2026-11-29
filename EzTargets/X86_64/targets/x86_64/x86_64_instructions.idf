@@ -1048,6 +1048,110 @@ target_inst MOVZX64_16(GPR64:dst OUT, GPR16:src IN) {
     };
 };
 
+target_inst MOVSX32_8m(GPR32:dst OUT, Mem8:addr IN) {
+    MNEMONIC("movsbl");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movsx;
+        opcode: [0x0F, 0xBE];
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVSX32_16m(GPR32:dst OUT, Mem16:addr IN) {
+    MNEMONIC("movswl");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movsx;
+        opcode: [0x0F, 0xBF];
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVSX64_8m(GPR64:dst OUT, Mem8:addr IN) {
+    MNEMONIC("movsbq");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movsx;
+        opcode: [0x0F, 0xBE];
+        rex_w: true;
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVSX64_16m(GPR64:dst OUT, Mem16:addr IN) {
+    MNEMONIC("movswq");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movsx;
+        opcode: [0x0F, 0xBF];
+        rex_w: true;
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVSX64_32m(GPR64:dst OUT, Mem32:addr IN) {
+    MNEMONIC("movslq");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movsx;
+        opcode: [0x63];
+        rex_w: true;
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVZX32_8m(GPR32:dst OUT, Mem8:addr IN) {
+    MNEMONIC("movzbl");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movzx;
+        opcode: [0x0F, 0xB6];
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVZX32_16m(GPR32:dst OUT, Mem16:addr IN) {
+    MNEMONIC("movzwl");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movzx;
+        opcode: [0x0F, 0xB7];
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVZX64_8m(GPR64:dst OUT, Mem8:addr IN) {
+    MNEMONIC("movzbq");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movzx;
+        opcode: [0x0F, 0xB6];
+        rex_w: true;
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
+target_inst MOVZX64_16m(GPR64:dst OUT, Mem16:addr IN) {
+    MNEMONIC("movzwq");
+    FLAGS(ReadsMemory);
+    ENCODING {
+        form: movzx;
+        opcode: [0x0F, 0xB7];
+        rex_w: true;
+        operands { dst => reg; addr => rm_mem; };
+        size: dst;
+    };
+};
+
 target_inst LEA64r(GPR64:dst OUT, Mem64:addr IN) {
     MNEMONIC("leaq");
     ENCODING {

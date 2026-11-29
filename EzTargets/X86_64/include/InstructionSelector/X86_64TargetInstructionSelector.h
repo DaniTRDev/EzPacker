@@ -40,7 +40,7 @@ class X86_64TargetInstructionSelector : public x86_64InstructionSelector
     /// Lowers a CALL, collecting the callee reference and argument setup.
     bool selectCALL(MirBuilderContext *ctx, MirInstruction *inst);
 
-    /// Lowers a comparison into a CMP plus SETcc pair materializing the boolean result.
+    /// Lowers a comparison into a CMP (folding simm8/simm32 immediates) plus SETcc pair materializing the boolean result.
     bool selectCMP(MirBuilderContext *ctx, MirInstruction *inst);
 
     /// Lowers a LOAD into a target memory load, folding the address computation.
@@ -78,6 +78,9 @@ class X86_64TargetInstructionSelector : public x86_64InstructionSelector
 
     /// Lowers integer shift operations (SHL, SHR, SAR).
     bool selectSHIFT(MirBuilderContext *ctx, MirInstruction *inst);
+
+    /// Folds simm32 integer immediates (direct or from single-use MOV) into ADD/SUB/AND/OR/XOR.
+    bool trySelectAluImmFold(MirBuilderContext *ctx, MirInstruction *inst);
 
     /// Lowers integer subtract operation (SUB) when immediate exceeds simm32 or ISF fails.
     bool selectSUB(MirBuilderContext *ctx, MirInstruction *inst);

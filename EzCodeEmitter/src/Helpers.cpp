@@ -92,15 +92,17 @@ void CreateCoffSections(std::pmr::unordered_map<SectionType, CodeSection *> &sec
 // 2. Linux / BSD ELF Sections
 // =========================================================================
 void CreateElfSections(std::pmr::unordered_map<SectionType, CodeSection *> &sectionMap,
-                       std::pmr::memory_resource *alloc)
+                       std::pmr::memory_resource *alloc,
+                       size_t textAlignment,
+                       uint8_t textPadByte)
 {
     std::pmr::polymorphic_allocator<> allocator(alloc);
 
     // .text: Executable code
     auto *textSec = AllocateSection({ .m_readable = true, .m_writable = false, .m_executable = true },
                                     SectionType::Text,
-                                    16,
-                                    0x90, // NOP padding
+                                    textAlignment,
+                                    textPadByte,
                                     ".text",
                                     TargetEndianness::Little,
                                     allocator);

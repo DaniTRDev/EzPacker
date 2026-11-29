@@ -222,6 +222,11 @@ bool LinearScanStrategy::allocate(MirFunction *func,
         }
     }
 
+    if (regAllocator)
+    {
+        regAllocator->collectTargetReservedRegs(targetDesc, reservedRegs);
+    }
+
     // 2. Gather blocks and number instructions linearly.
     const auto &blocks = func->getBlocks();
     const size_t numBlocks = blocks.size();

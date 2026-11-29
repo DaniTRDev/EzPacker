@@ -286,3 +286,177 @@ TEST_F(EzCodeEmitterTestSuite, TestCompareBranchFusionAndFallthroughElision)
         EXPECT_FALSE(has("JMP"));
     }
 }
+
+// Verifies X86_64CodeEmitter emits 2-byte rel8 short branches for intra-function JMP/Jcc
+// and records post-relaxation offsets for subsequent CALL relocations and block labels.
+TEST_F(EzCodeEmitterTestSuite, TestBranchRelaxerShortAndRelocOffsets)
+{
+    std::pmr::unordered_map<SectionType, CodeSection *> sections(getAllocator());
+    Helpers::ObjectFormat::CreateElfSections(sections, getAllocator());
+    CodeEmitterContext context(getDiagCollector(), sections, getAllocator());
+
+    X86_64CodeEmitter emitter;
+    emitter.setEncodingResolver([](const MirTargetInstructionDesc *desc) -> const EncodingDesc *
+                                { return findEncodingDesc(desc->getName()); });
+
+    MirBuilderContext *ctx = getBuilderCtx();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(getTypeTable()->_void(), {}, "relax_fn");
+    MirFunction *callee = fb.build(getTypeTable()->_void(), {}, "ext_callee");
+    MirBlockBuilder bb(ctx, fn);
+    MirBlock *targetBlk = bb.build(nullptr, "target_blk");
+
+    MirReference *blkRef = ob.buildRef(targetBlk);
+    MirReference *calleeRef = ob.buildRef(callee);
+
+    MirTargetInstructionDesc descJE("JE", 1);
+    MirTargetInstructionDesc descJMP("JMP", 2);
+    MirTargetInstructionDesc descCALL("CALL", 3);
+    MirTargetInstructionDesc descRET("RET", 4);
+
+    emitter.beginFunction(&context, fn);
+    MirOperand *jeOps[] = { blkRef };
+    emitter.emitInst(&descJE, jeOps);   // 2 bytes: 74 <disp8>
+    MirOperand *jmpOps[] = { blkRef };
+    emitter.emitInst(&descJMP, jmpOps); // 2 bytes: EB <disp8>
+    emitter.bindLabel(targetBlk->getId());
+    MirOperand *callOps[] = { calleeRef };
+    emitter.emitInst(&descCALL, callOps); // 5 bytes: E8 00 00 00 00 at offset 4
+    emitter.emitInst(&descRET, {});       // 1 byte: C3 at offset 9
+    emitter.endFunction(&context, fn);
+
+    CodeSection *textSec = sections[SectionType::Text];
+    textSec->finalize();
+
+    std::span<const uint8_t> code = textSec->getData();
+    ASSERT_EQ(code.size(), 10u);
+    EXPECT_EQ(code[0], 0x74); // JE rel8
+    EXPECT_EQ(code[1], 0x02); // skips 2-byte JMP
+    EXPECT_EQ(code[2], 0xEB); // JMP rel8
+    EXPECT_EQ(code[3], 0x00); // target immediately follows
+    EXPECT_EQ(code[4], 0xE8); // CALL rel32
+    EXPECT_EQ(code[9], 0xC3); // RET
+
+    // Verify CALL relocation was recorded at exact post-relaxation offset 4 (not pre-relaxation 11).
+    const auto &relocMap = context.getRelocations();
+    auto it = relocMap.find(textSec);
+    ASSERT_NE(it, relocMap.end());
+    ASSERT_EQ(it->second.size(), 1u);
+    EXPECT_EQ(it->second[0]->m_relocType, TargetCodeRelocationType::BranchRel32);
+    EXPECT_EQ(it->second[0]->m_address, 4u);
+}
+
+// Verifies x86-64 immediate folding (XOR/CMP with single-use MOV -> XOR32ri/CMP32ri)
+// and single-use LOAD + ZEXT folding (-> MOVZX32_16m).
+TEST_F(EzCodeEmitterTestSuite, TestX86ImmFoldAndLoadZextFold)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+
+    auto *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    auto *gpr64 = target.getAvailableRegisterBanks()[0]->getClass("GPR64");
+    ASSERT_NE(gpr32, nullptr);
+    ASSERT_NE(gpr64, nullptr);
+
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(tt->i32(), {}, "x86_fold_test");
+    MirBlock *entry = fn->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirType *ptrI16 = tt->getPtr(tt->i16());
+    MirRegister *ptr = ob.buildVReg(ptrI16, "ptr");
+    ib.MOV(ptr, ob.buildPhysReg(ptrI16, 7, "rdi", gpr64));
+    MirRegister *ld = ob.buildVReg(tt->i16(), "ld");
+    ib.LOAD(ld, ptr);
+    MirRegister *zext = ob.buildVReg(tt->i32(), "zext");
+    ib.ZEXT(zext, ld);
+    MirRegister *cneg1 = ob.buildVReg(tt->i32(), "cneg1");
+    ib.MOV(cneg1, ob.buildInt(tt->i32(), FlexInt(static_cast<int64_t>(-1), 32)));
+    MirRegister *xored = ob.buildVReg(tt->i32(), "xored");
+    ib.XOR(xored, zext, cneg1);
+    ib.MOV(ob.buildPhysReg(tt->i32(), 0, "eax", gpr32), xored);
+    ib.RET();
+
+    ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+    std::vector<std::string> insts;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+        {
+            insts.emplace_back(inst->getTargetDesc()->getName());
+        }
+    }
+    auto has = [&](std::string_view n) { return std::find(insts.begin(), insts.end(), n) != insts.end(); };
+
+    EXPECT_TRUE(has("MOVZX32_16m"));
+    EXPECT_FALSE(has("LOAD16"));
+    EXPECT_FALSE(has("MOVZX32_16"));
+    EXPECT_TRUE(has("XOR32ri"));
+    EXPECT_FALSE(has("XOR32rr"));
+    EXPECT_FALSE(has("MOV32ri"));
+}
+
+// Verifies x86-64 selectCMP with an out-of-range imm64 on LHS (e.g. 0x100000000 < vreg)
+// swaps and materializes the imm64 cleanly instead of emitting unencodable CMP64rr(imm, reg).
+TEST_F(EzCodeEmitterTestSuite, TestX86SelectCmpImm64OnLhs)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+
+    auto *gpr64 = target.getAvailableRegisterBanks()[0]->getClass("GPR64");
+    auto *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    ASSERT_NE(gpr64, nullptr);
+    ASSERT_NE(gpr32, nullptr);
+
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(tt->i32(), {}, "x86_cmp_imm64_lhs");
+    MirBlock *entry = fn->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirRegister *x = ob.buildVReg(tt->i64(), "x");
+    ib.MOV(x, ob.buildPhysReg(tt->i64(), 7, "rdi", gpr64));
+    MirRegister *dst = ob.buildVReg(tt->i32(), "dst");
+    ib.CMP_SLT(dst, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(0x100000000LL), 64)), x);
+    ib.MOV(ob.buildPhysReg(tt->i32(), 0, "eax", gpr32), dst);
+    ib.RET();
+
+    ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+    bool hasMov64ri = false;
+    bool hasCmp64rr = false;
+    bool hasSetg = false;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+        {
+            std::string_view n(inst->getTargetDesc()->getName());
+            if (n == "MOV64ri")
+                hasMov64ri = true;
+            if (n == "CMP64rr")
+            {
+                hasCmp64rr = true;
+                ASSERT_GE(inst->getOperandCount(), 2u);
+                EXPECT_EQ(inst->getOperand(0)->getType(), MirOperandType::Register);
+                EXPECT_EQ(inst->getOperand(1)->getType(), MirOperandType::Register);
+            }
+            if (n == "SETG")
+                hasSetg = true;
+        }
+    }
+    EXPECT_TRUE(hasMov64ri);
+    EXPECT_TRUE(hasCmp64rr);
+    EXPECT_TRUE(hasSetg);
+}

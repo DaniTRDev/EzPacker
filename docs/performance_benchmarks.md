@@ -254,7 +254,47 @@ Building on Milestone 3 (`perf/riscv-movaddr-and-text-size`), backend lowering a
 
 ---
 
-## 11. Remaining Optimization Roadmap
+## 11. x86-64 & RISC-V 64 Code-Size Optimizations
+
+Building on Section 10 (`perf/code-size-x86-riscv`), both x86-64 and RISC-V 64 backends received targeted code-size optimizations across instruction selection, encoding, branch relaxation, ELF section alignment, and machine peephole passes:
+1. **RISC-V 64 `.text` Alignment & Reserved-Register Correctness (`RiscV64ElfBinaryDesc`, `RiscV64RegisterAllocator`)**: Aligned `.text` to 4 bytes with `0x00` padding instead of x86-style 16-byte `0x90` padding (`Helpers::ObjectFormat::CreateElfSections`), and reserved ABI non-allocatable GPRs (`x0`/`zero`, `x3`/`gp`, `x4`/`tp`) via `MirRegisterAllocator::collectTargetReservedRegs()`.
+2. **x86-64 `BranchRelaxer` Integration & Compact `simm8` Immediate Encoding (`X86_64CodeEmitter`, `X86_64TargetInstructionSelector`)**: Wired `BranchRelaxer` into `X86_64CodeEmitter` (with `getEmitMarker()`/`resolveEmitMarker()` for post-relaxation DWARF/relocation offsets) to emit 2-byte `rel8` short branches whenever in range; added `simm8` ALU/CMP encoding forms and `trySelectAluImmFold()` immediate folding.
+3. **RISC-V 64 Compare-and-Branch Fusion, `simm12` Immediate Folding & Load-Extension Folding (`RiscV64TargetInstructionSelector`)**: Fused integer comparisons feeding `BR_COND` into single `BEQ`/`BNE`/`BLT`/`BGE`/`BLTU`/`BGEU` instructions, folded `simm12` immediates via `trySelectAluImmFold()`, and folded single-use `ZEXT`/`SEXT` chains into narrowing loads (`LBU`/`LHU`/`LWU`/`LB`/`LH`/`LW`).
+4. **Cross-Target Machine Peephole Extensions (`MirTargetPeepholePass`)**: Extended self-move (`MV` / `ADDI64ri rd, rd, 0`), dead-write (RISC-V flagless ALU and immediate producers), and conditional branch-inversion-over-fallthrough elimination across both x86-64 and RISC-V 64.
+
+### Measured Results: `ezc` vs `gcc 13.3.0` vs `clang-17`
+
+- **Workload**: `examples/mega_stress.c` (`3,623 LOC`, `148 functions`).
+- **Environment**: Release build, 1 warmup + 5 timed runs (median).
+
+#### `x86_64-linux-gnu`
+| Compiler & Flags | Median (ms) | KLOC/s | Peak RSS (KB) | `.text` (B) | Notes |
+|---|---:|---:|---:|---:|---|
+| `ezc -O0 -j 2` | `95.00` | `38.14` | `37,892` | `28,247` | Down from `31,281 B` (`-9.7%`) |
+| `ezc -O2 -j 1` | `127.92` | `28.32` | `36,564` | `12,011` | Single-threaded `-O2` |
+| `ezc -O2 -j 2` | **`96.52`** | **`37.54`** | `37,312` | **`12,011`** | Down from `13,887 B` (`-13.5%`); **3.33x faster than `gcc -O2`**, **2.76x faster than `clang-17 -O2`** |
+| `gcc 13.3.0 -O2` | `321.45` | `11.27` | `33,748` | `9,863` | Local GCC baseline |
+| `clang-17 -O2` | `266.37` | `13.60` | `87,344` | `9,615` | Local Clang/LLVM baseline |
+
+#### `riscv64-linux-gnu`
+| Compiler & Flags | Median (ms) | KLOC/s | Peak RSS (KB) | `.text` (B) | Notes |
+|---|---:|---:|---:|---:|---|
+| `ezc rv64 -O0 -j 2` | `95.04` | `38.12` | `38,992` | `32,028` | Down from `34,760 B` (`-7.9%`) |
+| `ezc rv64 -O2 -j 2` | **`104.44`** | **`34.69`** | `38,176` | **`13,176`** | Down from `19,116 B` (`-31.1%`); **2.40x faster than `clang-17 rv64 -O2`**, gap vs Clang cut by **65.7%** |
+| `ezc rv64 -O2 +zba..zbs -j 2` | **`101.06`** | **`35.85`** | `38,044` | **`12,316`** | Down from `17,800 B` (`-30.8%`); **2.44x faster than `clang-17 rv64 -O2 +zba..zbs`**, gap vs Clang cut by **69.0%** |
+| `clang-17 rv64 -O2` | `250.96` | `14.44` | `91,240` | `10,076` | Local Clang/LLVM baseline |
+| `clang-17 rv64 -O2 +zba..zbs` | `246.18` | `14.72` | `91,136` | `9,848` | Local Clang/LLVM Bitmanip baseline |
+
+#### Parallel Determinism Verification (`-j 1 == -j 2 == -j 4`)
+| Target & Flags | Object SHA-256 |
+|---|---|
+| `x86_64-linux-gnu -O2` | `d3d12cc12f701934c871b27bab258d1238013da60cf8bbb0bd0ccdb03805fe4b` |
+| `riscv64-linux-gnu -O2` | `5bce0e51a531e901b9a9ecc8ad4f588e3261e59edcee1148f77c5850c1fa3097` |
+| `riscv64-linux-gnu -O2 +zba..zbs` | `a030f6f120ede63b385d6a7970e1f7a8a6d2e55d4e676b9527034e71f8045586` |
+
+---
+
+## 12. Remaining Optimization Roadmap
 
 Completed in Milestone 1:
 - **Sparse Bitset Liveness (`FunctionLivenessData` + backward worklist)** — implemented in `LivenessAnalysisPass`.
@@ -277,6 +317,12 @@ Completed in `perf/riscv-movaddr-and-text-size`:
 - **RISC-V 64 `MOV_ADDR`, Shift, Unary & Immediate-Fallback Lowering** — implemented in `RiscV64TargetInstructionSelector`.
 - **x86-64 Compare-and-Branch Fusion, Fallthrough Elision/Inversion & `XOR32zero`/`XOR64zero`** — implemented in `X86_64TargetInstructionSelector` and `X86_64InstructionEncoder`.
 - **Cross-Class Self-Move & Intra-Block Dead-Write Elimination** — implemented in `MirTargetPeepholePass`.
+
+Completed in `perf/code-size-x86-riscv`:
+- **RISC-V 64 4-Byte `.text` Alignment & Reserved-Register Enforcement** — implemented in `RiscV64ElfBinaryDesc`, `Helpers::ObjectFormat::CreateElfSections`, and `RiscV64RegisterAllocator`.
+- **x86-64 `BranchRelaxer` Short-Branch (`rel8`) Emission & `simm8`/ALU Immediate Folding** — implemented in `X86_64CodeEmitter`, `BranchRelaxer`, and `X86_64TargetInstructionSelector`.
+- **RISC-V 64 Compare-and-Branch Fusion, `simm12` Immediate Folding & Load-Extension Folding** — implemented in `RiscV64TargetInstructionSelector`.
+- **Cross-Target Machine Peephole Extensions (RISC-V Self-Move, Dead-Write & Fallthrough Branch Inversion)** — implemented in `MirTargetPeepholePass`.
 
 Remaining future work:
 1. **Middle-End & Backend Code-Size / Loop Optimizations**: Native aggregate SROA (`FE-01`), live-range splitting across control-flow edges, and cross-block store/load elimination to close the remaining `.text` gap vs `gcc -O2`.
