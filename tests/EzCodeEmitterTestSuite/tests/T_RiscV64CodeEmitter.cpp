@@ -14,6 +14,7 @@
 #include "Instruction/MirInstructionBuilder.h"
 #include "AbiLowerer/MirAbiLowererPass.h"
 #include "Legalizer/MirLegalizerPass.h"
+#include "InstructionSelector/MirInstructionSelector.h"
 #include "InstructionSelector/MirInstructionSelectorPass.h"
 #include "RegisterAllocator/MirRegisterAllocatorPass.h"
 #include "MirPasses/MirPassManager.h"
@@ -683,4 +684,72 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64MovAddrShiftUnaryAndImmFallback)
     EXPECT_TRUE(hasInst("SUB64rr"));
     EXPECT_TRUE(hasInst("XORI64ri"));
     EXPECT_TRUE(hasInst("ADDI64ri"));
+}
+
+// Verifies RISC-V compare-and-branch fusion (with fallthrough JAL elision / inversion),
+// simm12 immediate ALU folding, and single-use LOAD + ZEXT/SEXT folding into LHU/LH.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64CompareBranchSimm12AndLoadExtFold)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    RiscV64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getDefaultCallingConv());
+
+    auto *gpr64 = target.getAvailableRegisterBanks()[0]->getClass("GPR64");
+    ASSERT_NE(gpr64, nullptr);
+
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(tt->i64(), {}, "rv64_opt_test");
+    MirBlock *entry = fn->getEntryPoint();
+    MirBlockBuilder bb(ctx, fn);
+    MirBlock *trueBlk = bb.build(nullptr, "true_next");
+    MirBlock *falseBlk = bb.build(nullptr, "false_far");
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirType *ptrI16 = tt->getPtr(tt->i16());
+    MirRegister *p = ob.buildVReg(ptrI16, "p");
+    ib.MOV(p, ob.buildPhysReg(ptrI16, 10, "a0", gpr64));
+    MirRegister *ld = ob.buildVReg(tt->i16(), "ld");
+    ib.LOAD(ld, p);
+    MirRegister *zext = ob.buildVReg(tt->i64(), "zext");
+    ib.ZEXT(zext, ld);
+    MirRegister *c = ob.buildVReg(tt->i64(), "c");
+    ib.MOV(c, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(7), 64)));
+    MirRegister *xored = ob.buildVReg(tt->i64(), "xored");
+    ib.XOR(xored, zext, c);
+    MirRegister *b = ob.buildVReg(tt->i64(), "b");
+    ib.MOV(b, ob.buildPhysReg(tt->i64(), 11, "a1", gpr64));
+    MirRegister *cmp = ob.buildVReg(tt->i64(), "cmp");
+    ib.CMP_SLT(cmp, xored, b);
+    ib.BR_COND(cmp, ob.buildRef(trueBlk), ob.buildRef(falseBlk));
+
+    MirInstructionBuilder ibT(ctx, trueBlk, InsertionType::Append);
+    ibT.RET();
+    MirInstructionBuilder ibF(ctx, falseBlk, InsertionType::Append);
+    ibF.RET();
+
+    ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+    std::vector<std::string> entryInsts;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+        {
+            entryInsts.emplace_back(inst->getTargetDesc()->getName());
+        }
+    }
+    auto has = [&](std::string_view n)
+    { return std::find(entryInsts.begin(), entryInsts.end(), n) != entryInsts.end(); };
+
+    EXPECT_TRUE(has("LHU"));
+    EXPECT_FALSE(has("SLLI64ri"));
+    EXPECT_FALSE(has("SRLI64ri"));
+    EXPECT_TRUE(has("XORI64ri"));
+    EXPECT_FALSE(has("XOR64rr"));
+    // trueBlk is nextBlock -> inverted BGE to falseBlk with no trailing JAL!
+    EXPECT_TRUE(has("BGE"));
+    EXPECT_FALSE(has("SLT64rr"));
+    EXPECT_FALSE(has("JAL"));
 }

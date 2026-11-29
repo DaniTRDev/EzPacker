@@ -41,6 +41,7 @@ class RiscV64TargetInstructionSelector : public riscv64InstructionSelector
     bool selectSEXT(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects sign-extension (including Zbb `sext.b`/`sext.h`).
     bool selectSELECT(MirBuilderContext *ctx, MirInstruction *inst);     ///< Selects conditional select (scalar and RVV).
     bool trySelectBitmanip(MirBuilderContext *ctx, MirInstruction *inst); ///< Attempts Zba/Zbb/Zbs instruction selection when enabled.
+    bool trySelectAluImmFold(MirBuilderContext *ctx, MirInstruction *inst); ///< Folds simm12 immediates (direct or single-use MOV) into ADDI/ANDI/ORI/XORI.
     bool selectRET(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectFCMP(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectShift(MirBuilderContext *ctx, MirInstruction *inst);      ///< Selects 32/64-bit integer shifts (`SHL`/`SHR`/`SAR`) in immediate or register form.
