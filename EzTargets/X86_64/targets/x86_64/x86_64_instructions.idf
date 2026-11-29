@@ -448,6 +448,28 @@ target_inst XOR64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
     };
 };
 
+target_inst XOR32zero(GPR32:dst OUT) {
+    MNEMONIC("xorl");
+    FLAGS(WritesCPUFlags);
+    ENCODING {
+        form: rr;
+        opcode: [0x31];
+        rex_w: false;
+        operands { dst => reg; dst => rm_reg; };
+    };
+};
+
+target_inst XOR64zero(GPR64:dst OUT) {
+    MNEMONIC("xorl");
+    FLAGS(WritesCPUFlags);
+    ENCODING {
+        form: rr;
+        opcode: [0x31];
+        rex_w: false;
+        operands { dst => reg; dst => rm_reg; };
+    };
+};
+
 target_inst SHL32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
     MNEMONIC("shll");
     ENCODING {

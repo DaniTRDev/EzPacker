@@ -18,23 +18,25 @@ struct MirTargetPeepholeMetrics
     size_t m_spillReloadsForwarded{ 0 };
     size_t m_redundantLoadsEliminated{ 0 };
     size_t m_deadStoresEliminated{ 0 };
+    size_t m_deadWritesEliminated{ 0 }; ///< Number of intra-block dead register writes eliminated.
 
     [[nodiscard]] size_t totalEliminated() const
     {
         return m_selfMovesEliminated + m_reciprocalMovesEliminated + m_redundantJumpsEliminated +
                m_zeroIdentitiesEliminated + m_spillReloadsForwarded + m_redundantLoadsEliminated +
-               m_deadStoresEliminated;
+               m_deadStoresEliminated + m_deadWritesEliminated;
     }
 };
 
 /**
  * Target-level peephole optimization pass executing machine-specific and target-agnostic
  * simplifications after register allocation and frame lowering:
- *  - Machine self-move elimination (MOV %r, %r)
- *  - Reciprocal move elimination (MOV %r1, %r2; MOV %r2, %r1)
+ *  - Machine and cross-class self-move elimination (`MOV %r, %r`)
+ *  - Reciprocal move elimination (`MOV %r1, %r2; MOV %r2, %r1`)
  *  - Redundant adjacent fall-through branch/jump elimination
- *  - Zero-identity arithmetic elimination (ADD %r, %r, 0; SUB %r, %r, 0)
+ *  - Zero-identity arithmetic elimination (`ADD %r, %r, 0`; `SUB %r, %r, 0`)
  *  - Spill/reload forwarding and redundant memory access elimination
+ *  - Intra-block dead register write elimination
  */
 class MirTargetPeepholePass : public IMirTransformPass
 {
@@ -63,6 +65,8 @@ class MirTargetPeepholePass : public IMirTransformPass
     bool tryEliminateAdjacentJump(class MirInstruction *inst, class MirBlock *block);
     bool tryEliminateZeroIdentity(class MirInstruction *inst, class MirBlock *block);
     bool tryOptimizeMemoryAccesses(class MirInstruction *inst, class MirBlock *block);
+    /// Eliminates intra-block dead register writes overwritten before any intervening read.
+    bool tryEliminateDeadWrite(class MirInstruction *inst, class MirBlock *block);
 
     class MirBuilderContext *m_ctx;
     class TargetDesc *m_targetDesc;

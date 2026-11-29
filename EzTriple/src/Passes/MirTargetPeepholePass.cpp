@@ -10,12 +10,91 @@
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
+#include "Operand/MirRegisterBank.h"
+#include "Operand/MirRegisterClass.h"
 #include "Printer/MirPrinter.h"
 #include <algorithm>
 #include <format>
+#include <string_view>
 
 namespace
 {
+
+enum class RegBankKind : uint8_t
+{
+    Unknown = 0,
+    GPR,
+    FPR,
+    VR
+};
+
+RegBankKind classifyRegBank(const MirRegisterClass *cls)
+{
+    if (!cls)
+    {
+        return RegBankKind::Unknown;
+    }
+    const char *name = cls->getName();
+    if (!name)
+    {
+        return RegBankKind::Unknown;
+    }
+    std::string_view sv(name);
+    if (sv.find("GPR") != std::string_view::npos)
+    {
+        return RegBankKind::GPR;
+    }
+    if (sv.find("FPR") != std::string_view::npos)
+    {
+        return RegBankKind::FPR;
+    }
+    if (sv.find("VR") != std::string_view::npos)
+    {
+        return RegBankKind::VR;
+    }
+    return RegBankKind::Unknown;
+}
+
+bool sameRegBank(const MirRegisterClass *c1, const MirRegisterClass *c2)
+{
+    if (c1 == c2)
+    {
+        return c1 != nullptr;
+    }
+    if (!c1 || !c2)
+    {
+        return false;
+    }
+    if (c1->getBank() && c2->getBank())
+    {
+        return c1->getBank() == c2->getBank();
+    }
+    RegBankKind b1 = classifyRegBank(c1);
+    RegBankKind b2 = classifyRegBank(c2);
+    return b1 != RegBankKind::Unknown && b1 == b2;
+}
+
+size_t registerClassWidthBits(const MirRegisterClass *cls)
+{
+    if (!cls || !cls->getName())
+    {
+        return 64;
+    }
+    std::string_view sv(cls->getName());
+    if (sv.ends_with("256"))
+        return 256;
+    if (sv.ends_with("128"))
+        return 128;
+    if (sv.ends_with("64"))
+        return 64;
+    if (sv.ends_with("32"))
+        return 32;
+    if (sv.ends_with("16"))
+        return 16;
+    if (sv.ends_with("8"))
+        return 8;
+    return 64;
+}
 
 bool isMoveInstruction(MirInstruction *inst, MirRegisterRef &dst, MirRegisterRef &src)
 {
@@ -316,6 +395,12 @@ bool MirTargetPeepholePass::optimizeBlock(MirBlock *block)
             changed = true;
             continue;
         }
+
+        if (tryEliminateDeadWrite(inst, block))
+        {
+            changed = true;
+            continue;
+        }
     }
 
     return changed;
@@ -325,7 +410,32 @@ bool MirTargetPeepholePass::tryEliminateSelfMove(MirInstruction *inst, MirBlock 
 {
     (void)block;
     MirRegisterRef dst, src;
-    if (isMoveInstruction(inst, dst, src) && dst == src)
+    if (!isMoveInstruction(inst, dst, src))
+    {
+        return false;
+    }
+
+    // Preserve x86-64 MOV32rr whenever it may perform 32->64 zero-extension
+    // (e.g. dst/src class mismatch or dst operand has >32-bit MirType like ZEXT i32->i64).
+    if (inst->getTargetDesc() && inst->getTargetDesc()->getName() &&
+        std::string_view(inst->getTargetDesc()->getName()) == "MOV32rr")
+    {
+        MirOperand *op0 = inst->getOperand(0);
+        bool dstIsWide = (op0 && op0->getMirType() && op0->getMirType()->getTotalSizeInBits() > 32);
+        if (dst.getClass() != src.getClass() || dstIsWide)
+        {
+            return false;
+        }
+    }
+
+    bool isSelfMove = (dst == src);
+    if (!isSelfMove && dst.isPhysical() && src.isPhysical() && dst.getId() == src.getId() &&
+        sameRegBank(dst.getClass(), src.getClass()))
+    {
+        isSelfMove = true;
+    }
+
+    if (isSelfMove)
     {
         MirInstructionBuilder(m_ctx, inst, InsertionType::InsertBefore).erase(inst);
         m_metrics.m_selfMovesEliminated++;
@@ -379,41 +489,67 @@ bool MirTargetPeepholePass::tryEliminateReciprocalMove(MirInstruction *inst, Mir
 
 bool MirTargetPeepholePass::tryEliminateAdjacentJump(MirInstruction *inst, MirBlock *block)
 {
-    if (!block || !block->getNext())
+    if (!block || !block->getNext() || !inst || inst->getNext() != nullptr)
     {
         return false;
     }
 
-    bool isBranch = (inst->getOpCode() == MirInstructionOpCode::JMP) ||
-                    (inst->getTargetDesc() &&
-                     (inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::IsBranch));
-    bool isTerminator = (inst->getOpCode() == MirInstructionOpCode::JMP) ||
-                        (inst->getTargetDesc() &&
-                         (inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::IsTerminator));
+    bool isGenericJmp = (inst->getOpCode() == MirInstructionOpCode::JMP);
+    MirInstructionFlags tFlags = inst->getTargetDesc() ? inst->getTargetDesc()->getTargetFlags() : MirInstructionFlags::None;
+    bool isTargetBranch = (inst->getTargetDesc() != nullptr) &&
+                          (tFlags & MirInstructionFlags::IsBranch);
 
-    if (!isBranch && !isTerminator)
+    if (!isGenericJmp && !isTargetBranch)
     {
         return false;
     }
 
-    if (inst->getTargetDesc() &&
-        (inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::ReadsCPUFlags))
+    // Never eliminate conditional branches (x86 Jcc reads CPU flags; RISC-V Bcc has 3 operands).
+    if (tFlags & MirInstructionFlags::ReadsCPUFlags)
     {
         return false;
     }
 
-    for (size_t i = 0; i < inst->getOperandCount(); ++i)
+    MirReference *targetRef = nullptr;
+    if (isGenericJmp || inst->getOperandCount() == 1)
     {
-        MirOperand *op = inst->getOperand(i);
-        if (op && op->isOfType<MirReference>())
+        if (inst->getOperandCount() == 1 && inst->getOperand(0) && inst->getOperand(0)->isOfType<MirReference>())
         {
-            auto *ref = op->get<MirReference>();
-            if (ref->isBlock() && ref->getRefId() == block->getNext()->getId())
+            targetRef = inst->getOperand(0)->get<MirReference>();
+        }
+    }
+    else if (inst->getOperandCount() == 2)
+    {
+        // RISC-V unconditional jump: JAL zero, target
+        MirOperand *op0 = inst->getOperand(0);
+        MirOperand *op1 = inst->getOperand(1);
+        if (op0 && op0->isOfType<MirRegister>() && op1 && op1->isOfType<MirReference>())
+        {
+            auto *reg = op0->get<MirRegister>();
+            if (reg->isPhysical() && reg->getRegId() == 0 && reg->getName() == "zero")
             {
-                MirInstructionBuilder(m_ctx, inst, InsertionType::InsertBefore).erase(inst);
-                m_metrics.m_redundantJumpsEliminated++;
-                return true;
+                targetRef = op1->get<MirReference>();
             }
+        }
+    }
+
+    if (!targetRef || !targetRef->isBlock())
+    {
+        return false;
+    }
+
+    // Walk through immediately following empty blocks to catch jumps to the next fallthrough address.
+    for (MirBlock *fallthrough = block->getNext(); fallthrough != nullptr; fallthrough = fallthrough->getNext())
+    {
+        if (fallthrough->getId() == targetRef->getRefId())
+        {
+            MirInstructionBuilder(m_ctx, inst, InsertionType::InsertBefore).erase(inst);
+            m_metrics.m_redundantJumpsEliminated++;
+            return true;
+        }
+        if (!fallthrough->getInstructions().empty())
+        {
+            break;
         }
     }
 
@@ -618,6 +754,160 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
             if (writesMem || isCall)
             {
                 break;
+            }
+        }
+    }
+
+    return false;
+}
+
+bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock *block)
+{
+    (void)block;
+    if (!inst || inst->isPrologue() || inst->getOperandCount() < 1)
+    {
+        return false;
+    }
+
+    // Only consider pure, side-effect-free MOV / immediate-load instructions that do not touch memory or flags.
+    // Note: generic TARGET_INST carries HasSideEffect as a conservative placeholder, so when a
+    // target descriptor is present we query its exact target flags directly.
+    MirInstructionFlags flags = inst->getTargetDesc()
+                                        ? inst->getTargetDesc()->getTargetFlags()
+                                        : inst->getFlags();
+    constexpr MirInstructionFlags forbiddenFlags =
+            MirInstructionFlags::ReadsMemory | MirInstructionFlags::WritesMemory |
+            MirInstructionFlags::IsCall | MirInstructionFlags::IsBranch |
+            MirInstructionFlags::IsTerminator | MirInstructionFlags::IsReturn |
+            MirInstructionFlags::ReadsCPUFlags | MirInstructionFlags::WritesCPUFlags |
+            MirInstructionFlags::HasSideEffect;
+    if (flags & forbiddenFlags)
+    {
+        return false;
+    }
+
+    bool isPureMoveOrImm = (inst->getOpCode() == MirInstructionOpCode::MOV) ||
+                           (flags & MirInstructionFlags::IsMove);
+    if (!isPureMoveOrImm && inst->getTargetDesc() && inst->getTargetDesc()->getName())
+    {
+        std::string_view name(inst->getTargetDesc()->getName());
+        if (name == "MOV8ri" || name == "MOV16ri" || name == "MOV32ri" || name == "MOV64ri")
+        {
+            isPureMoveOrImm = true;
+        }
+    }
+    if (!isPureMoveOrImm)
+    {
+        return false;
+    }
+
+    // Must not contain any memory operands.
+    for (size_t i = 0; i < inst->getOperandCount(); ++i)
+    {
+        MirOperand *op = inst->getOperand(i);
+        if (op && op->isOfType<MirMemory>())
+        {
+            return false;
+        }
+    }
+
+    MirOperand *op0 = inst->getOperand(0);
+    if (!op0 || !op0->isOfType<MirRegister>())
+    {
+        return false;
+    }
+    MirRegister *dstMirReg = op0->get<MirRegister>();
+    if (!dstMirReg || !dstMirReg->isPhysical())
+    {
+        return false;
+    }
+
+    // Never eliminate writes to stack/frame pointer or hardwired zero.
+    std::string_view regName = dstMirReg->getName();
+    if (regName == "rsp" || regName == "rbp" || regName == "sp" || regName == "s0" || regName == "fp" ||
+        regName == "zero")
+    {
+        return false;
+    }
+
+    MirRegisterRef dstRef = dstMirReg->getRef();
+    const size_t dstId = dstRef.getId();
+    const MirRegisterClass *dstCls = dstRef.getClass();
+    const size_t dstWidth = registerClassWidthBits(dstCls);
+
+    std::pmr::vector<MirRegisterRef> uses(m_ctx->getGlobalAllocator());
+    std::pmr::vector<MirRegisterRef> defs(m_ctx->getGlobalAllocator());
+
+    for (MirInstruction *cur = inst->getNext(); cur != nullptr; cur = cur->getNext())
+    {
+        MirInstructionFlags curFlags = cur->getTargetDesc()
+                                               ? cur->getTargetDesc()->getTargetFlags()
+                                               : cur->getFlags();
+
+        // Stop at control-flow, call, side-effect, or architectural implicit-use barriers
+        // (e.g. x86-64 variable shifts reading %cl, DIV/IDIV/CQO/CDQ reading %eax/%edx).
+        bool hasImplicitRegUse = false;
+        if (cur->getTargetDesc() && cur->getTargetDesc()->getName())
+        {
+            std::string_view curName(cur->getTargetDesc()->getName());
+            if (curName == "IDIV32r" || curName == "IDIV64r" ||
+                curName == "DIV32r" || curName == "DIV64r" ||
+                curName == "MUL32r" || curName == "MUL64r" ||
+                curName == "IMUL32r" || curName == "IMUL64r" ||
+                curName == "SHL32rCL" || curName == "SHL64rCL" ||
+                curName == "SHR32rCL" || curName == "SHR64rCL" ||
+                curName == "SAR32rCL" || curName == "SAR64rCL" ||
+                curName == "CDQ" || curName == "CQO" || curName == "CWD" ||
+                curName == "CBW" || curName == "CWDE" || curName == "CDQE" ||
+                curName == "SYSCALL" || curName == "CPUID" || curName == "RDTSC")
+            {
+                hasImplicitRegUse = true;
+            }
+        }
+
+        bool isBarrier = hasImplicitRegUse ||
+                         (cur->getOpCode() == MirInstructionOpCode::CALL ||
+                          cur->getOpCode() == MirInstructionOpCode::RET ||
+                          cur->getOpCode() == MirInstructionOpCode::JMP ||
+                          cur->getOpCode() == MirInstructionOpCode::BR_COND) ||
+                         (curFlags & (MirInstructionFlags::IsCall | MirInstructionFlags::IsBranch |
+                                      MirInstructionFlags::IsTerminator | MirInstructionFlags::IsReturn |
+                                      MirInstructionFlags::HasSideEffect));
+        if (isBarrier)
+        {
+            break;
+        }
+
+        // Check reads BEFORE writes: if cur reads any aliasing register (conservatively
+        // matching null-class register refs as well), inst is live.
+        uses.clear();
+        cur->getUsedRegisters(uses);
+        for (const auto &u : uses)
+        {
+            if (u.isPhysical() && u.getId() == dstId &&
+                (!u.getClass() || !dstCls || sameRegBank(u.getClass(), dstCls)))
+            {
+                return false;
+            }
+        }
+
+        // Conditional writes (e.g. CMOVcc) do not unconditionally overwrite dst.
+        if (curFlags & MirInstructionFlags::ReadsCPUFlags)
+        {
+            continue;
+        }
+
+        // Check if cur unconditionally overwrites dst with equal-or-wider width.
+        defs.clear();
+        cur->getDefinedRegisters(defs);
+        for (const auto &d : defs)
+        {
+            if (d.isPhysical() && d.getId() == dstId && sameRegBank(d.getClass(), dstCls) &&
+                registerClassWidthBits(d.getClass()) >= dstWidth)
+            {
+                MirInstructionBuilder(m_ctx, inst, InsertionType::InsertBefore).erase(inst);
+                m_metrics.m_deadWritesEliminated++;
+                return true;
             }
         }
     }

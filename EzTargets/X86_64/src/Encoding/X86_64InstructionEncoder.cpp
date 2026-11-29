@@ -321,6 +321,15 @@ bool encodeModRMForm(const EncodingDesc &desc,
     const bool useSse = desc.m_hasSseVariant && regOp->m_isFpr;
 
     uint8_t sizeBytes = resolveSize(desc, operands);
+    // Force 32-bit encoding for XOR32zero/XOR64zero (self-xor idiom) so i1/i8/i16 operands
+    // always emit 2-byte `xorl %r32, %r32` (31 c0 / 45 31 c0) and zero-extend the full 64-bit GPR.
+    const bool isSelfXor32 = !useSse && desc.m_form == EncForm::Rr && desc.m_opcodeLen == 1 &&
+                             desc.m_opcode[0] == 0x31 && desc.m_rexW == 0 && desc.m_operandCount == 2 &&
+                             desc.m_operands[0].m_operandIndex == desc.m_operands[1].m_operandIndex;
+    if (isSelfXor32)
+    {
+        sizeBytes = 4;
+    }
     Rex rex;
     rex.r = extBit(regOp->m_reg);
     rex.w = useSse ? false : rexWanted(desc.m_rexW, sizeBytes);
@@ -336,9 +345,9 @@ bool encodeModRMForm(const EncodingDesc &desc,
     }
 
     // Byte registers SPL/BPL/SIL/DIL (encoding low nibble >= 4) need a REX prefix to be addressable.
-    bool forceRex =
-            (sizeBytes == 1 && (low4(regOp->m_reg) >= 4 || (!rmIsMemory && low4(rmOp->m_reg) >= 4))) ||
-            (!rmIsMemory && rmOp->m_sizeBytes == 1 && low4(rmOp->m_reg) >= 4);
+    bool forceRex = !isSelfXor32 &&
+            ((sizeBytes == 1 && (low4(regOp->m_reg) >= 4 || (!rmIsMemory && low4(rmOp->m_reg) >= 4))) ||
+             (!rmIsMemory && rmOp->m_sizeBytes == 1 && low4(rmOp->m_reg) >= 4));
 
     emitLegacyPrefixes(out, useSse ? desc.m_ssePrefixes : desc.m_prefixes, !useSse && sizeBytes == 2);
     if (rex.isNeeded() || forceRex)

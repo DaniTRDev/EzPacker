@@ -84,6 +84,7 @@ bool RiscV64TargetInstructionSelector::select(MirBuilderContext *ctx, MirInstruc
     switch (inst->getOpCode())
     {
         case MirInstructionOpCode::MOV:
+        case MirInstructionOpCode::MOV_ADDR:
             return selectMOV(ctx, inst);
         case MirInstructionOpCode::JMP:
             return selectJMP(ctx, inst);
@@ -136,10 +137,22 @@ bool RiscV64TargetInstructionSelector::select(MirBuilderContext *ctx, MirInstruc
         case MirInstructionOpCode::VMIN:
         case MirInstructionOpCode::VMAX:
             return selectVectorALU(ctx, inst);
+        case MirInstructionOpCode::SHL:
+        case MirInstructionOpCode::SHR:
+        case MirInstructionOpCode::SAR:
+            return selectShift(ctx, inst);
+        case MirInstructionOpCode::NEG:
+        case MirInstructionOpCode::NOT:
+            return selectUnary(ctx, inst);
         case MirInstructionOpCode::RET:
             return selectRET(ctx, inst);
         default:
             break;
+    }
+
+    if (selectImmFallback(ctx, inst))
+    {
+        return true;
     }
 
     return false;
@@ -1144,6 +1157,327 @@ bool RiscV64TargetInstructionSelector::selectFCMP(MirBuilderContext *ctx, MirIns
                    { dst, lhs, rhs });
     inst->eraseFromOwner();
     return true;
+}
+
+bool RiscV64TargetInstructionSelector::selectShift(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (!ctx || !inst || inst->getOperandCount() < 3)
+    {
+        return false;
+    }
+
+    auto *dst = inst->getOperand(0);
+    auto *src1 = inst->getOperand(1);
+    auto *src2 = inst->getOperand(2);
+    if (!dst || !src1 || !src2)
+    {
+        return false;
+    }
+
+    MirType *ty = dst->getMirType() ? dst->getMirType() : ctx->getTypeTable()->i64();
+    bool is32 = (ty->getTotalSizeInBits() == 32);
+    MirRegisterClass *cls = findClass(is32 ? "GPR32" : "GPR64");
+
+    if (auto *r = dst->get<MirRegister>(); r && !r->getRegClass())
+    {
+        r->setClass(cls);
+    }
+
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+
+    // If src1 is an immediate, materialize it into a register first
+    if (src1->getType() == MirOperandType::Integer)
+    {
+        int64_t val = src1->get<MirInteger>()->getValue().getI64();
+        src1 = materializeImm(ctx, inst, ty, val);
+    }
+    else if (auto *r = src1->get<MirRegister>(); r && !r->getRegClass())
+    {
+        r->setClass(cls);
+    }
+
+    if (src2->getType() == MirOperandType::Integer)
+    {
+        int64_t shamt = src2->get<MirInteger>()->getValue().getI64() & (is32 ? 31 : 63);
+        MirOperand *shImm = ob.buildInt(ty, FlexInt(shamt));
+        riscv64TargetInst::OpCode op = riscv64TargetInst::SLLI64ri;
+        switch (inst->getOpCode())
+        {
+            case MirInstructionOpCode::SHL:
+                op = is32 ? riscv64TargetInst::SLLI32ri : riscv64TargetInst::SLLI64ri;
+                break;
+            case MirInstructionOpCode::SHR:
+                op = is32 ? riscv64TargetInst::SRLI32ri : riscv64TargetInst::SRLI64ri;
+                break;
+            case MirInstructionOpCode::SAR:
+                op = is32 ? riscv64TargetInst::SRAI32ri : riscv64TargetInst::SRAI64ri;
+                break;
+            default:
+                return false;
+        }
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(op),
+                       inst->getSourceRef(),
+                       { dst, src1, shImm });
+        inst->eraseFromOwner();
+        return true;
+    }
+
+    if (auto *r = src2->get<MirRegister>(); r && !r->getRegClass())
+    {
+        r->setClass(cls);
+    }
+
+    riscv64TargetInst::OpCode op = riscv64TargetInst::SLL64rr;
+    switch (inst->getOpCode())
+    {
+        case MirInstructionOpCode::SHL:
+            op = is32 ? riscv64TargetInst::SLL32rr : riscv64TargetInst::SLL64rr;
+            break;
+        case MirInstructionOpCode::SHR:
+            op = is32 ? riscv64TargetInst::SRL32rr : riscv64TargetInst::SRL64rr;
+            break;
+        case MirInstructionOpCode::SAR:
+            op = is32 ? riscv64TargetInst::SRA32rr : riscv64TargetInst::SRA64rr;
+            break;
+        default:
+            return false;
+    }
+    ib.buildTarget(riscv64TargetInst::getTargetDesc(op),
+                   inst->getSourceRef(),
+                   { dst, src1, src2 });
+    inst->eraseFromOwner();
+    return true;
+}
+
+bool RiscV64TargetInstructionSelector::selectUnary(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (!ctx || !inst || inst->getOperandCount() < 2)
+    {
+        return false;
+    }
+
+    auto *dst = inst->getOperand(0);
+    auto *src = inst->getOperand(1);
+    if (!dst || !src)
+    {
+        return false;
+    }
+
+    MirType *ty = dst->getMirType() ? dst->getMirType() : ctx->getTypeTable()->i64();
+    bool is32 = (ty->getTotalSizeInBits() == 32);
+    MirRegisterClass *cls = findClass(is32 ? "GPR32" : "GPR64");
+
+    if (auto *r = dst->get<MirRegister>(); r && !r->getRegClass())
+        r->setClass(cls);
+    if (auto *r = src->get<MirRegister>(); r && !r->getRegClass())
+        r->setClass(cls);
+
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+
+    if (inst->getOpCode() == MirInstructionOpCode::NEG)
+    {
+        MirRegister *zeroReg = ob.buildPhysReg(ty, 0, "zero", cls);
+        auto subOp = is32 ? riscv64TargetInst::SUB32rr : riscv64TargetInst::SUB64rr;
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(subOp),
+                       inst->getSourceRef(),
+                       { dst, zeroReg, src });
+        inst->eraseFromOwner();
+        return true;
+    }
+    if (inst->getOpCode() == MirInstructionOpCode::NOT)
+    {
+        MirOperand *negOne = ob.buildInt(ty, FlexInt(static_cast<int64_t>(-1)));
+        auto xorOp = is32 ? riscv64TargetInst::XOR32ri : riscv64TargetInst::XORI64ri;
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(xorOp),
+                       inst->getSourceRef(),
+                       { dst, src, negOne });
+        inst->eraseFromOwner();
+        return true;
+    }
+    return false;
+}
+
+bool RiscV64TargetInstructionSelector::selectImmFallback(MirBuilderContext *ctx, MirInstruction *inst)
+{
+    if (!ctx || !inst || inst->getOperandCount() < 2)
+    {
+        return false;
+    }
+
+    // Fast path: SUB dst, src1, imm where -imm fits in simm12 -> ADDI dst, src1, -imm
+    if (inst->getOpCode() == MirInstructionOpCode::SUB && inst->getOperandCount() >= 3)
+    {
+        auto *dst = inst->getOperand(0);
+        auto *src1 = inst->getOperand(1);
+        auto *src2 = inst->getOperand(2);
+        if (src1 && src1->getType() == MirOperandType::Register &&
+            src2 && src2->getType() == MirOperandType::Integer)
+        {
+            int64_t val = src2->get<MirInteger>()->getValue().getI64();
+            if (val >= -2047 && val <= 2048)
+            {
+                bool is32 = (dst && dst->getMirType() && dst->getMirType()->getTotalSizeInBits() == 32);
+                auto *cls = findClass(is32 ? "GPR32" : "GPR64");
+                if (auto *r = dst->get<MirRegister>(); r && !r->getRegClass())
+                    r->setClass(cls);
+                if (auto *r = src1->get<MirRegister>(); r && !r->getRegClass())
+                    r->setClass(cls);
+
+                MirOperandBuilder ob(ctx);
+                MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+                MirType *immTy = is32 ? ctx->getTypeTable()->i32() : ctx->getTypeTable()->i64();
+                MirOperand *negImm = ob.buildInt(immTy, FlexInt(-val));
+                auto addiOp = is32 ? riscv64TargetInst::ADDI32ri : riscv64TargetInst::ADDI64ri;
+                ib.buildTarget(riscv64TargetInst::getTargetDesc(addiOp),
+                               inst->getSourceRef(),
+                               { dst, src1, negImm });
+                inst->eraseFromOwner();
+                return true;
+            }
+        }
+    }
+
+    // Generic fallback: materialize any immediate source operand into a register of matching type
+    // and retry generated pattern selection.
+    bool materializedAny = false;
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+
+    for (size_t i = 1; i < inst->getOperandCount(); ++i)
+    {
+        MirOperand *op = inst->getOperand(i);
+        if (!op || op->getType() != MirOperandType::Integer)
+        {
+            continue;
+        }
+
+        MirType *ty = op->getMirType() ? op->getMirType() : ctx->getTypeTable()->i64();
+        int64_t val = op->get<MirInteger>()->getValue().getI64();
+        MirOperand *reg = materializeImm(ctx, inst, ty, val);
+        ib.setOperand(inst, i, reg);
+        materializedAny = true;
+    }
+
+    if (materializedAny)
+    {
+        return riscv64InstructionSelector::select(ctx, inst);
+    }
+
+    return false;
+}
+
+MirOperand *RiscV64TargetInstructionSelector::materializeImm(MirBuilderContext *ctx,
+                                                             MirInstruction *anchor,
+                                                             MirType *ty,
+                                                             int64_t val)
+{
+    MirType *effTy = ty ? ty : ctx->getTypeTable()->i64();
+    bool is32 = (effTy->getTotalSizeInBits() == 32);
+    MirRegisterClass *cls = findClass(is32 ? "GPR32" : "GPR64");
+    MirOperandBuilder ob(ctx);
+    MirInstructionBuilder ib(ctx, anchor, InsertionType::InsertBefore);
+
+    MirRegister *zeroReg = ob.buildPhysReg(effTy, 0, "zero", cls);
+    if (val == 0)
+    {
+        return zeroReg;
+    }
+
+    MirRegister *tmp = ob.buildVReg(effTy, "", nullptr, cls);
+    auto addiOp = is32 ? riscv64TargetInst::ADDI32ri : riscv64TargetInst::ADDI64ri;
+
+    if (val >= -2048 && val <= 2047)
+    {
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(addiOp),
+                       anchor->getSourceRef(),
+                       { tmp, zeroReg, ob.buildInt(effTy, FlexInt(val)) });
+    }
+    else if (is32 || (val >= INT32_MIN && val <= 0x7FFFF7FFLL))
+    {
+        // Note: on RV64, LUI sign-extends bit 31. Values in [0x7FFFF800, 0x7FFFFFFF]
+        // have negative lo12 and hi20 == 0x80000, which would sign-extend negatively
+        // with LUI+ADDI64ri, so 64-bit values above 0x7FFFF7FF use the full 64-bit path.
+        int32_t val32 = static_cast<int32_t>(val);
+        int32_t lo12 = static_cast<int32_t>(static_cast<uint32_t>(val32) << 20) >> 20;
+        uint32_t hi20 = ((static_cast<uint32_t>(val32) - static_cast<uint32_t>(lo12)) >> 12) & 0xFFFFFu;
+        MirOperand *hiOp = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(hi20)));
+        MirOperand *loOp = ob.buildInt(effTy, FlexInt(static_cast<int64_t>(lo12)));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::LUI),
+                       anchor->getSourceRef(),
+                       { tmp, hiOp });
+        if (lo12 != 0)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(addiOp),
+                           anchor->getSourceRef(),
+                           { tmp, tmp, loOp });
+        }
+    }
+    else
+    {
+        // Full 64-bit immediate materialization
+        int64_t lo0 = static_cast<int64_t>(static_cast<uint64_t>(val) << 52) >> 52;
+        int64_t v1 = (val >> 12) + ((val & 0x800) ? 1 : 0);
+        int64_t lo1 = static_cast<int64_t>(static_cast<uint64_t>(v1) << 52) >> 52;
+        int64_t v2 = (v1 >> 12) + ((v1 & 0x800) ? 1 : 0);
+        int64_t lo2 = static_cast<int64_t>(static_cast<uint64_t>(v2) << 52) >> 52;
+        int64_t v3 = (v2 >> 12) + ((v2 & 0x800) ? 1 : 0);
+
+        MirType *i64Ty = ctx->getTypeTable()->i64();
+        if (v3 >= -2048 && v3 <= 2047)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
+                           anchor->getSourceRef(),
+                           { tmp, zeroReg, ob.buildInt(i64Ty, FlexInt(v3)) });
+        }
+        else
+        {
+            int32_t v3_32 = static_cast<int32_t>(v3);
+            int32_t v3_lo = static_cast<int32_t>(static_cast<uint32_t>(v3_32) << 20) >> 20;
+            uint32_t v3_hi = ((static_cast<uint32_t>(v3_32) - static_cast<uint32_t>(v3_lo)) >> 12) & 0xFFFFFu;
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::LUI),
+                           anchor->getSourceRef(),
+                           { tmp, ob.buildInt(i64Ty, FlexInt(static_cast<int64_t>(v3_hi))) });
+            if (v3_lo != 0)
+            {
+                ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
+                               anchor->getSourceRef(),
+                               { tmp, tmp, ob.buildInt(i64Ty, FlexInt(static_cast<int64_t>(v3_lo))) });
+            }
+        }
+
+        MirOperand *sh12 = ob.buildInt(i64Ty, FlexInt(static_cast<int64_t>(12)));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLLI64ri),
+                       anchor->getSourceRef(),
+                       { tmp, tmp, sh12 });
+        if (lo2 != 0)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
+                           anchor->getSourceRef(),
+                           { tmp, tmp, ob.buildInt(i64Ty, FlexInt(lo2)) });
+        }
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLLI64ri),
+                       anchor->getSourceRef(),
+                       { tmp, tmp, sh12 });
+        if (lo1 != 0)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
+                           anchor->getSourceRef(),
+                           { tmp, tmp, ob.buildInt(i64Ty, FlexInt(lo1)) });
+        }
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLLI64ri),
+                       anchor->getSourceRef(),
+                       { tmp, tmp, sh12 });
+        if (lo0 != 0)
+        {
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
+                           anchor->getSourceRef(),
+                           { tmp, tmp, ob.buildInt(i64Ty, FlexInt(lo0)) });
+        }
+    }
+
+    return tmp;
 }
 
 namespace
