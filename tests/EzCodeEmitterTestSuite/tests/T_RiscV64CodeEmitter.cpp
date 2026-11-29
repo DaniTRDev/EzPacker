@@ -602,3 +602,85 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64Rvv128And256EndToEndPipeline)
     }
     EXPECT_TRUE(foundTuVsetivli);
 }
+
+// Regression test for RISC-V 64 MOV_ADDR, selectShift, selectUnary, and selectImmFallback
+// (including SUB -2048 boundary, INT32_MAX 0x7FFFFFFF 64-bit materialization, and full 64-bit immediates).
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64MovAddrShiftUnaryAndImmFallback)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    RiscV64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getDefaultCallingConv());
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *p0 = ob.buildVReg(tt->i64(), "p0");
+    MirRegister *p1 = ob.buildVReg(tt->i64(), "p1");
+
+    MirFunctionBuilder fb(ctx);
+    MirFunction *helperFn = fb.declare(tt->i64(), std::initializer_list<MirType *>{}, "rv64_helper_sym", MirLinkage::External);
+    MirFunction *fn = fb.build(tt->i64(), { p0, p1 }, "rv64_movaddr_shift_imm");
+    MirBlock *entry = fn->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+
+    // 1. MOV_ADDR with function reference
+    MirRegister *fnAddr = ob.buildVReg(tt->i64(), "fn_addr");
+    ib.MOV_ADDR(fnAddr, ob.buildRef(helperFn));
+
+    // 2. selectShift: SHL/SHR/SAR with immediate and register shift amounts, plus 64-bit imm src1
+    MirRegister *sh1 = ob.buildVReg(tt->i64(), "sh1");
+    ib.SHL(sh1, p0, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(5))));
+
+    MirRegister *sh2 = ob.buildVReg(tt->i64(), "sh2");
+    ib.SHR(sh2, sh1, p1);
+
+    MirRegister *sh3 = ob.buildVReg(tt->i64(), "sh3");
+    ib.SAR(sh3, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(0x123456789ABCDEF0LL))), p1);
+
+    // 3. selectUnary: NEG and NOT
+    MirRegister *negv = ob.buildVReg(tt->i64(), "negv");
+    ib.NEG(negv, sh2);
+
+    MirRegister *notv = ob.buildVReg(tt->i64(), "notv");
+    ib.NOT(notv, negv);
+
+    // 4. selectImmFallback:
+    //    - SUB with +2048 -> fits in ADDI -2048
+    //    - SUB with -2048 -> -(-2048) = +2048 does NOT fit in simm12, must materialize
+    //    - ADD with INT32_MAX (0x7FFFFFFF) on i64 -> must use full 64-bit path (SLLI64ri), not LUI+ADDI64ri
+    //    - ADD with large 64-bit immediate 0x0123456789ABCDEF
+    MirRegister *subPos = ob.buildVReg(tt->i64(), "sub_pos2048");
+    ib.SUB(subPos, notv, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(2048))));
+
+    MirRegister *subNeg = ob.buildVReg(tt->i64(), "sub_neg2048");
+    ib.SUB(subNeg, subPos, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(-2048))));
+
+    MirRegister *addMax32 = ob.buildVReg(tt->i64(), "add_max32");
+    ib.ADD(addMax32, subNeg, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(0x7FFFFFFFLL))));
+
+    MirRegister *addBig64 = ob.buildVReg(tt->i64(), "add_big64");
+    ib.ADD(addBig64, addMax32, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(0x0123456789ABCDEFLL))));
+
+    MirRegister *acc1 = ob.buildVReg(tt->i64(), "acc1");
+    ib.XOR(acc1, addBig64, sh3);
+
+    MirRegister *acc2 = ob.buildVReg(tt->i64(), "acc2");
+    ib.ADD(acc2, acc1, fnAddr);
+
+    ib.RET(acc2);
+
+    std::vector<std::string> mnemonics;
+    auto words = runRiscV64PipelineAndEmit(ctx, fn, target, &mnemonics);
+    EXPECT_FALSE(words.empty());
+
+    auto hasInst = [&](std::string_view name)
+    { return std::find(mnemonics.begin(), mnemonics.end(), name) != mnemonics.end(); };
+
+    EXPECT_TRUE(hasInst("SLLI64ri"));
+    EXPECT_TRUE(hasInst("SRL64rr"));
+    EXPECT_TRUE(hasInst("SRA64rr"));
+    EXPECT_TRUE(hasInst("SUB64rr"));
+    EXPECT_TRUE(hasInst("XORI64ri"));
+    EXPECT_TRUE(hasInst("ADDI64ri"));
+}

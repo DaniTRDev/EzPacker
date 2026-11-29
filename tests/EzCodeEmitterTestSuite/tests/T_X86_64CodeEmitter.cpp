@@ -2,11 +2,26 @@
 #include "Helpers.h"
 #include "X86_64CodeEmitter.h"
 #include "Encoding/X86_64EncodingDesc.h"
+#include "X86_64TargetDesc.h"
 #include "Operand/MirOperandBuilder.h"
+#include "Operand/MirRegisterBank.h"
 #include "Instruction/MirTargetInstructionDesc.h"
+#include "Instruction/MirInstruction.h"
+#include "Instruction/MirInstructionBuilder.h"
+#include "Function/MirFunction.h"
+#include "Function/MirFunctionBuilder.h"
+#include "Block/MirBlock.h"
+#include "Block/MirBlockBuilder.h"
+#include "AbiLowerer/MirAbiLowererPass.h"
+#include "InstructionSelector/MirInstructionSelector.h"
+#include "InstructionSelector/MirInstructionSelectorPass.h"
+#include "MirPasses/MirPassManager.h"
 #include "x86_64EncodingTable.h"
 
+#include <algorithm>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 using namespace EzCodeEmitter;
 using namespace EzTargets::X86_64;
@@ -91,4 +106,183 @@ TEST_F(EzCodeEmitterTestSuite, TestEmitterRejectsUnknownEncoding)
 
     MirTargetInstructionDesc unknown("NOT_A_REAL_INSTRUCTION", 999);
     EXPECT_THROW(emitter.emitInst(&unknown, {}), std::runtime_error);
+}
+
+// Verifies XOR32zero/XOR64zero emit compact 32-bit xorl for low regs, high regs (REX.RB),
+// and narrow i8/i16 operands (never emitting byte 0x30 or 16-bit 0x66 prefix).
+TEST_F(EzCodeEmitterTestSuite, TestXorZeroEncodingLowHighAndNarrowTypes)
+{
+    std::pmr::unordered_map<SectionType, CodeSection *> sections(getAllocator());
+    Helpers::ObjectFormat::CreateElfSections(sections, getAllocator());
+
+    CodeEmitterContext context(getDiagCollector(), sections, getAllocator());
+
+    X86_64CodeEmitter emitter;
+    emitter.setEncodingResolver([](const MirTargetInstructionDesc *desc) -> const EncodingDesc *
+                                { return findEncodingDesc(desc->getName()); });
+    emitter.beginFunction(&context, "xor_zero_enc");
+
+    MirOperandBuilder ob(getBuilderCtx());
+    auto *i8 = getTypeTable()->i8();
+    auto *i16 = getTypeTable()->i16();
+    auto *i32 = getTypeTable()->i32();
+    auto *i64 = getTypeTable()->i64();
+
+    MirRegister *eax = ob.buildVReg(i32);
+    eax->setRef(MirRegisterRef(0, /*isVirtual=*/false));
+
+    MirRegister *r8d = ob.buildVReg(i32);
+    r8d->setRef(MirRegisterRef(8, /*isVirtual=*/false));
+
+    MirRegister *rax = ob.buildVReg(i64);
+    rax->setRef(MirRegisterRef(0, /*isVirtual=*/false));
+
+    MirRegister *r11 = ob.buildVReg(i64);
+    r11->setRef(MirRegisterRef(11, /*isVirtual=*/false));
+
+    MirRegister *sil = ob.buildVReg(i8);
+    sil->setRef(MirRegisterRef(6, /*isVirtual=*/false));
+
+    MirRegister *dx = ob.buildVReg(i16);
+    dx->setRef(MirRegisterRef(2, /*isVirtual=*/false));
+
+    MirTargetInstructionDesc descXor32("XOR32zero", 37);
+    MirTargetInstructionDesc descXor64("XOR64zero", 38);
+
+    MirOperand *opEax[] = { eax };
+    MirOperand *opR8d[] = { r8d };
+    MirOperand *opRax[] = { rax };
+    MirOperand *opR11[] = { r11 };
+    MirOperand *opSil[] = { sil };
+    MirOperand *opDx[] = { dx };
+
+    emitter.emitInst(&descXor32, opEax); // 31 c0
+    emitter.emitInst(&descXor32, opR8d); // 45 31 c0
+    emitter.emitInst(&descXor64, opRax); // 31 c0
+    emitter.emitInst(&descXor64, opR11); // 45 31 db
+    emitter.emitInst(&descXor32, opSil); // 31 f6 (NOT 40 30 f6)
+    emitter.emitInst(&descXor32, opDx);  // 31 d2 (NOT 66 31 d2)
+
+    emitter.endFunction(&context);
+
+    CodeSection *textSec = sections[SectionType::Text];
+    textSec->finalize();
+    std::span<const uint8_t> code = textSec->getData();
+
+    const std::vector<uint8_t> expected = {
+        0x31, 0xC0,       // xorl %eax, %eax
+        0x45, 0x31, 0xC0, // xorl %r8d, %r8d
+        0x31, 0xC0,       // xorl %eax, %eax (zero-extends %rax)
+        0x45, 0x31, 0xDB, // xorl %r11d, %r11d
+        0x31, 0xF6,       // xorl %esi, %esi (for i8 operand)
+        0x31, 0xD2        // xorl %edx, %edx (for i16 operand)
+    };
+    ASSERT_EQ(code.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+    {
+        EXPECT_EQ(code[i], expected[i]) << "Mismatch at byte " << i;
+    }
+}
+
+// Verifies x86-64 compare-and-branch fusion and fallthrough jump elision (both non-inverted and inverted).
+TEST_F(EzCodeEmitterTestSuite, TestCompareBranchFusionAndFallthroughElision)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+
+    auto *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    ASSERT_NE(gpr32, nullptr);
+
+    // Case 1: falseBlock is next block -> CMP32rr + JL (no SETL, no XOR32zero, no TEST32rr, no JMP)
+    {
+        MirOperandBuilder ob(ctx);
+        MirFunctionBuilder fb(ctx);
+        MirFunction *fn = fb.build(tt->_void(), {}, "cmp_br_false_next");
+        MirBlock *entry = fn->getEntryPoint();
+        MirBlockBuilder bb(ctx, fn);
+        MirBlock *falseBlk = bb.build(nullptr, "false_next");
+        MirBlock *trueBlk = bb.build(nullptr, "true_far");
+
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        MirRegister *a = ob.buildVReg(tt->i32(), "a");
+        MirRegister *b = ob.buildVReg(tt->i32(), "b");
+        ib.MOV(a, ob.buildPhysReg(tt->i32(), 7, "edi", gpr32));
+        ib.MOV(b, ob.buildPhysReg(tt->i32(), 6, "esi", gpr32));
+        MirRegister *cond = ob.buildVReg(tt->i32(), "c");
+        ib.CMP_SLT(cond, a, b);
+        ib.BR_COND(cond, ob.buildRef(trueBlk), ob.buildRef(falseBlk));
+
+        MirInstructionBuilder ibF(ctx, falseBlk, InsertionType::Append);
+        ibF.RET();
+
+        MirInstructionBuilder ibT(ctx, trueBlk, InsertionType::Append);
+        ibT.RET();
+
+        ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+        std::vector<std::string> entryInsts;
+        for (MirInstruction *inst : entry->getInstructions())
+        {
+            if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+            {
+                entryInsts.emplace_back(inst->getTargetDesc()->getName());
+            }
+        }
+        auto has = [&](std::string_view n)
+        { return std::find(entryInsts.begin(), entryInsts.end(), n) != entryInsts.end(); };
+
+        EXPECT_TRUE(has("CMP32rr"));
+        EXPECT_TRUE(has("JL"));
+        EXPECT_FALSE(has("SETL"));
+        EXPECT_FALSE(has("TEST32rr"));
+        EXPECT_FALSE(has("JMP"));
+    }
+
+    // Case 2: trueBlock is next block -> CMP32rr + JGE (inverted, no JMP)
+    {
+        MirOperandBuilder ob(ctx);
+        MirFunctionBuilder fb(ctx);
+        MirFunction *fn = fb.build(tt->_void(), {}, "cmp_br_true_next");
+        MirBlock *entry = fn->getEntryPoint();
+        MirBlockBuilder bb(ctx, fn);
+        MirBlock *trueBlk = bb.build(nullptr, "true_next");
+        MirBlock *falseBlk = bb.build(nullptr, "false_far");
+
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        MirRegister *a = ob.buildVReg(tt->i32(), "a");
+        MirRegister *b = ob.buildVReg(tt->i32(), "b");
+        ib.MOV(a, ob.buildPhysReg(tt->i32(), 7, "edi", gpr32));
+        ib.MOV(b, ob.buildPhysReg(tt->i32(), 6, "esi", gpr32));
+        MirRegister *cond = ob.buildVReg(tt->i32(), "c");
+        ib.CMP_SLT(cond, a, b);
+        ib.BR_COND(cond, ob.buildRef(trueBlk), ob.buildRef(falseBlk));
+
+        MirInstructionBuilder ibT(ctx, trueBlk, InsertionType::Append);
+        ibT.RET();
+
+        MirInstructionBuilder ibF(ctx, falseBlk, InsertionType::Append);
+        ibF.RET();
+
+        ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+        std::vector<std::string> entryInsts;
+        for (MirInstruction *inst : entry->getInstructions())
+        {
+            if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+            {
+                entryInsts.emplace_back(inst->getTargetDesc()->getName());
+            }
+        }
+        auto has = [&](std::string_view n)
+        { return std::find(entryInsts.begin(), entryInsts.end(), n) != entryInsts.end(); };
+
+        EXPECT_TRUE(has("CMP32rr"));
+        EXPECT_TRUE(has("JGE"));
+        EXPECT_FALSE(has("JL"));
+        EXPECT_FALSE(has("SETL"));
+        EXPECT_FALSE(has("JMP"));
+    }
 }
