@@ -39,6 +39,8 @@ inline constexpr std::pair<std::string_view, std::string_view> kFields[] = {
     { "imm20_jump", "EncSlotKind::Imm20Jump" },
     { "shamt5", "EncSlotKind::Shamt5" },
     { "shamt6", "EncSlotKind::Shamt6" },
+    { "uimm5", "EncSlotKind::Uimm5" },
+    { "vtypei", "EncSlotKind::Vtypei" },
     { "rel", "EncSlotKind::Rel" },
     { "csr", "EncSlotKind::Csr" },
 };

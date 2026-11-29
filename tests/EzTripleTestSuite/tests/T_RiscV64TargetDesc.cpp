@@ -161,3 +161,139 @@ TEST_F(EzTripleTestSuite, TestRiscV64TargetSubsystems)
     ASSERT_NE(descRET, nullptr);
     EXPECT_STREQ(descRET->getName(), "RET");
 }
+
+// Verifies Bitmanip extension descriptors (default disabled + toggle) and VR256 16 even registers.
+TEST_F(EzTripleTestSuite, TestRiscV64BitmanipExtensionsAndVR256)
+{
+    RiscV64TargetDesc target(getBuilderCtx());
+    target.initialize();
+
+    for (const char *ext : { "zba", "zbb", "zbc", "zbs" })
+    {
+        EXPECT_TRUE(target.isExtensionSupported(ext)) << ext;
+        EXPECT_FALSE(target.hasExtension(ext)) << ext;
+    }
+
+    EXPECT_TRUE(target.setExtension("zba", true));
+    EXPECT_TRUE(target.hasExtension("zba"));
+    EXPECT_TRUE(target.applyFeatures(std::vector<std::string>{ "+zbb", "+zbc", "+zbs", "-zba" }));
+    EXPECT_FALSE(target.hasExtension("zba"));
+    EXPECT_TRUE(target.hasExtension("zbb"));
+    EXPECT_TRUE(target.hasExtension("zbc"));
+    EXPECT_TRUE(target.hasExtension("zbs"));
+
+    auto banks = target.getAvailableRegisterBanks();
+    ASSERT_EQ(banks.size(), 3u);
+    MirRegisterBank *vrBank = banks[2];
+    ASSERT_NE(vrBank, nullptr);
+
+    MirRegisterClass *vr256 = vrBank->getClass("VR256");
+    ASSERT_NE(vr256, nullptr);
+    EXPECT_EQ(vr256->getRegs().size(), 16u);
+    for (uint32_t i = 0; i < 32; ++i)
+    {
+        std::string name = "v" + std::to_string(i);
+        if ((i % 2) == 0)
+        {
+            auto *reg = vr256->getReg(name);
+            ASSERT_NE(reg, nullptr) << name;
+            EXPECT_EQ(reg->m_hwEncoding, i);
+        }
+        else
+        {
+            EXPECT_EQ(vr256->getReg(name), nullptr) << name;
+        }
+    }
+}
+
+// Verifies 256-bit vector legalizer queries (LMUL=m2) for arithmetic, shuffle, and memory ops.
+TEST_F(EzTripleTestSuite, TestRiscV64Vector256LegalizerQueries)
+{
+    RiscV64TargetDesc target(getBuilderCtx());
+    target.initialize();
+
+    auto *legalizerInfo = target.getLegalizerInfo();
+    ASSERT_NE(legalizerInfo, nullptr);
+
+    auto *tt = getBuilderCtx()->getTypeTable();
+    constexpr uint8_t ptrCompactId = 3;
+
+    auto checkBinary = [&](MirInstructionOpCode op, MirType *ty)
+    {
+        LegalityQuery q{};
+        q.m_opcode = op;
+        q.m_operandCount = 3;
+        q.m_compactIds[0] = ty->getCompactId();
+        q.m_compactIds[1] = ty->getCompactId();
+        q.m_compactIds[2] = ty->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(q).isLegal()) << ty->getName();
+    };
+
+    for (MirType *vec256 : { tt->v32i8(), tt->v16i16(), tt->v8i32(), tt->v4i64(), tt->v8f32(), tt->v4f64() })
+    {
+        checkBinary(MirInstructionOpCode::VADD, vec256);
+        checkBinary(MirInstructionOpCode::VSUB, vec256);
+        checkBinary(MirInstructionOpCode::VANDN, vec256);
+
+        LegalityQuery qUnary{};
+        qUnary.m_opcode = MirInstructionOpCode::VNEG;
+        qUnary.m_operandCount = 2;
+        qUnary.m_compactIds[0] = vec256->getCompactId();
+        qUnary.m_compactIds[1] = vec256->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qUnary).isLegal()) << vec256->getName();
+
+        LegalityQuery qVnot{};
+        qVnot.m_opcode = MirInstructionOpCode::VNOT;
+        qVnot.m_operandCount = 2;
+        qVnot.m_compactIds[0] = vec256->getCompactId();
+        qVnot.m_compactIds[1] = vec256->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qVnot).isLegal()) << vec256->getName();
+
+        LegalityQuery qBcast{};
+        qBcast.m_opcode = MirInstructionOpCode::VBROADCAST;
+        qBcast.m_operandCount = 2;
+        qBcast.m_compactIds[0] = vec256->getCompactId();
+        qBcast.m_compactIds[1] = tt->i32()->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qBcast).isLegal()) << vec256->getName();
+
+        LegalityQuery qExtract{};
+        qExtract.m_opcode = MirInstructionOpCode::VEXTRACT;
+        qExtract.m_operandCount = 3;
+        qExtract.m_compactIds[0] = tt->i32()->getCompactId();
+        qExtract.m_compactIds[1] = vec256->getCompactId();
+        qExtract.m_compactIds[2] = tt->i64()->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qExtract).isLegal()) << vec256->getName();
+
+        LegalityQuery qInsert{};
+        qInsert.m_opcode = MirInstructionOpCode::VINSERT;
+        qInsert.m_operandCount = 4;
+        qInsert.m_compactIds[0] = vec256->getCompactId();
+        qInsert.m_compactIds[1] = vec256->getCompactId();
+        qInsert.m_compactIds[2] = tt->i32()->getCompactId();
+        qInsert.m_compactIds[3] = tt->i64()->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qInsert).isLegal()) << vec256->getName();
+
+        LegalityQuery qShuffle{};
+        qShuffle.m_opcode = MirInstructionOpCode::VSHUFFLE;
+        qShuffle.m_operandCount = 4;
+        qShuffle.m_compactIds[0] = vec256->getCompactId();
+        qShuffle.m_compactIds[1] = vec256->getCompactId();
+        qShuffle.m_compactIds[2] = vec256->getCompactId();
+        qShuffle.m_compactIds[3] = tt->i64()->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qShuffle).isLegal()) << vec256->getName();
+
+        LegalityQuery qLoad{};
+        qLoad.m_opcode = MirInstructionOpCode::VLOAD;
+        qLoad.m_operandCount = 2;
+        qLoad.m_compactIds[0] = vec256->getCompactId();
+        qLoad.m_compactIds[1] = ptrCompactId;
+        EXPECT_TRUE(legalizerInfo->query(qLoad).isLegal()) << vec256->getName();
+
+        LegalityQuery qStore{};
+        qStore.m_opcode = MirInstructionOpCode::VSTORE;
+        qStore.m_operandCount = 2;
+        qStore.m_compactIds[0] = ptrCompactId;
+        qStore.m_compactIds[1] = vec256->getCompactId();
+        EXPECT_TRUE(legalizerInfo->query(qStore).isLegal()) << vec256->getName();
+    }
+}

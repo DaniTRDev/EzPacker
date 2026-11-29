@@ -23,6 +23,10 @@ const char *regClassToString(std::string_view type)
     {
         return "EncRegClass::GPR";
     }
+    if (type.rfind("VR", 0) == 0)
+    {
+        return "EncRegClass::VR";
+    }
     return "EncRegClass::Any";
 }
 
@@ -77,11 +81,12 @@ std::string emitEncodingDesc(const Symbols::TargetInstructionSymbol &data, const
 
     return std::format("EncodingDesc{{ "
                        ".m_form = {}, .m_opcode = 0x{:02X}, .m_funct3 = 0x{:02X}, .m_funct7 = 0x{:02X}, "
-                       ".m_operandCount = {}, .m_operands = {}, .m_relocOperand = {} }}",
+                       ".m_fixedRs2 = 0x{:02X}, .m_operandCount = {}, .m_operands = {}, .m_relocOperand = {} }}",
                        Sema::Encoding::RiscVVocab::formEnum(enc.m_form),
                        static_cast<unsigned>(enc.m_opcode),
                        static_cast<unsigned>(enc.m_funct3),
                        static_cast<unsigned>(enc.m_funct7),
+                       static_cast<unsigned>(enc.m_fixedRs2),
                        static_cast<unsigned>(enc.m_operands.size()),
                        operands,
                        static_cast<unsigned>(relocOperand));

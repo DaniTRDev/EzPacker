@@ -3,8 +3,22 @@
 #include "CodeEmitter/RiscV64CodeEmitter.h"
 #include "Encoding/RiscV64EncodingDesc.h"
 #include "Operand/MirOperandBuilder.h"
+#include "Operand/MirRegisterBank.h"
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "riscv64EncodingTable.h"
+#include "RiscV64TargetDesc.h"
+#include "Block/MirBlock.h"
+#include "Instruction/MirInstruction.h"
+#include "Function/MirFunction.h"
+#include "Function/MirFunctionBuilder.h"
+#include "Instruction/MirInstructionBuilder.h"
+#include "AbiLowerer/MirAbiLowererPass.h"
+#include "Legalizer/MirLegalizerPass.h"
+#include "InstructionSelector/MirInstructionSelectorPass.h"
+#include "RegisterAllocator/MirRegisterAllocatorPass.h"
+#include "MirPasses/MirPassManager.h"
+#include "MirPasses/Passes/CodeFlowAnalysisPass.h"
+#include "MirPasses/Passes/LivenessAnalysisPass.h"
 
 using namespace EzCodeEmitter;
 using namespace EzTargets::RiscV64;
@@ -200,4 +214,391 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64CodeEmitterFloatAndVector)
     EXPECT_EQ((w3 >> 12) & 0x7, 6u);    // e32
     EXPECT_EQ((w3 >> 15) & 0x1F, 10u);  // a0
     EXPECT_EQ((w3 >> 25) & 0x7F, 0x01u);
+}
+
+namespace
+{
+
+std::vector<uint32_t> runRiscV64PipelineAndEmit(MirBuilderContext *ctx,
+                                                MirFunction *fn,
+                                                RiscV64TargetDesc &target,
+                                                std::vector<std::string> *outMnemonics = nullptr)
+{
+    if (!fn->getCallingConv())
+        fn->setCallingConv(target.getDefaultCallingConv());
+    MirPassManager pm(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    pm.setActiveFunction(fn);
+    pm.setTestMode();
+    pm.addPass<CodeFlowAnalysisPass>(ctx);
+    pm.addPass<LivenessAnalysisPass>(ctx);
+
+    MirLegalizerPass legPass(ctx, &target);
+    EXPECT_TRUE(pm.runPass(&legPass, ctx).m_succeeded);
+
+    MirAbiLowererPass abiPass(ctx);
+    EXPECT_TRUE(pm.runPass(&abiPass, ctx).m_succeeded);
+
+    MirInstructionSelectorPass iselPass(ctx, &target);
+    auto iselRes = pm.runPass(&iselPass, ctx);
+    if (!iselRes.m_succeeded)
+    {
+        for (MirBlock *blk : fn->getBlocks())
+            for (MirInstruction *inst : blk->getInstructions())
+                if (!inst->isErased() && !inst->isSelected() && !inst->getTargetDesc())
+                    ADD_FAILURE() << "Unselected op: " << static_cast<int>(inst->getOpCode());
+    }
+    EXPECT_TRUE(iselRes.m_succeeded);
+
+    MirRegisterAllocatorPass raPass(ctx, &target, /*coalescing=*/true);
+    EXPECT_TRUE(pm.runPass(&raPass, ctx).m_succeeded);
+
+    std::pmr::unordered_map<SectionType, CodeSection *> sections(ctx->getGlobalAllocator());
+    Helpers::ObjectFormat::CreateElfSections(sections, ctx->getGlobalAllocator());
+    CodeEmitterContext emitCtx(ctx->getDiagCollector(), sections, ctx->getGlobalAllocator());
+
+    auto emitter = target.createCodeEmitter();
+    EXPECT_NE(emitter, nullptr);
+
+    emitter->beginFunction(&emitCtx, fn);
+    for (MirBlock *blk : fn->getBlocks())
+    {
+        emitter->bindLabel(blk->getId());
+        for (MirInstruction *inst : blk->getInstructions())
+        {
+            if (inst->isErased() || !inst->getTargetDesc())
+                continue;
+            if (outMnemonics)
+                outMnemonics->emplace_back(inst->getTargetDesc()->getName());
+            std::vector<MirOperand *> ops;
+            ops.reserve(inst->getOperandCount());
+            for (size_t i = 0; i < inst->getOperandCount(); ++i)
+                ops.push_back(inst->getOperand(i));
+            emitter->emitInst(inst->getTargetDesc(), ops);
+        }
+    }
+    emitter->endFunction(&emitCtx, fn);
+
+    CodeSection *textSec = sections[SectionType::Text];
+    textSec->finalize();
+    std::span<const uint8_t> bytes = textSec->getData();
+    std::vector<uint32_t> words;
+    for (size_t i = 0; i + 4 <= bytes.size(); i += 4)
+    {
+        uint32_t w = static_cast<uint32_t>(bytes[i]) | (static_cast<uint32_t>(bytes[i + 1]) << 8) |
+                     (static_cast<uint32_t>(bytes[i + 2]) << 16) | (static_cast<uint32_t>(bytes[i + 3]) << 24);
+        words.push_back(w);
+    }
+    return words;
+}
+
+} // namespace
+
+// End-to-end MIR -> Legalize -> ISel -> RA -> Emit test for Bitmanip patterns (enabled vs disabled + multi-use safety).
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64BitmanipEndToEndPipeline)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = ctx->getTypeTable();
+    MirOperandBuilder ob(ctx);
+
+    auto buildBitmanipFn = [&](const char *name, RiscV64TargetDesc &target, bool includeShifts) -> MirFunction *
+    {
+        MirFunctionBuilder fb(ctx);
+        MirFunction *fn = fb.build(tt->_void(), {}, name);
+        MirBlock *entry = fn->getEntryPoint();
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+
+        MirRegisterClass *gpr64 = target.getGprClass();
+        MirRegisterClass *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+
+        MirRegister *x = ob.buildVReg(tt->i64(), "x");
+        MirRegister *y = ob.buildVReg(tt->i64(), "y");
+        MirRegister *w = ob.buildVReg(tt->i32(), "w");
+        MirRegister *h = ob.buildVReg(tt->i16(), "h");
+        MirRegister *b = ob.buildVReg(tt->i8(), "b");
+        MirRegister *pOut = ob.buildVReg(tt->getPtr(tt->_void()), "pOut");
+
+        MirRegister *a0 = ob.buildPhysReg(tt->i64(), 10, "a0", gpr64);
+        MirRegister *a1 = ob.buildPhysReg(tt->i64(), 11, "a1", gpr64);
+        MirRegister *a2 = ob.buildPhysReg(tt->i32(), 12, "a2", gpr32);
+        MirRegister *a3 = ob.buildPhysReg(tt->i16(), 13, "a3", gpr32);
+        MirRegister *a4 = ob.buildPhysReg(tt->i8(), 14, "a4", gpr32);
+        MirRegister *a5 = ob.buildPhysReg(tt->getPtr(tt->_void()), 15, "a5", gpr64);
+        ib.MOV(x, a0);
+        ib.MOV(y, a1);
+        ib.MOV(w, a2);
+        ib.MOV(h, a3);
+        ib.MOV(b, a4);
+        ib.MOV(pOut, a5);
+
+        MirRegister *acc = ob.buildVReg(tt->i64(), "acc0");
+        ib.ADD(acc, x, y);
+
+        if (includeShifts)
+        {
+            // SH2ADD: (x << 2) + y
+            MirRegister *sh2 = ob.buildVReg(tt->i64(), "sh2");
+            ib.SHL(sh2, x, ob.buildInt(tt->i64(), FlexInt(2, 64)));
+            MirRegister *s2a = ob.buildVReg(tt->i64(), "s2a");
+            ib.ADD(s2a, sh2, y);
+
+            // Multi-use ZEXT + SHL: z = zext(w), s = z << 2, u1 = s + y, u2 = s + z
+            MirRegister *z = ob.buildVReg(tt->i64(), "z");
+            ib.ZEXT(z, w);
+            MirRegister *sz = ob.buildVReg(tt->i64(), "sz");
+            ib.SHL(sz, z, ob.buildInt(tt->i64(), FlexInt(2, 64)));
+            MirRegister *u1 = ob.buildVReg(tt->i64(), "u1");
+            ib.ADD(u1, sz, y);
+            MirRegister *u2 = ob.buildVReg(tt->i64(), "u2");
+            ib.ADD(u2, sz, z);
+
+            // RORI: (x << 5) | (x >> 59)
+            MirRegister *rl = ob.buildVReg(tt->i64(), "rl");
+            ib.SHL(rl, x, ob.buildInt(tt->i64(), FlexInt(5, 64)));
+            MirRegister *rr = ob.buildVReg(tt->i64(), "rr");
+            ib.SHR(rr, x, ob.buildInt(tt->i64(), FlexInt(59, 64)));
+            MirRegister *rot = ob.buildVReg(tt->i64(), "rot");
+            ib.OR(rot, rl, rr);
+
+            MirRegister *t1 = ob.buildVReg(tt->i64(), "t1");
+            ib.ADD(t1, s2a, u1);
+            MirRegister *t2 = ob.buildVReg(tt->i64(), "t2");
+            ib.ADD(t2, u2, rot);
+            MirRegister *t3 = ob.buildVReg(tt->i64(), "t3");
+            ib.ADD(t3, t1, t2);
+            MirRegister *nextAcc = ob.buildVReg(tt->i64(), "acc_sh");
+            ib.ADD(nextAcc, acc, t3);
+            acc = nextAcc;
+        }
+
+        // ANDN: x & ~y
+        MirRegister *ny = ob.buildVReg(tt->i64(), "ny");
+        ib.XOR(ny, y, ob.buildInt(tt->i64(), FlexInt(-1, 64)));
+        MirRegister *an = ob.buildVReg(tt->i64(), "an");
+        ib.AND(an, x, ny);
+
+        // BSETI: x | (1 << 7)
+        MirRegister *bs = ob.buildVReg(tt->i64(), "bs");
+        ib.OR(bs, x, ob.buildInt(tt->i64(), FlexInt(128, 64)));
+
+        // ZEXT_H & SEXT_B
+        MirRegister *zh = ob.buildVReg(tt->i64(), "zh");
+        ib.ZEXT(zh, h);
+        MirRegister *sb = ob.buildVReg(tt->i64(), "sb");
+        ib.SEXT(sb, b);
+
+        MirRegister *acc1 = ob.buildVReg(tt->i64(), "acc1");
+        ib.ADD(acc1, an, bs);
+        MirRegister *acc2 = ob.buildVReg(tt->i64(), "acc2");
+        ib.ADD(acc2, zh, sb);
+        MirRegister *acc3 = ob.buildVReg(tt->i64(), "acc3");
+        ib.ADD(acc3, acc1, acc2);
+        MirRegister *ret = ob.buildVReg(tt->i64(), "ret");
+        ib.ADD(ret, acc, acc3);
+        ib.STORE(pOut, ret);
+        ib.RET();
+        return fn;
+    };
+
+    // 1. Default (Bitmanip disabled): none of SH2ADD/ANDN/RORI/BSETI/ZEXT_H/SEXT_B may fire
+    {
+        RiscV64TargetDesc targetDisabled(ctx);
+        targetDisabled.initialize();
+        ctx->setDefaultCallingConvention(targetDisabled.getDefaultCallingConv());
+        MirFunction *fnDisabled = buildBitmanipFn("bitmanip_disabled", targetDisabled, /*includeShifts=*/false);
+
+        std::vector<std::string> mnemonics;
+        auto words = runRiscV64PipelineAndEmit(ctx, fnDisabled, targetDisabled, &mnemonics);
+        EXPECT_FALSE(words.empty());
+        for (const auto &m : mnemonics)
+        {
+            EXPECT_NE(m, "SH2ADD");
+            EXPECT_NE(m, "ANDN");
+            EXPECT_NE(m, "RORI");
+            EXPECT_NE(m, "BSETI");
+            EXPECT_NE(m, "ZEXT_H");
+            EXPECT_NE(m, "SEXT_B");
+        }
+    }
+
+    // 2. Enabled (+zba,+zbb,+zbc,+zbs): Bitmanip instructions fire and multi-use producers survive
+    {
+        RiscV64TargetDesc targetEnabled(ctx);
+        targetEnabled.initialize();
+        ctx->setDefaultCallingConvention(targetEnabled.getDefaultCallingConv());
+        ASSERT_TRUE(targetEnabled.applyFeatures(std::vector<std::string>{ "+zba", "+zbb", "+zbc", "+zbs" }));
+        MirFunction *fnEnabled = buildBitmanipFn("bitmanip_enabled", targetEnabled, /*includeShifts=*/true);
+
+        std::vector<std::string> mnemonics;
+        auto words = runRiscV64PipelineAndEmit(ctx, fnEnabled, targetEnabled, &mnemonics);
+        EXPECT_FALSE(words.empty());
+
+        auto hasInst = [&](std::string_view name)
+        { return std::find(mnemonics.begin(), mnemonics.end(), name) != mnemonics.end(); };
+
+        EXPECT_TRUE(hasInst("SH2ADD"));
+        EXPECT_TRUE(hasInst("ANDN"));
+        EXPECT_TRUE(hasInst("RORI"));
+        EXPECT_TRUE(hasInst("BSETI"));
+        EXPECT_TRUE(hasInst("ZEXT_H"));
+        EXPECT_TRUE(hasInst("SEXT_B"));
+    }
+}
+
+// End-to-end MIR -> Legalize -> ISel -> RA -> Emit test for 128-bit and 256-bit RVV SIMD.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64Rvv128And256EndToEndPipeline)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = ctx->getTypeTable();
+    MirOperandBuilder ob(ctx);
+
+    RiscV64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getDefaultCallingConv());
+    ASSERT_TRUE(target.hasExtension("rv64v"));
+
+    MirType *ptrTy = tt->getPtr(tt->_void());
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(tt->_void(), {}, "rvv_kernel");
+    MirBlock *entry = fn->getEntryPoint();
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+
+    MirRegister *p128 = ob.buildVReg(ptrTy, "p128");
+    MirRegister *p256 = ob.buildVReg(ptrTy, "p256");
+    MirRegister *p32x8 = ob.buildVReg(ptrTy, "p32x8");
+    MirRegister *sI32 = ob.buildVReg(tt->i32(), "si32");
+    MirRegister *sF32 = ob.buildVReg(tt->f32(), "sf32");
+
+    MirRegisterClass *gpr64 = target.getGprClass();
+    MirRegisterClass *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    MirRegisterClass *fpr32 = target.getAvailableRegisterBanks()[1]->getClass("FPR32");
+
+    ib.MOV(p128, ob.buildPhysReg(ptrTy, 10, "a0", gpr64));
+    ib.MOV(p256, ob.buildPhysReg(ptrTy, 11, "a1", gpr64));
+    ib.MOV(p32x8, ob.buildPhysReg(ptrTy, 12, "a2", gpr64));
+    ib.MOV(sI32, ob.buildPhysReg(tt->i32(), 13, "a3", gpr32));
+    ib.MOV(sF32, ob.buildPhysReg(tt->f32(), 10, "fa0", fpr32));
+
+    // 128-bit v4i32: VLOAD, VBROADCAST, VADD, VSUB, VNEG, VNOT, VANDN, VINSERT, VSHUFFLE, VEXTRACT, VSTORE
+    MirRegister *v128a = ob.buildVReg(tt->v4i32(), "v128a");
+    ib.VLOAD(v128a, p128);
+    MirRegister *v128b = ob.buildVReg(tt->v4i32(), "v128b");
+    ib.VBROADCAST(v128b, sI32);
+    MirRegister *v128add = ob.buildVReg(tt->v4i32(), "v128add");
+    ib.VADD(v128add, v128a, v128b);
+    MirRegister *v128sub = ob.buildVReg(tt->v4i32(), "v128sub");
+    ib.VSUB(v128sub, v128add, v128b);
+    MirRegister *v128neg = ob.buildVReg(tt->v4i32(), "v128neg");
+    ib.VNEG(v128neg, v128sub);
+    MirRegister *v128not = ob.buildVReg(tt->v4i32(), "v128not");
+    ib.VNOT(v128not, v128neg);
+    MirRegister *v128andn = ob.buildVReg(tt->v4i32(), "v128andn");
+    ib.VANDN(v128andn, v128not, v128a);
+    MirRegister *v128ins = ob.buildVReg(tt->v4i32(), "v128ins");
+    ib.VINSERT(v128ins, v128andn, sI32, ob.buildInt(tt->i64(), FlexInt(2)));
+    MirRegister *v128shuf = ob.buildVReg(tt->v4i32(), "v128shuf");
+    ib.VSHUFFLE(v128shuf, v128ins, v128a, ob.buildInt(tt->i64(), FlexInt(0x1B)));
+    MirRegister *ext128 = ob.buildVReg(tt->i32(), "ext128");
+    ib.VEXTRACT(ext128, v128shuf, ob.buildInt(tt->i64(), FlexInt(1)));
+    ib.VSTORE(p128, v128shuf);
+
+    // 128-bit v4f32: VBROADCAST + VADD
+    MirRegister *vf128 = ob.buildVReg(tt->v4f32(), "vf128");
+    ib.VBROADCAST(vf128, sF32);
+    MirRegister *vf128sum = ob.buildVReg(tt->v4f32(), "vf128sum");
+    ib.VADD(vf128sum, vf128, vf128);
+    ib.VSTORE(p128, vf128sum);
+
+    // 256-bit v8i32 & v8f32 (LMUL=m2 -> even VR256 registers)
+    MirRegister *v256a = ob.buildVReg(tt->v8i32(), "v256a");
+    ib.VLOAD(v256a, p256);
+    MirRegister *v256b = ob.buildVReg(tt->v8i32(), "v256b");
+    ib.VBROADCAST(v256b, ext128);
+    MirRegister *v256sum = ob.buildVReg(tt->v8i32(), "v256sum");
+    ib.VADD(v256sum, v256a, v256b);
+    ib.VSTORE(p256, v256sum);
+
+    MirRegister *vf256 = ob.buildVReg(tt->v8f32(), "vf256");
+    ib.VLOAD(vf256, p256);
+    MirRegister *vf256neg = ob.buildVReg(tt->v8f32(), "vf256neg");
+    ib.VNEG(vf256neg, vf256);
+    ib.VSTORE(p256, vf256neg);
+
+    // 256-bit v32i8 (vl=32 -> must emit VSETVLI, not VSETIVLI)
+    MirRegister *v32 = ob.buildVReg(tt->v32i8(), "v32");
+    ib.VLOAD(v32, p32x8);
+    MirRegister *v32b = ob.buildVReg(tt->v32i8(), "v32b");
+    ib.VNOT(v32b, v32);
+    ib.VSTORE(p32x8, v32b);
+
+    ib.RET();
+
+    std::vector<std::string> mnemonics;
+    auto words = runRiscV64PipelineAndEmit(ctx, fn, target, &mnemonics);
+    EXPECT_FALSE(words.empty());
+
+    auto hasInst = [&](std::string_view name)
+    { return std::find(mnemonics.begin(), mnemonics.end(), name) != mnemonics.end(); };
+
+    EXPECT_TRUE(hasInst("VSETIVLI"));
+    EXPECT_TRUE(hasInst("VSETVLI"));
+    EXPECT_TRUE(hasInst("VADD_VV"));
+    EXPECT_TRUE(hasInst("VSUB_VV"));
+    EXPECT_TRUE(hasInst("VRSUB_VI"));
+    EXPECT_TRUE(hasInst("VXOR_VI"));
+    EXPECT_TRUE(hasInst("VAND_VV"));
+    EXPECT_TRUE(hasInst("VMV_V_X"));
+    EXPECT_TRUE(hasInst("VFMV_V_F"));
+    EXPECT_TRUE(hasInst("VSLIDEDOWN_VI"));
+    EXPECT_TRUE(hasInst("VMV_X_S"));
+    EXPECT_TRUE(hasInst("VSLIDEUP_VI"));
+    EXPECT_TRUE(hasInst("VRGATHER_VV"));
+    EXPECT_TRUE(hasInst("VFADD_VV"));
+    EXPECT_TRUE(hasInst("VFNEG_V"));
+    EXPECT_TRUE(hasInst("VLE32_V"));
+    EXPECT_TRUE(hasInst("VSE32_V"));
+    EXPECT_TRUE(hasInst("VLE8_V"));
+    EXPECT_TRUE(hasInst("VSE8_V"));
+
+    // Verify all VR256 registers allocated by RA are even (LMUL=m2 alignment)
+    for (MirBlock *blk : fn->getBlocks())
+    {
+        for (MirInstruction *inst : blk->getInstructions())
+        {
+            if (inst->isErased())
+                continue;
+            for (size_t i = 0; i < inst->getOperandCount(); ++i)
+            {
+                if (auto *r = inst->getOperand(i)->get<MirRegister>())
+                {
+                    if (r->getRegClass() && std::string_view(r->getRegClass()->getName()) == "VR256")
+                    {
+                        const MirRegisterDescriptor *found = nullptr;
+                        for (const auto &[regName, desc] : r->getRegClass()->getRegs())
+                        {
+                            if (desc && desc->m_id == r->getRegId())
+                            {
+                                found = desc;
+                                break;
+                            }
+                        }
+                        ASSERT_NE(found, nullptr);
+                        EXPECT_EQ(found->m_hwEncoding % 2, 0u) << "VR256 must use even physical registers";
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify at least one VSETIVLI has tail-undisturbed (tu: bit 7 of vtypei == 0, i.e., bit 27 of word == 0)
+    bool foundTuVsetivli = false;
+    for (uint32_t w : words)
+    {
+        if ((w & 0x7Fu) == 0x57u && ((w >> 12) & 0x7u) == 0x7u && ((w >> 30) & 0x3u) == 0x3u)
+        {
+            uint32_t vtypei = (w >> 20) & 0x3FFu;
+            if ((vtypei & 0x40u) == 0u) // vta == 0 (tail-undisturbed)
+                foundTuVsetivli = true;
+        }
+    }
+    EXPECT_TRUE(foundTuVsetivli);
 }

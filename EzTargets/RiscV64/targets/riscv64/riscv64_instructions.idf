@@ -1124,7 +1124,7 @@ target_inst VSUB_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         opcode: [0x57];
         funct3: 0x0;
         funct7: 0x05;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1146,8 +1146,19 @@ target_inst VDIV_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         form: r_type;
         opcode: [0x57];
         funct3: 0x2;
+        funct7: 0x43;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VDIVU_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vdivu.vv");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x2;
         funct7: 0x41;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1230,7 +1241,7 @@ target_inst VFSUB_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         opcode: [0x57];
         funct3: 0x1;
         funct7: 0x05;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1253,7 +1264,7 @@ target_inst VFDIV_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
         opcode: [0x57];
         funct3: 0x1;
         funct7: 0x41;
-        operands { dst => rd; src1 => rs1; src2 => rs2; };
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
     };
 };
 
@@ -1361,6 +1372,235 @@ target_inst VSE64_V(VR128:src IN, GPR64:base IN) {
         funct3: 0x7;
         funct7: 0x01;
         operands { src => rd; base => rs1; };
+    };
+};
+
+target_inst VSETVLI(GPR64:dst OUT, GPR64:avl IN, i64:vtypei IN) {
+    MNEMONIC("vsetvli");
+    FLAGS(HasSideEffect);
+    ENCODING {
+        form: i_type;
+        opcode: [0x57];
+        funct3: 0x7;
+        operands { dst => rd; avl => rs1; vtypei => vtypei; };
+    };
+};
+
+target_inst VSETIVLI(GPR64:dst OUT, i64:uimm5 IN, i64:vtypei IN) {
+    MNEMONIC("vsetivli");
+    FLAGS(HasSideEffect);
+    ENCODING {
+        form: i_type;
+        opcode: [0x57];
+        funct3: 0x7;
+        funct7: 0x60;
+        operands { dst => rd; uimm5 => uimm5; vtypei => vtypei; };
+    };
+};
+
+target_inst VFMIN_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vfmin.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x09;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VFMAX_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vfmax.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x0D;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VMINU_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vminu.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x0;
+        funct7: 0x09;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VMAXU_VV(VR128:dst OUT, VR128:src1 IN, VR128:src2 IN) {
+    MNEMONIC("vmaxu.vv");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x0;
+        funct7: 0x0D;
+        operands { dst => rd; src1 => vs2; src2 => vs1; };
+    };
+};
+
+target_inst VRSUB_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vrsub.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x07;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VFNEG_V(VR128:dst OUT, VR128:src IN) {
+    MNEMONIC("vfneg.v");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x13;
+        operands { dst => rd; src => vs2; src => vs1; };
+    };
+};
+
+target_inst VXOR_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vxor.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x17;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VMV_V_X(VR128:dst OUT, GPR64:src IN) {
+    MNEMONIC("vmv.v.x");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x4;
+        funct7: 0x2F;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VFMV_V_F(VR128:dst OUT, FPR64:src IN) {
+    MNEMONIC("vfmv.v.f");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x5;
+        funct7: 0x2F;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VMV_X_S(GPR64:dst OUT, VR128:src IN) {
+    MNEMONIC("vmv.x.s");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x2;
+        funct7: 0x21;
+        operands { dst => rd; src => vs2; };
+    };
+};
+
+target_inst VFMV_F_S(FPR64:dst OUT, VR128:src IN) {
+    MNEMONIC("vfmv.f.s");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x1;
+        funct7: 0x21;
+        operands { dst => rd; src => vs2; };
+    };
+};
+
+target_inst VMV_S_X(VR128:dst OUT, GPR64:src IN) {
+    MNEMONIC("vmv.s.x");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x6;
+        funct7: 0x21;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VFMV_S_F(VR128:dst OUT, FPR64:src IN) {
+    MNEMONIC("vfmv.s.f");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x5;
+        funct7: 0x21;
+        rs2_fixed: 0;
+        operands { dst => rd; src => rs1; };
+    };
+};
+
+target_inst VSLIDEDOWN_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vslidedown.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x1F;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VSLIDEUP_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vslideup.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x1D;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VRGATHER_VV(VR128:dst OUT, VR128:src IN, VR128:idx IN) {
+    MNEMONIC("vrgather.vv");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x0;
+        funct7: 0x19;
+        operands { dst => rd; src => vs2; idx => vs1; };
+    };
+};
+
+target_inst VRGATHER_VI(VR128:dst OUT, VR128:src IN, i64:imm IN) {
+    MNEMONIC("vrgather.vi");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x19;
+        operands { dst => rd; src => vs2; imm => uimm5; };
+    };
+};
+
+target_inst VMV1R_V(VR128:dst OUT, VR128:src IN) {
+    MNEMONIC("vmv1r.v");
+    ENCODING {
+        form: r_type;
+        opcode: [0x57];
+        funct3: 0x3;
+        funct7: 0x4F;
+        operands { dst => rd; src => vs2; };
     };
 };
 
@@ -1502,5 +1742,505 @@ target_inst FENCE_I() {
         form: pseudo;
         opcode: [0x0F];
         funct3: 0x1;
+    };
+};
+
+// ============================================================================
+// BITMANIP EXTENSIONS (Zba, Zbb, Zbc, Zbs - RV64 Bitmanip 1.0)
+// ============================================================================
+
+// --- Zba: Address Generation ---
+target_inst SH1ADD(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("sh1add");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x2;
+        funct7: 0x10;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SH2ADD(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("sh2add");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x4;
+        funct7: 0x10;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SH3ADD(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("sh3add");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x6;
+        funct7: 0x10;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst ADD_UW(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("add.uw");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x0;
+        funct7: 0x04;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SH1ADD_UW(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("sh1add.uw");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x2;
+        funct7: 0x10;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SH2ADD_UW(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("sh2add.uw");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x4;
+        funct7: 0x10;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SH3ADD_UW(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("sh3add.uw");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x6;
+        funct7: 0x10;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SLLI_UW(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
+    MNEMONIC("slli.uw");
+    ENCODING {
+        form: i_type;
+        opcode: [0x1B];
+        funct3: 0x1;
+        funct7: 0x04;
+        operands { dst => rd; src1 => rs1; imm => shamt6; };
+    };
+};
+
+// --- Zbb: Basic Bit-Manipulation ---
+target_inst ANDN(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("andn");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x7;
+        funct7: 0x20;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst ORN(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("orn");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x6;
+        funct7: 0x20;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst XNOR(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("xnor");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x4;
+        funct7: 0x20;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst CLZ(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("clz");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 0;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst CTZ(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("ctz");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 1;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst CPOP(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("cpop");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 2;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst CLZW(GPR32:dst OUT, GPR32:src1 IN) {
+    MNEMONIC("clzw");
+    ENCODING {
+        form: i_type;
+        opcode: [0x1B];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 0;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst CTZW(GPR32:dst OUT, GPR32:src1 IN) {
+    MNEMONIC("ctzw");
+    ENCODING {
+        form: i_type;
+        opcode: [0x1B];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 1;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst CPOPW(GPR32:dst OUT, GPR32:src1 IN) {
+    MNEMONIC("cpopw");
+    ENCODING {
+        form: i_type;
+        opcode: [0x1B];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 2;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst MAX(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("max");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x6;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst MAXU(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("maxu");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x7;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst MIN(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("min");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x4;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst MINU(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("minu");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x5;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst SEXT_B(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("sext.b");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 4;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst SEXT_H(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("sext.h");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x30;
+        rs2_fixed: 5;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst ZEXT_H(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("zext.h");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x4;
+        funct7: 0x04;
+        rs2_fixed: 0;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst ROL(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("rol");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x1;
+        funct7: 0x30;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst ROR(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("ror");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x5;
+        funct7: 0x30;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst RORI(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
+    MNEMONIC("rori");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x5;
+        funct7: 0x30;
+        operands { dst => rd; src1 => rs1; imm => shamt6; };
+    };
+};
+
+target_inst ROLW(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
+    MNEMONIC("rolw");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x1;
+        funct7: 0x30;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst RORW(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
+    MNEMONIC("rorw");
+    ENCODING {
+        form: r_type;
+        opcode: [0x3B];
+        funct3: 0x5;
+        funct7: 0x30;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst RORIW(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
+    MNEMONIC("roriw");
+    ENCODING {
+        form: i_type;
+        opcode: [0x1B];
+        funct3: 0x5;
+        funct7: 0x30;
+        operands { dst => rd; src1 => rs1; imm => shamt5; };
+    };
+};
+
+target_inst ORC_B(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("orc.b");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x5;
+        funct7: 0x14;
+        rs2_fixed: 7;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+target_inst REV8(GPR64:dst OUT, GPR64:src1 IN) {
+    MNEMONIC("rev8");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x5;
+        funct7: 0x35;
+        rs2_fixed: 24;
+        operands { dst => rd; src1 => rs1; };
+    };
+};
+
+// --- Zbc: Carry-less Multiplication ---
+target_inst CLMUL(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("clmul");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x1;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst CLMULH(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("clmulh");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x3;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst CLMULR(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("clmulr");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x2;
+        funct7: 0x05;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+// --- Zbs: Single-bit Instructions ---
+target_inst BCLR(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("bclr");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x1;
+        funct7: 0x24;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst BCLRI(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
+    MNEMONIC("bclri");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x24;
+        operands { dst => rd; src1 => rs1; imm => shamt6; };
+    };
+};
+
+target_inst BEXT(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("bext");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x5;
+        funct7: 0x24;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst BEXTI(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
+    MNEMONIC("bexti");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x5;
+        funct7: 0x24;
+        operands { dst => rd; src1 => rs1; imm => shamt6; };
+    };
+};
+
+target_inst BINV(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("binv");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x1;
+        funct7: 0x34;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst BINVI(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
+    MNEMONIC("binvi");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x34;
+        operands { dst => rd; src1 => rs1; imm => shamt6; };
+    };
+};
+
+target_inst BSET(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("bset");
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x1;
+        funct7: 0x14;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
+
+target_inst BSETI(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
+    MNEMONIC("bseti");
+    ENCODING {
+        form: i_type;
+        opcode: [0x13];
+        funct3: 0x1;
+        funct7: 0x14;
+        operands { dst => rd; src1 => rs1; imm => shamt6; };
     };
 };

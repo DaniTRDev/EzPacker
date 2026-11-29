@@ -24,6 +24,8 @@ enum class EncSlotKind : uint8_t
     Imm20Jump,   ///< J-type 20-bit jump immediate (split bits 31:12).
     Shamt5,      ///< 5-bit shift amount (bits 24:20).
     Shamt6,      ///< 6-bit shift amount (bits 25:20).
+    Uimm5,       ///< 5-bit unsigned immediate in rs1 slot (bits 19:15).
+    Vtypei,      ///< RVV vtype immediate (11-bit for vsetvli, 10-bit for vsetivli).
     Rel,         ///< PC-relative target label / relocation.
     Csr,         ///< 12-bit CSR index (bits 31:20).
 };
@@ -73,6 +75,7 @@ struct EncodingDesc
     uint8_t m_opcode{ 0 };  ///< 7-bit primary opcode (bits 6:0).
     uint8_t m_funct3{ 0 };  ///< 3-bit funct3 (bits 14:12).
     uint8_t m_funct7{ 0 };  ///< 7-bit funct7 (bits 31:25).
+    uint8_t m_fixedRs2{ 0 }; ///< Fixed 5-bit rs2 / unary sub-opcode (bits 24:20).
     uint8_t m_operandCount{ 0 };
     EncOperandBinding m_operands[4]{};
     uint8_t m_relocOperand{ 0xFF }; ///< Operand index carrying a PC-relative symbol reference or displacement.

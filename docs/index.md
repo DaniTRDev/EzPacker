@@ -2,7 +2,7 @@
 
 Welcome to the comprehensive documentation for **EzPacker**.
 
-EzPacker is a modular, high-performance compiler backend, machine intermediate representation (MIR) framework, and binary code generation engine written in ISO C++20. It accepts strongly-typed, SSA-form machine intermediate representation and transforms it into native, relocatable machine code object files (**ELF64** for Linux; **PE/COFF** for Windows) targeting x86-64 (with SSE and AVX vector extensions) and native 64-bit RISC-V (**riscv64** with standard RV64IMAFD extensions).
+EzPacker is a modular, high-performance compiler backend, machine intermediate representation (MIR) framework, and binary code generation engine written in ISO C++20. It accepts strongly-typed, SSA-form machine intermediate representation and transforms it into native, relocatable machine code object files (**ELF64** for Linux; **PE/COFF** for Windows) targeting x86-64 (with SSE and AVX vector extensions) and native 64-bit RISC-V (**riscv64** with RV64GCV, Bitmanip Zba/Zbb/Zbc/Zbs, and 128/256-bit RVV 1.0 vector extensions).
 
 ---
 
@@ -135,7 +135,7 @@ Every non-vendored subproject in the repository is documented in detail:
 | **`EzCodeEmitter`** | Binary code emission: section management, relocations, `Elf64Writer` (ELF64), and `CoffWriter` (PE/COFF). | [EzCodeEmitter Guide](projects/EzCodeEmitter.md) |
 | **`EzTriple`** | Target-independent backend lowering: Legalizer, ABI lowerer, instruction selector, register allocator, and frame lowerer. | [EzTriple Guide](projects/EzTriple.md) |
 | **`EzCompiler`** | Driver application: command-line parsing, `DriverContext`, target resolver, compilation pipeline, emission engine (`ezc`), and telemetry. | [EzCompiler Guide](projects/EzCompiler.md) |
-| **`EzTargets`** | Architecture backends: modular x86-64 and RISC-V 64-bit targets (synthesized `X86_64TargetDesc` and `RiscV64TargetDesc`, `VR256` registers, VEX prefix encoder, RV64IMAFD table-driven encoder, compiler-rt libcalls, `X86_64FrameLowerer`, `RiscV64FrameLowerer`, `BranchRelaxer`). | [EzTargets Guide](projects/EzTargets.md) |
+| **`EzTargets`** | Architecture backends: modular x86-64 and RISC-V 64-bit targets (synthesized `X86_64TargetDesc` and `RiscV64TargetDesc`, `VR256` registers, VEX prefix encoder, RV64GCV + Bitmanip `Zba`/`Zbb`/`Zbc`/`Zbs` table-driven encoder, 128/256-bit RVV SIMD with `vsetvli`/`vsetivli`, compiler-rt libcalls, `X86_64FrameLowerer`, `RiscV64FrameLowerer`, `BranchRelaxer`). | [EzTargets Guide](projects/EzTargets.md) |
 | **`EzMusl`** | Vendored `musl` 1.2.5 ISO C11 standard runtime library configured via `EzCMK`: complete `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<math.h>`, `<ctype.h>`, `<assert.h>`, `<time.h>`, `<errno.h>`, CRT startup (`crt1.o` / `mainCRTStartup`), and Win32/Linux OS layers. | [EzMusl Guide](projects/EzMusl.md) |
 | **`EzLinker`** | System linker driver and freestanding runtime: automated toolchain detection (`lld`, `link.exe`), decoupled C stdlib, freestanding `EzStd.mir`, and custom assembly `EzExceptionRuntime` (`ez-ld`). | [EzLinker Guide](projects/EzLinker.md) |
 | **`web`** | Compiler Explorer & Web IDE: React/Vite client and Node.js bridge for live interactive compilation, CFG inspection, and Doxygen symbol exploration. | [Web Guide](web_workbench.md) |

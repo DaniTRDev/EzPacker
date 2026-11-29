@@ -6,7 +6,7 @@
 
 **EzPacker** is a modular, high-performance compiler backend, Machine Intermediate Representation (MIR) framework, and binary code generation engine written in modern ISO C++20. It embeds Rui Ueyama's C11 reference C compiler (`chibicc`) as a modular, standalone in-process frontend, enabling direct compilation of freestanding C source files (`.c`, `.i`) alongside SSA-form intermediate representation (`.mir`). It bundles all 9 ISO C11 §4.p6 freestanding headers (`<stdint.h>`, `<stddef.h>`, `<stdbool.h>`, `<limits.h>`, `<stdalign.h>`, `<stdnoreturn.h>`, `<iso646.h>`, `<float.h>`, `<stdarg.h>`) with automated include discovery and virtual in-memory fallback for zero-dependency kernel/firmware builds.
 
-EzPacker transforms intermediate representation into native, relocatable machine code object files (**ELF64** `.o` for Linux; **PE/COFF** `.obj` for Windows) targeting x86-64 (with full SSE and AVX vector extensions) and native 64-bit RISC-V (**riscv64** with standard RV64GCV extensions and RVV 1.0 vector lowering).
+EzPacker transforms intermediate representation into native, relocatable machine code object files (**ELF64** `.o` for Linux; **PE/COFF** `.obj` for Windows) targeting x86-64 (with full SSE and AVX vector extensions) and native 64-bit RISC-V (**riscv64** with RV64GCV, Bitmanip `Zba`/`Zbb`/`Zbc`/`Zbs`, and 128/256-bit RVV 1.0 vector lowering).
 
 ---
 
@@ -31,7 +31,7 @@ All comprehensive documentation resides in the [`docs/`](docs/) directory:
 - **[EzCodeEmitter](docs/projects/EzCodeEmitter.md)** - Binary machine code emission, section management, ELF64, and PE/COFF writers.
 - **[EzTriple](docs/projects/EzTriple.md)** - Backend lowering: Legalizer, ABI lowerer, instruction selector, register allocator, and frame lowerer.
 - **[EzCompiler](docs/projects/EzCompiler.md)** - Compiler driver executable (`ezc`), options parsing, and pipeline orchestration.
-- **[EzTargets](docs/projects/EzTargets.md)** - Architecture backends, featuring the x86-64 target (with vector extensions) and native RISC-V 64-bit target (`riscv64` with float and RVV 1.0 vector lowering).
+- **[EzTargets](docs/projects/EzTargets.md)** - Architecture backends, featuring the x86-64 target (with vector extensions) and native RISC-V 64-bit target (`riscv64` with float, Bitmanip `Zba`/`Zbb`/`Zbc`/`Zbs`, and 128/256-bit RVV 1.0 vector lowering).
 - **[EzLinker](docs/projects/EzLinker.md)** - System linker driver (`ez-ld`), automated toolchain detection, `EzMusl` hosted runtime linking, and SjLj exception runtime.
 - **[EzMusl](docs/projects/EzMusl.md)** - Vendored `musl` 1.2.5 C standard library integrated via `EzCMK` with Linux ELF64 and Windows Win32 abstractions.
 - **[web](web/)** - Full-stack Web Compiler Explorer and IDE powered by React, Vite, Monaco Editor, and Express.

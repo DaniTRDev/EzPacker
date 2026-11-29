@@ -448,3 +448,163 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64RegisterMoveFloatAndVector)
     EXPECT_EQ((wordF64 >> 15) & 0x1F, 11u);
     EXPECT_EQ((wordF64 >> 25) & 0x7F, 0x11u);
 }
+
+// Verifies encoding of all Zba, Zbb, Zbc, Zbs Bitmanip instructions against llvm-objdump-17 reference words.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64EncodeBitmanip)
+{
+    ResolvedOperand r10{};
+    r10.m_kind = ResolvedOperand::Kind::Register;
+    r10.m_reg = 10; // a0
+
+    ResolvedOperand r11{};
+    r11.m_kind = ResolvedOperand::Kind::Register;
+    r11.m_reg = 11; // a1
+
+    ResolvedOperand r12{};
+    r12.m_kind = ResolvedOperand::Kind::Register;
+    r12.m_reg = 12; // a2
+
+    ResolvedOperand sh37{};
+    sh37.m_kind = ResolvedOperand::Kind::Immediate;
+    sh37.m_imm = 37;
+
+    ResolvedOperand sh13{};
+    sh13.m_kind = ResolvedOperand::Kind::Immediate;
+    sh13.m_imm = 13;
+
+    auto check = [&](const char *name, const std::vector<ResolvedOperand> &ops, uint32_t expectedWord)
+    {
+        const EncodingDesc *desc = findEncodingDesc(name);
+        ASSERT_NE(desc, nullptr) << name;
+        std::vector<uint8_t> out;
+        EzCodeEmitter::EncodeResult res;
+        ASSERT_TRUE(InstructionEncoder::encode(*desc, ops, out, res)) << name;
+        ASSERT_EQ(out.size(), 4u) << name;
+        EXPECT_EQ(readWord(out, 0), expectedWord) << name;
+    };
+
+    // Zba
+    check("SH1ADD", { r10, r11, r12 }, 0x20C5A533u);
+    check("SH2ADD", { r10, r11, r12 }, 0x20C5C533u);
+    check("SH3ADD", { r10, r11, r12 }, 0x20C5E533u);
+    check("ADD_UW", { r10, r11, r12 }, 0x08C5853Bu);
+    check("SH1ADD_UW", { r10, r11, r12 }, 0x20C5A53Bu);
+    check("SH2ADD_UW", { r10, r11, r12 }, 0x20C5C53Bu);
+    check("SH3ADD_UW", { r10, r11, r12 }, 0x20C5E53Bu);
+    check("SLLI_UW", { r10, r11, sh37 }, 0x0A55951Bu);
+
+    // Zbb
+    check("ANDN", { r10, r11, r12 }, 0x40C5F533u);
+    check("ORN", { r10, r11, r12 }, 0x40C5E533u);
+    check("XNOR", { r10, r11, r12 }, 0x40C5C533u);
+    check("CLZ", { r10, r11 }, 0x60059513u);
+    check("CTZ", { r10, r11 }, 0x60159513u);
+    check("CPOP", { r10, r11 }, 0x60259513u);
+    check("CLZW", { r10, r11 }, 0x6005951Bu);
+    check("CTZW", { r10, r11 }, 0x6015951Bu);
+    check("CPOPW", { r10, r11 }, 0x6025951Bu);
+    check("MAX", { r10, r11, r12 }, 0x0AC5E533u);
+    check("MAXU", { r10, r11, r12 }, 0x0AC5F533u);
+    check("MIN", { r10, r11, r12 }, 0x0AC5C533u);
+    check("MINU", { r10, r11, r12 }, 0x0AC5D533u);
+    check("SEXT_B", { r10, r11 }, 0x60459513u);
+    check("SEXT_H", { r10, r11 }, 0x60559513u);
+    check("ZEXT_H", { r10, r11 }, 0x0805C53Bu);
+    check("ROL", { r10, r11, r12 }, 0x60C59533u);
+    check("ROR", { r10, r11, r12 }, 0x60C5D533u);
+    check("RORI", { r10, r11, sh37 }, 0x6255D513u);
+    check("ROLW", { r10, r11, r12 }, 0x60C5953Bu);
+    check("RORW", { r10, r11, r12 }, 0x60C5D53Bu);
+    check("RORIW", { r10, r11, sh13 }, 0x60D5D51Bu);
+    check("ORC_B", { r10, r11 }, 0x2875D513u);
+    check("REV8", { r10, r11 }, 0x6B85D513u);
+
+    // Zbc
+    check("CLMUL", { r10, r11, r12 }, 0x0AC59533u);
+    check("CLMULH", { r10, r11, r12 }, 0x0AC5B533u);
+    check("CLMULR", { r10, r11, r12 }, 0x0AC5A533u);
+
+    // Zbs
+    check("BCLR", { r10, r11, r12 }, 0x48C59533u);
+    check("BCLRI", { r10, r11, sh37 }, 0x4A559513u);
+    check("BEXT", { r10, r11, r12 }, 0x48C5D533u);
+    check("BEXTI", { r10, r11, sh37 }, 0x4A55D513u);
+    check("BINV", { r10, r11, r12 }, 0x68C59533u);
+    check("BINVI", { r10, r11, sh37 }, 0x6A559513u);
+    check("BSET", { r10, r11, r12 }, 0x28C59533u);
+    check("BSETI", { r10, r11, sh37 }, 0x2A559513u);
+}
+
+// Verifies encoding of RVV 1.0 instructions and vsetvli/vsetivli against llvm-objdump-17 reference words.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64EncodeRvvExpanded)
+{
+    auto reg = [](uint8_t id)
+    {
+        ResolvedOperand op{};
+        op.m_kind = ResolvedOperand::Kind::Register;
+        op.m_reg = id;
+        return op;
+    };
+    auto imm = [](int64_t v)
+    {
+        ResolvedOperand op{};
+        op.m_kind = ResolvedOperand::Kind::Immediate;
+        op.m_imm = v;
+        return op;
+    };
+
+    auto check = [&](const char *name, const std::vector<ResolvedOperand> &ops, uint32_t expectedWord)
+    {
+        const EncodingDesc *desc = findEncodingDesc(name);
+        ASSERT_NE(desc, nullptr) << name;
+        std::vector<uint8_t> out;
+        EzCodeEmitter::EncodeResult res;
+        ASSERT_TRUE(InstructionEncoder::encode(*desc, ops, out, res)) << name;
+        ASSERT_EQ(out.size(), 4u) << name;
+        EXPECT_EQ(readWord(out, 0), expectedWord) << name;
+    };
+
+    check("VSUB_VV", { reg(1), reg(2), reg(3) }, 0x0A2180D7u);
+    check("VDIV_VV", { reg(1), reg(2), reg(3) }, 0x8621A0D7u);
+    check("VDIVU_VV", { reg(1), reg(2), reg(3) }, 0x8221A0D7u);
+    check("VFSUB_VV", { reg(1), reg(2), reg(3) }, 0x0A2190D7u);
+    check("VFDIV_VV", { reg(1), reg(2), reg(3) }, 0x822190D7u);
+    check("VSETVLI", { reg(0), reg(10), imm(0x0D0) }, 0x0D057057u);
+    check("VSETIVLI", { reg(0), imm(4), imm(0x0D0) }, 0xCD027057u);
+    check("VFMIN_VV", { reg(1), reg(2), reg(3) }, 0x122190D7u);
+    check("VFMAX_VV", { reg(1), reg(2), reg(3) }, 0x1A2190D7u);
+    check("VMINU_VV", { reg(1), reg(2), reg(3) }, 0x122180D7u);
+    check("VMAXU_VV", { reg(1), reg(2), reg(3) }, 0x1A2180D7u);
+    check("VRSUB_VI", { reg(1), reg(2), imm(0) }, 0x0E2030D7u);
+    check("VFNEG_V", { reg(1), reg(2) }, 0x262110D7u);
+    check("VXOR_VI", { reg(1), reg(2), imm(31) }, 0x2E2FB0D7u);
+    check("VMV_V_X", { reg(1), reg(10) }, 0x5E0540D7u);
+    check("VFMV_V_F", { reg(1), reg(10) }, 0x5E0550D7u);
+    check("VMV_X_S", { reg(10), reg(2) }, 0x42202557u);
+    check("VFMV_F_S", { reg(10), reg(2) }, 0x42201557u);
+    check("VMV_S_X", { reg(1), reg(10) }, 0x420560D7u);
+    check("VFMV_S_F", { reg(1), reg(10) }, 0x420550D7u);
+    check("VSLIDEDOWN_VI", { reg(1), reg(2), imm(3) }, 0x3E21B0D7u);
+    check("VSLIDEUP_VI", { reg(1), reg(2), imm(3) }, 0x3A21B0D7u);
+    check("VRGATHER_VV", { reg(1), reg(2), reg(3) }, 0x322180D7u);
+    check("VRGATHER_VI", { reg(1), reg(2), imm(3) }, 0x3221B0D7u);
+    check("VMV1R_V", { reg(1), reg(2) }, 0x9E2030D7u);
+
+    // VR256 register move -> vmv2r.v v4, v2
+    ResolvedOperand dst256{};
+    dst256.m_kind = ResolvedOperand::Kind::Register;
+    dst256.m_isVr = true;
+    dst256.m_sizeBytes = 32;
+    dst256.m_reg = 4;
+
+    ResolvedOperand src256{};
+    src256.m_kind = ResolvedOperand::Kind::Register;
+    src256.m_isVr = true;
+    src256.m_sizeBytes = 32;
+    src256.m_reg = 2;
+
+    std::vector<uint8_t> out256;
+    InstructionEncoder::encodeRegisterMove(dst256, src256, out256);
+    ASSERT_EQ(out256.size(), 4u);
+    EXPECT_EQ(readWord(out256, 0), 0x9E20B257u);
+}
