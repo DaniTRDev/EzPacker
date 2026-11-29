@@ -43,10 +43,10 @@ class RiscV64TargetInstructionSelector : public riscv64InstructionSelector
     bool trySelectBitmanip(MirBuilderContext *ctx, MirInstruction *inst); ///< Attempts Zba/Zbb/Zbs instruction selection when enabled.
     bool selectRET(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectFCMP(MirBuilderContext *ctx, MirInstruction *inst);
-    bool selectShift(MirBuilderContext *ctx, MirInstruction *inst);
-    bool selectUnary(MirBuilderContext *ctx, MirInstruction *inst);
-    bool selectImmFallback(MirBuilderContext *ctx, MirInstruction *inst);
-    class MirOperand *materializeImm(MirBuilderContext *ctx, MirInstruction *anchor, MirType *ty, int64_t val);
+    bool selectShift(MirBuilderContext *ctx, MirInstruction *inst);      ///< Selects 32/64-bit integer shifts (`SHL`/`SHR`/`SAR`) in immediate or register form.
+    bool selectUnary(MirBuilderContext *ctx, MirInstruction *inst);      ///< Selects integer unary `NEG` (`sub`/`subw` from `zero`) and `NOT` (`xori` `-1`).
+    bool selectImmFallback(MirBuilderContext *ctx, MirInstruction *inst);///< Lowers `SUB` with simm12 immediates via `ADDI` or materializes out-of-range immediates and retries selection.
+    class MirOperand *materializeImm(MirBuilderContext *ctx, MirInstruction *anchor, MirType *ty, int64_t val); ///< Materializes an integer constant into a virtual register before @p anchor.
     bool selectVectorALU(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectVNEG(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects RVV vector negation (`vrsub.vi` / `vfneg.v`).
     bool selectVNOT(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects RVV vector bitwise NOT (`vxor.vi`).

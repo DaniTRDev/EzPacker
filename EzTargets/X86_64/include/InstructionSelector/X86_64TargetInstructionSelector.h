@@ -34,7 +34,7 @@ class X86_64TargetInstructionSelector : public x86_64InstructionSelector
     /// Lowers an unconditional JMP into a target jump, folding the destination if possible.
     bool selectJMP(MirBuilderContext *ctx, MirInstruction *inst);
 
-    /// Lowers a conditional branch, choosing the matching Jcc condition code.
+    /// Lowers a conditional branch with compare-and-branch fusion (`CMP`/`TEST` -> `Jcc`) and fallthrough elision/inversion.
     bool selectBR_COND(MirBuilderContext *ctx, MirInstruction *inst);
 
     /// Lowers a CALL, collecting the callee reference and argument setup.
@@ -52,7 +52,7 @@ class X86_64TargetInstructionSelector : public x86_64InstructionSelector
     /// Lowers a PHI by inserting copies on the incoming edges of its block.
     bool selectPHI(MirBuilderContext *ctx, MirInstruction *inst);
 
-    /// Lowers a register/immediate MOV using the generated instruction table.
+    /// Lowers a register/immediate MOV, emitting `XOR32zero`/`XOR64zero` for integer zero immediates.
     bool selectMOV(MirBuilderContext *ctx, MirInstruction *inst);
 
     /// Lowers an integer TRUNC instruction.

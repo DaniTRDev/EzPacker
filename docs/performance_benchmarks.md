@@ -217,7 +217,44 @@ Building on Milestone 2 (`feat/backend-ra-loop-remat-addressing`), the backend c
 
 ---
 
-## 10. Remaining Optimization Roadmap
+## 10. RISC-V 64 Full-Corpus Lowering & x86-64 / Target Peephole Code-Size Optimizations
+
+Building on Milestone 3 (`perf/riscv-movaddr-and-text-size`), backend lowering and target peephole optimization were expanded across two areas:
+1. **RISC-V 64 Full-Corpus Instruction Selection (`RiscV64TargetInstructionSelector`)**: Added `MOV_ADDR` lowering via `selectMOV()`, dedicated 32/64-bit integer shift lowering (`selectShift()`), unary `NEG`/`NOT` lowering (`selectUnary()`), and out-of-range immediate fallback (`selectImmFallback()` / `materializeImm()`), enabling full compilation of `examples/mega_stress.c` (`148/148` functions).
+2. **x86-64 & `MirTargetPeepholePass` Code-Size Optimizations**:
+   - **Compare-and-Branch Fusion & Fallthrough Elision/Inversion (`X86_64TargetInstructionSelector::selectBR_COND()`)**: Fuses `CMP`/`TEST` + `SETcc` feeding `BR_COND` directly into `Jcc` and elides or inverts fallthrough jumps based on block layout order.
+   - **Compact Zeroing (`XOR32zero` / `XOR64zero`)**: Intercepts integer zero `MOV`s in `X86_64TargetInstructionSelector::selectMOV()` and encodes 2-byte `xorl` zeroing in `X86_64InstructionEncoder`.
+   - **Cross-Class Self-Move & Intra-Block Dead-Write Elimination (`MirTargetPeepholePass`)**: Eliminates redundant same-bank self-moves (`tryEliminateSelfMove()`) and intra-block register writes overwritten before any intervening read (`tryEliminateDeadWrite()`).
+
+### Measured Results: `ezc` vs `gcc 13.3.0` vs `clang-17` (LLVM `17.0.6`)
+
+- **Workload**: `examples/mega_stress.c` (`3,623 LOC`, `148 functions`).
+- **Environment**: 2 vCPUs, Release build, 1 warmup + 5 timed runs.
+
+#### `x86_64-linux-gnu`
+| Compiler & Flags | Median (ms) | p95 (ms) | KLOC/s | Peak RSS (KB) | `.text` (B) | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `ezc -O0 -j 2` | `90.94` | `91.41` | `39.84` | `37,884` | `31,281` | Down from `34,540 B` |
+| `ezc -O2 -j 1` | `120.94` | `121.49` | `29.96` | `36,612` | `13,887` | Down from `16,506 B` (`-15.9%`) |
+| `ezc -O2 -j 2` | **`95.19`** | `95.28` | **`38.06`** | `37,236` | **`13,887`** | **3.48x faster than `gcc -O2`**, **2.86x faster than `clang-17 -O2`** |
+| `ezc -O2 -g -j 2` | `99.39` | `100.08` | `36.45` | `38,104` | `13,887` | Full DWARF debug info |
+| `gcc 13.3.0 -O2` | `331.13` | `332.59` | `10.94` | `33,232` | `9,863` | Local GCC baseline |
+| `clang-17 -O2` (LLVM `17.0.6`) | `272.41` | `282.24` | `13.30` | `84,860` | `6,623` | Local Clang/LLVM baseline |
+
+#### `riscv64-linux-gnu`
+| Compiler & Flags | Median (ms) | p95 (ms) | KLOC/s | Peak RSS (KB) | `.text` (B) | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `ezc rv64 -O0 -j 2` | `91.36` | `92.68` | `39.66` | `38,884` | `34,760` | Full `148/148` functions |
+| `ezc rv64 -O2 -j 1` | `131.73` | `132.02` | `27.50` | `37,364` | `19,116` | Single-threaded `-O2` |
+| `ezc rv64 -O2 -j 2` | **`101.47`** | `102.27` | **`35.70`** | `38,104` | `19,116` | **2.45x faster than `clang-17 rv64 -O2`** |
+| `ezc rv64 -O2 +zba,+zbb,+zbc,+zbs -j 2` | **`102.49`** | `103.20` | **`35.35`** | `37,976` | **`17,800`** | `-1,316 B` (`-6.9%`) vs base `-O2`; **2.36x faster than `clang-17 rv64 -O2 +zba..zbs`** |
+| `clang-17 rv64 -O0` | `162.06` | `163.24` | `22.36` | `82,304` | `23,014` | Local Clang/LLVM baseline |
+| `clang-17 rv64 -O2` | `248.73` | `249.13` | `14.57` | `89,688` | `7,092` | Local Clang/LLVM baseline |
+| `clang-17 rv64 -O2 +zba..zbs` | `241.51` | `250.69` | `15.00` | `89,512` | `6,864` | Local Clang/LLVM Bitmanip baseline |
+
+---
+
+## 11. Remaining Optimization Roadmap
 
 Completed in Milestone 1:
 - **Sparse Bitset Liveness (`FunctionLivenessData` + backward worklist)** — implemented in `LivenessAnalysisPass`.
@@ -235,6 +272,11 @@ Completed in Milestone 3:
 - **Loop-Depth Weighted Spill Costs, Loop-Priority Coalescing & Caller-Saved Coloring (`OPT-03`)** — implemented in `MirRegisterAllocator` and `LinearScanStrategy`.
 - **Cross-Block Rematerialization** — implemented in `MirRegisterAllocator`, `LinearScanStrategy`, `X86_64RegisterAllocator`, and `RiscV64RegisterAllocator`.
 - **x86-64 SIB Addressing Mode Synthesis** — implemented in `X86AddressingModeMatcher` and `MirInstructionSelector`.
+
+Completed in `perf/riscv-movaddr-and-text-size`:
+- **RISC-V 64 `MOV_ADDR`, Shift, Unary & Immediate-Fallback Lowering** — implemented in `RiscV64TargetInstructionSelector`.
+- **x86-64 Compare-and-Branch Fusion, Fallthrough Elision/Inversion & `XOR32zero`/`XOR64zero`** — implemented in `X86_64TargetInstructionSelector` and `X86_64InstructionEncoder`.
+- **Cross-Class Self-Move & Intra-Block Dead-Write Elimination** — implemented in `MirTargetPeepholePass`.
 
 Remaining future work:
 1. **Middle-End & Backend Code-Size / Loop Optimizations**: Native aggregate SROA (`FE-01`), live-range splitting across control-flow edges, and cross-block store/load elimination to close the remaining `.text` gap vs `gcc -O2`.
