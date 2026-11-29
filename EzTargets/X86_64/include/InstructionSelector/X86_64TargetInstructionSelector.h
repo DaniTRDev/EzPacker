@@ -79,6 +79,9 @@ class X86_64TargetInstructionSelector : public x86_64InstructionSelector
     /// Lowers integer shift operations (SHL, SHR, SAR).
     bool selectSHIFT(MirBuilderContext *ctx, MirInstruction *inst);
 
+    /// Folds simm32 integer immediates (direct or from single-use MOV) into ADD/SUB/AND/OR/XOR.
+    bool trySelectAluImmFold(MirBuilderContext *ctx, MirInstruction *inst);
+
     /// Lowers integer subtract operation (SUB) when immediate exceeds simm32 or ISF fails.
     bool selectSUB(MirBuilderContext *ctx, MirInstruction *inst);
 

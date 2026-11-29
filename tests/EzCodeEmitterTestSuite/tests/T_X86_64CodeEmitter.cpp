@@ -349,3 +349,58 @@ TEST_F(EzCodeEmitterTestSuite, TestBranchRelaxerShortAndRelocOffsets)
     EXPECT_EQ(it->second[0]->m_relocType, TargetCodeRelocationType::BranchRel32);
     EXPECT_EQ(it->second[0]->m_address, 4u);
 }
+
+// Verifies x86-64 immediate folding (XOR/CMP with single-use MOV -> XOR32ri/CMP32ri)
+// and single-use LOAD + ZEXT folding (-> MOVZX32_16m).
+TEST_F(EzCodeEmitterTestSuite, TestX86ImmFoldAndLoadZextFold)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+
+    auto *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    auto *gpr64 = target.getAvailableRegisterBanks()[0]->getClass("GPR64");
+    ASSERT_NE(gpr32, nullptr);
+    ASSERT_NE(gpr64, nullptr);
+
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(tt->i32(), {}, "x86_fold_test");
+    MirBlock *entry = fn->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirType *ptrI16 = tt->getPtr(tt->i16());
+    MirRegister *ptr = ob.buildVReg(ptrI16, "ptr");
+    ib.MOV(ptr, ob.buildPhysReg(ptrI16, 7, "rdi", gpr64));
+    MirRegister *ld = ob.buildVReg(tt->i16(), "ld");
+    ib.LOAD(ld, ptr);
+    MirRegister *zext = ob.buildVReg(tt->i32(), "zext");
+    ib.ZEXT(zext, ld);
+    MirRegister *cneg1 = ob.buildVReg(tt->i32(), "cneg1");
+    ib.MOV(cneg1, ob.buildInt(tt->i32(), FlexInt(static_cast<int64_t>(-1), 32)));
+    MirRegister *xored = ob.buildVReg(tt->i32(), "xored");
+    ib.XOR(xored, zext, cneg1);
+    ib.MOV(ob.buildPhysReg(tt->i32(), 0, "eax", gpr32), xored);
+    ib.RET();
+
+    ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+    std::vector<std::string> insts;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+        {
+            insts.emplace_back(inst->getTargetDesc()->getName());
+        }
+    }
+    auto has = [&](std::string_view n) { return std::find(insts.begin(), insts.end(), n) != insts.end(); };
+
+    EXPECT_TRUE(has("MOVZX32_16m"));
+    EXPECT_FALSE(has("LOAD16"));
+    EXPECT_FALSE(has("MOVZX32_16"));
+    EXPECT_TRUE(has("XOR32ri"));
+    EXPECT_FALSE(has("XOR32rr"));
+    EXPECT_FALSE(has("MOV32ri"));
+}

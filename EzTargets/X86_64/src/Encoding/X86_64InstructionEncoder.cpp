@@ -398,7 +398,8 @@ bool encodeAluImmForm(const EncodingDesc &desc, std::span<const ResolvedOperand>
 
     uint8_t sizeBytes = resolveSize(desc, operands);
     int64_t imm = immOp->m_imm;
-    bool fitsImm8 = (imm >= -128 && imm <= 127); // Sign-extended imm8 avoids a full-width immediate.
+    // Sign-extended imm8 (0x83 /reg ib) saves 3 bytes over imm32 (0x81 /reg id) when not relocated.
+    bool fitsImm8 = !immOp->m_needsReloc && (imm >= -128 && imm <= 127);
 
     Rex rex;
     rex.b = extBit(rmOp->m_reg);
@@ -462,7 +463,7 @@ bool encodeImulImmForm(const EncodingDesc &desc, std::span<const ResolvedOperand
 
     uint8_t sizeBytes = resolveSize(desc, operands);
     int64_t imm = immOp->m_imm;
-    bool fitsImm8 = (imm >= -128 && imm <= 127);
+    bool fitsImm8 = !immOp->m_needsReloc && (imm >= -128 && imm <= 127);
 
     Rex rex;
     rex.r = extBit(regOp->m_reg);
