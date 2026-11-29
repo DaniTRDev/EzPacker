@@ -412,6 +412,17 @@ class MirRegisterAllocator
      */
     void eliminateRedundantCopies(class RegisterAllocatorCtx *ctx);
 
+    /**
+     * Populates additional target-specific reserved physical registers (e.g. RISC-V zero/gp/tp)
+     * that must never be allocated or coalesced as destinations.
+     */
+    virtual void collectTargetReservedRegs(class TargetDesc *targetDesc,
+                                           std::pmr::unordered_set<MirRegisterRef> &reservedRegs) const
+    {
+        (void)targetDesc;
+        (void)reservedRegs;
+    }
+
   protected:
     /**
      * Returns true if the instruction is a DALLOC.

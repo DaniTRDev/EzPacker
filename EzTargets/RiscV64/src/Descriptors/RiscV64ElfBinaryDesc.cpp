@@ -18,7 +18,8 @@ RiscV64ElfBinaryDesc::RiscV64ElfBinaryDesc(std::pmr::memory_resource *alloc, boo
 void RiscV64ElfBinaryDesc::initialize()
 {
     m_sections.clear();
-    Helpers::ObjectFormat::CreateElfSections(m_sections, m_alloc);
+    // RISC-V 64 instructions are 4-byte aligned (never emit x86 0x90 padding bytes).
+    Helpers::ObjectFormat::CreateElfSections(m_sections, m_alloc, 4, 0x00);
 }
 
 } // namespace EzTargets::RiscV64

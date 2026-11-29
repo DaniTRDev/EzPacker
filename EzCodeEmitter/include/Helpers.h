@@ -49,7 +49,9 @@ extern void CreateCoffSections(std::pmr::unordered_map<SectionType, CodeSection 
  *
  */
 extern void CreateElfSections(std::pmr::unordered_map<SectionType, CodeSection *> &sectionMap,
-                              std::pmr::memory_resource *alloc);
+                              std::pmr::memory_resource *alloc,
+                              size_t textAlignment = 16,
+                              uint8_t textPadByte = 0x90);
 
 /**
  * Instantiates and registers the standard binary sections compliant with the Apple Mach-O specification.

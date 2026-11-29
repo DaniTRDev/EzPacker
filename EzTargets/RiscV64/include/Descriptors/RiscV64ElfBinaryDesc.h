@@ -27,6 +27,9 @@ class RiscV64ElfBinaryDesc : public EzTriple::BasicBinaryDesc
     /// Reports the ELF object container format.
     TargetObjectFormat getObjectFormat() const override { return TargetObjectFormat::ELF; }
 
+    /// RISC-V 64 instructions are 4-byte aligned (no 16-byte x86-style function padding).
+    size_t getFunctionAlignment() const override { return 4; }
+
     /// Creates the concrete ELF sections and wires them into m_sections.
     void initialize() override;
 };

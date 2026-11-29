@@ -108,6 +108,8 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
         }
     }
 
+    collectTargetReservedRegs(ctx->m_targetDesc, ctx->m_reservedRegs);
+
     DenseBitSet live(ctx->m_scratchAlloc);
     std::pmr::vector<MirRegisterRef> defs(ctx->m_scratchAlloc);
     std::pmr::vector<MirRegisterRef> uses(ctx->m_scratchAlloc);
