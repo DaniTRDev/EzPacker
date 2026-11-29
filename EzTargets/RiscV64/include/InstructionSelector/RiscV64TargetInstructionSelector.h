@@ -26,10 +26,10 @@ class RiscV64TargetInstructionSelector : public riscv64InstructionSelector
 
   private:
     bool selectJMP(MirBuilderContext *ctx, MirInstruction *inst);
-    bool selectBR_COND(MirBuilderContext *ctx, MirInstruction *inst);
+    bool selectBR_COND(MirBuilderContext *ctx, MirInstruction *inst);    ///< Lowers conditional branches with compare-and-branch fusion (`BEQ`/`BNE`/`BLT`/`BGE`/`BLTU`/`BGEU`) and fallthrough elision.
     bool selectCALL(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectCMP(MirBuilderContext *ctx, MirInstruction *inst);
-    bool selectLOAD(MirBuilderContext *ctx, MirInstruction *inst);
+    bool selectLOAD(MirBuilderContext *ctx, MirInstruction *inst);       ///< Lowers memory loads, folding single-use `ZEXT`/`SEXT` extensions into `LBU`/`LHU`/`LWU`/`LB`/`LH`/`LW`.
     bool selectSTORE(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectPHI(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectMOV(MirBuilderContext *ctx, MirInstruction *inst);

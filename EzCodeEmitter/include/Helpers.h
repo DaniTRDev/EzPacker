@@ -33,7 +33,7 @@ extern void CreateCoffSections(std::pmr::unordered_map<SectionType, CodeSection 
  * Instantiates and registers the standard binary sections compliant with the System V / Linux ELF specification.
  *
  * Populates sectionMap with the following canonical section configurations:
- *  - SectionType::Text:             ".text"         (Executable, Read-Only, 16-byte alignment, 0x90 NOP padding)
+ *  - SectionType::Text:             ".text"         (Executable, Read-Only, configurable alignment/padding; defaults to 16-byte alignment, 0x90 NOP padding)
  *  - SectionType::ReadOnly:         ".rodata"       (Read-Only, 16-byte alignment for SIMD/constants, 0x00 padding)
  *  - SectionType::ReadOnlyWithRel:  ".data.rel.ro"  (Read-Only, 8-byte alignment, relocatable constants, 0x00 padding)
  *  - SectionType::CString:          ".rodata"       (Aliased to .rodata)
@@ -47,6 +47,10 @@ extern void CreateCoffSections(std::pmr::unordered_map<SectionType, CodeSection 
  *
  * All scalar encodings are configured as Little-Endian.
  *
+ * @param sectionMap    Output map populated with canonical ELF sections.
+ * @param alloc         PMR memory resource used to allocate section objects.
+ * @param textAlignment Byte alignment for `.text` (default 16 for x86-64; RISC-V 64 uses 4).
+ * @param textPadByte   Padding byte for `.text` (default 0x90 NOP for x86-64; RISC-V 64 uses 0x00).
  */
 extern void CreateElfSections(std::pmr::unordered_map<SectionType, CodeSection *> &sectionMap,
                               std::pmr::memory_resource *alloc,
