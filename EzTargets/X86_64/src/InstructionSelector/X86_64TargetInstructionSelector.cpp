@@ -41,6 +41,22 @@ bool X86_64TargetInstructionSelector::select(MirBuilderContext *ctx, MirInstruct
         return false;
     }
 
+    // 0. Intercept integer-zero MOVs so we emit compact 2-byte xorl %r, %r instead of 5/10-byte mov $0
+    if (inst->getOpCode() == MirInstructionOpCode::MOV && inst->getOperandCount() >= 2)
+    {
+        auto *dst = inst->getOperand(0);
+        auto *src = inst->getOperand(1);
+        if (dst && dst->getType() == MirOperandType::Register &&
+            src && src->getType() == MirOperandType::Integer &&
+            src->get<MirInteger>()->getValue().getI64() == 0 &&
+            (!dst->getMirType() ||
+             (dst->getMirType()->getKind() != MirTypeKind::FloatingPoint &&
+              dst->getMirType()->getKind() != MirTypeKind::Vector)))
+        {
+            return selectMOV(ctx, inst);
+        }
+    }
+
     // 1. Try base generated instruction selector first
     if (x86_64InstructionSelector::select(ctx, inst))
     {
@@ -163,8 +179,346 @@ bool X86_64TargetInstructionSelector::selectBR_COND(MirBuilderContext *ctx, MirI
     auto *falseBlock = inst->getOperand(2);
 
     MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
-    MirOperandBuilder ob(ctx);
 
+    // Determine the immediately following block in layout order for fallthrough elision / inversion.
+    MirBlock *curBlock = inst->getOwner();
+    MirBlock *nextBlock = nullptr;
+    MirFunction *func = curBlock ? curBlock->getOwner() : nullptr;
+    if (func)
+    {
+        const auto &blocks = func->getBlocks();
+        for (auto it = blocks.begin(); it != blocks.end(); ++it)
+        {
+            if (*it == curBlock)
+            {
+                auto nextIt = it;
+                ++nextIt;
+                if (nextIt != blocks.end())
+                {
+                    nextBlock = *nextIt;
+                }
+                break;
+            }
+        }
+    }
+
+    auto isNextBlock = [nextBlock](MirOperand *op) -> bool
+    {
+        if (!nextBlock || !op || op->getType() != MirOperandType::Reference)
+        {
+            return false;
+        }
+        auto *ref = op->get<MirReference>();
+        return ref && ref->isBlock() && ref->getRefId() == nextBlock->getId();
+    };
+
+    const bool falseIsNext = isNextBlock(falseBlock);
+    const bool trueIsNext = isNextBlock(trueBlock);
+
+    // Constant boolean condition: emit at most one unconditional jump.
+    if (cond && cond->getType() == MirOperandType::Integer)
+    {
+        bool takeTrue = (cond->get<MirInteger>()->getValue().getI64() != 0);
+        MirOperand *target = takeTrue ? trueBlock : falseBlock;
+        if (!isNextBlock(target))
+        {
+            ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JMP),
+                           inst->getSourceRef(),
+                           { target });
+        }
+        inst->eraseFromOwner();
+        return true;
+    }
+
+    // Helper: map SETcc -> Jcc
+    auto setccToJcc = [](uint32_t opId, x86_64TargetInst::OpCode &outJcc) -> bool
+    {
+        switch (opId)
+        {
+            case x86_64TargetInst::SETE:  outJcc = x86_64TargetInst::JE;  return true;
+            case x86_64TargetInst::SETNE: outJcc = x86_64TargetInst::JNE; return true;
+            case x86_64TargetInst::SETL:  outJcc = x86_64TargetInst::JL;  return true;
+            case x86_64TargetInst::SETLE: outJcc = x86_64TargetInst::JLE; return true;
+            case x86_64TargetInst::SETG:  outJcc = x86_64TargetInst::JG;  return true;
+            case x86_64TargetInst::SETGE: outJcc = x86_64TargetInst::JGE; return true;
+            case x86_64TargetInst::SETB:  outJcc = x86_64TargetInst::JB;  return true;
+            case x86_64TargetInst::SETBE: outJcc = x86_64TargetInst::JBE; return true;
+            case x86_64TargetInst::SETA:  outJcc = x86_64TargetInst::JA;  return true;
+            case x86_64TargetInst::SETAE: outJcc = x86_64TargetInst::JAE; return true;
+            default: return false;
+        }
+    };
+
+    // Helper: invert Jcc -> J!cc (used for integer comparisons and TEST)
+    auto invertJcc = [](x86_64TargetInst::OpCode jcc) -> x86_64TargetInst::OpCode
+    {
+        switch (jcc)
+        {
+            case x86_64TargetInst::JE:  return x86_64TargetInst::JNE;
+            case x86_64TargetInst::JNE: return x86_64TargetInst::JE;
+            case x86_64TargetInst::JL:  return x86_64TargetInst::JGE;
+            case x86_64TargetInst::JGE: return x86_64TargetInst::JL;
+            case x86_64TargetInst::JLE: return x86_64TargetInst::JG;
+            case x86_64TargetInst::JG:  return x86_64TargetInst::JLE;
+            case x86_64TargetInst::JB:  return x86_64TargetInst::JAE;
+            case x86_64TargetInst::JAE: return x86_64TargetInst::JB;
+            case x86_64TargetInst::JBE: return x86_64TargetInst::JA;
+            case x86_64TargetInst::JA:  return x86_64TargetInst::JBE;
+            default: return jcc;
+        }
+    };
+
+    // Helper: map generic CMP_* opcode -> Jcc
+    auto cmpOpToJcc = [](MirInstructionOpCode op, bool isFloat, x86_64TargetInst::OpCode &outJcc) -> bool
+    {
+        if (isFloat)
+        {
+            switch (op)
+            {
+                case MirInstructionOpCode::CMP_EQ:  outJcc = x86_64TargetInst::JE;  return true;
+                case MirInstructionOpCode::CMP_NE:  outJcc = x86_64TargetInst::JNE; return true;
+                case MirInstructionOpCode::CMP_ULT: outJcc = x86_64TargetInst::JB;  return true;
+                case MirInstructionOpCode::CMP_ULE: outJcc = x86_64TargetInst::JBE; return true;
+                case MirInstructionOpCode::CMP_UGT: outJcc = x86_64TargetInst::JA;  return true;
+                case MirInstructionOpCode::CMP_UGE: outJcc = x86_64TargetInst::JAE; return true;
+                default: return false;
+            }
+        }
+        switch (op)
+        {
+            case MirInstructionOpCode::CMP_EQ:  outJcc = x86_64TargetInst::JE;  return true;
+            case MirInstructionOpCode::CMP_NE:  outJcc = x86_64TargetInst::JNE; return true;
+            case MirInstructionOpCode::CMP_SLT: outJcc = x86_64TargetInst::JL;  return true;
+            case MirInstructionOpCode::CMP_SLE: outJcc = x86_64TargetInst::JLE; return true;
+            case MirInstructionOpCode::CMP_SGT: outJcc = x86_64TargetInst::JG;  return true;
+            case MirInstructionOpCode::CMP_SGE: outJcc = x86_64TargetInst::JGE; return true;
+            case MirInstructionOpCode::CMP_ULT: outJcc = x86_64TargetInst::JB;  return true;
+            case MirInstructionOpCode::CMP_ULE: outJcc = x86_64TargetInst::JBE; return true;
+            case MirInstructionOpCode::CMP_UGT: outJcc = x86_64TargetInst::JA;  return true;
+            case MirInstructionOpCode::CMP_UGE: outJcc = x86_64TargetInst::JAE; return true;
+            default: return false;
+        }
+    };
+
+    // 1a. Bottom-up compare-and-branch fusion (generic unselected CMP_* immediately preceding BR_COND):
+    //     MirInstructionSelector selects blocks bottom-up, so CMP_* is typically still generic here.
+    if (auto *condReg = cond ? cond->get<MirRegister>() : nullptr;
+        condReg && condReg->isVirtual() && func && func->getRegisterInfo() &&
+        func->getRegisterInfo()->getUseCount(condReg->getRegId()) == 1)
+    {
+        MirInstruction *prevInst = inst->getPrev();
+        if (prevInst && !prevInst->isSelected() && prevInst->getTargetDesc() == nullptr &&
+            prevInst->getOperandCount() >= 3 &&
+            prevInst->getOperand(0) && prevInst->getOperand(0)->getType() == MirOperandType::Register &&
+            prevInst->getOperand(0)->get<MirRegister>()->isVirtual() &&
+            prevInst->getOperand(0)->get<MirRegister>()->getRegId() == condReg->getRegId())
+        {
+            auto *lhs = prevInst->getOperand(1);
+            auto *rhs = prevInst->getOperand(2);
+            bool isFloat = (lhs && lhs->getMirType() &&
+                            lhs->getMirType()->getKind() == MirTypeKind::FloatingPoint);
+            x86_64TargetInst::OpCode jccOp = x86_64TargetInst::JNE;
+            if (lhs && rhs && lhs->getType() == MirOperandType::Register &&
+                cmpOpToJcc(prevInst->getOpCode(), isFloat, jccOp))
+            {
+                if (isFloat)
+                {
+                    bool is64 = (lhs->getMirType()->getTotalSizeInBits() == 64);
+                    std::string_view fprClass = is64 ? "FPR64" : "FPR32";
+                    if (auto *r = lhs->get<MirRegister>(); r && !r->getRegClass())
+                        r->setClass(findClass(fprClass));
+                    if (auto *r = rhs->get<MirRegister>(); r && !r->getRegClass())
+                        r->setClass(findClass(fprClass));
+
+                    auto ucomiOp = is64 ? x86_64TargetInst::UCOMISD : x86_64TargetInst::UCOMISS;
+                    ib.buildTarget(x86_64TargetInst::getTargetDesc(ucomiOp),
+                                   prevInst->getSourceRef(),
+                                   { lhs, rhs });
+
+                    // Keep float UCOMIS* non-inverted for NaN safety; elide fallthrough JMP only.
+                    ib.buildTarget(x86_64TargetInst::getTargetDesc(jccOp),
+                                   inst->getSourceRef(),
+                                   { trueBlock });
+                    if (!falseIsNext)
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JMP),
+                                       inst->getSourceRef(),
+                                       { falseBlock });
+                    }
+                    inst->eraseFromOwner();
+                    prevInst->eraseFromOwner();
+                    return true;
+                }
+                else
+                {
+                    bool is64 = (lhs->getMirType() && lhs->getMirType()->getTotalSizeInBits() == 64);
+                    if (auto *r = lhs->get<MirRegister>(); r && r->getRegClass())
+                        is64 = (r->getRegClass() == findClass("GPR64"));
+                    std::string_view gprClass = is64 ? "GPR64" : "GPR32";
+                    if (auto *r = lhs->get<MirRegister>(); r && !r->getRegClass())
+                        r->setClass(findClass(gprClass));
+
+                    if (rhs->getType() == MirOperandType::Integer)
+                    {
+                        int64_t val = rhs->get<MirInteger>()->getValue().getI64();
+                        if (val == 0 && (prevInst->getOpCode() == MirInstructionOpCode::CMP_EQ ||
+                                         prevInst->getOpCode() == MirInstructionOpCode::CMP_NE))
+                        {
+                            auto testOp = is64 ? x86_64TargetInst::TEST64rr : x86_64TargetInst::TEST32rr;
+                            ib.buildTarget(x86_64TargetInst::getTargetDesc(testOp),
+                                           prevInst->getSourceRef(),
+                                           { lhs, lhs });
+                        }
+                        else if (is64 && (val < -2147483648LL || val > 2147483647LL))
+                        {
+                            MirOperandBuilder ob(ctx);
+                            MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "", nullptr, findClass("GPR64"));
+                            ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::MOV64ri),
+                                           prevInst->getSourceRef(),
+                                           { tmp, rhs });
+                            ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::CMP64rr),
+                                           prevInst->getSourceRef(),
+                                           { lhs, tmp });
+                        }
+                        else
+                        {
+                            auto cmpOp = is64 ? x86_64TargetInst::CMP64ri : x86_64TargetInst::CMP32ri;
+                            ib.buildTarget(x86_64TargetInst::getTargetDesc(cmpOp),
+                                           prevInst->getSourceRef(),
+                                           { lhs, rhs });
+                        }
+                    }
+                    else
+                    {
+                        if (auto *r = rhs->get<MirRegister>(); r && !r->getRegClass())
+                            r->setClass(findClass(gprClass));
+                        auto cmpOp = is64 ? x86_64TargetInst::CMP64rr : x86_64TargetInst::CMP32rr;
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(cmpOp),
+                                       prevInst->getSourceRef(),
+                                       { lhs, rhs });
+                    }
+
+                    if (falseIsNext)
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(jccOp),
+                                       inst->getSourceRef(),
+                                       { trueBlock });
+                    }
+                    else if (trueIsNext)
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(invertJcc(jccOp)),
+                                       inst->getSourceRef(),
+                                       { falseBlock });
+                    }
+                    else
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(jccOp),
+                                       inst->getSourceRef(),
+                                       { trueBlock });
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JMP),
+                                       inst->getSourceRef(),
+                                       { falseBlock });
+                    }
+                    inst->eraseFromOwner();
+                    prevInst->eraseFromOwner();
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 1b. Already-lowered compare-and-branch fusion:
+    //    Match immediately preceding [XOR32zero/MOV32ri %cond, 0; (optional MOV64ri); CMP*/UCOMIS*; SETcc %cond]
+    //    when %cond is a single-use virtual register.
+    if (auto *condReg = cond ? cond->get<MirRegister>() : nullptr;
+        condReg && condReg->isVirtual() && func && func->getRegisterInfo() &&
+        func->getRegisterInfo()->getUseCount(condReg->getRegId()) == 1)
+    {
+        MirInstruction *setccInst = inst->getPrev();
+        x86_64TargetInst::OpCode jccOp = x86_64TargetInst::JNE;
+        if (setccInst && setccInst->getTargetDesc() &&
+            setccToJcc(setccInst->getTargetDesc()->getId(), jccOp) &&
+            setccInst->getOperandCount() >= 1 &&
+            setccInst->getOperand(0) &&
+            setccInst->getOperand(0)->getType() == MirOperandType::Register &&
+            setccInst->getOperand(0)->get<MirRegister>()->isVirtual() &&
+            setccInst->getOperand(0)->get<MirRegister>()->getRegId() == condReg->getRegId())
+        {
+            MirInstruction *cmpInst = setccInst->getPrev();
+            if (cmpInst && cmpInst->getTargetDesc())
+            {
+                uint32_t cmpId = cmpInst->getTargetDesc()->getId();
+                bool isIntCmp = (cmpId == x86_64TargetInst::CMP32rr || cmpId == x86_64TargetInst::CMP32ri ||
+                                 cmpId == x86_64TargetInst::CMP64rr || cmpId == x86_64TargetInst::CMP64ri);
+                bool isFloatCmp = (cmpId == x86_64TargetInst::UCOMISS || cmpId == x86_64TargetInst::UCOMISD);
+                if (isIntCmp || isFloatCmp)
+                {
+                    // Find optional dead zero-init (XOR32zero %cond or MOV32ri %cond, 0) right before CMP
+                    // (or before a MOV64ri materializing a 64-bit immediate for CMP64rr).
+                    MirInstruction *zeroCand = cmpInst->getPrev();
+                    if (zeroCand && zeroCand->getTargetDesc() &&
+                        zeroCand->getTargetDesc()->getId() == x86_64TargetInst::MOV64ri &&
+                        zeroCand->getOperandCount() >= 1 && zeroCand->getOperand(0) &&
+                        zeroCand->getOperand(0)->getType() == MirOperandType::Register &&
+                        zeroCand->getOperand(0)->get<MirRegister>()->getRegId() != condReg->getRegId())
+                    {
+                        zeroCand = zeroCand->getPrev();
+                    }
+
+                    MirInstruction *deadZeroInst = nullptr;
+                    if (zeroCand && zeroCand->getTargetDesc() && zeroCand->getOperandCount() >= 1 &&
+                        zeroCand->getOperand(0) && zeroCand->getOperand(0)->getType() == MirOperandType::Register &&
+                        zeroCand->getOperand(0)->get<MirRegister>()->isVirtual() &&
+                        zeroCand->getOperand(0)->get<MirRegister>()->getRegId() == condReg->getRegId())
+                    {
+                        uint32_t zId = zeroCand->getTargetDesc()->getId();
+                        if (zId == x86_64TargetInst::XOR32zero || zId == x86_64TargetInst::XOR64zero ||
+                            (zId == x86_64TargetInst::MOV32ri && zeroCand->getOperandCount() >= 2 &&
+                             zeroCand->getOperand(1) && zeroCand->getOperand(1)->getType() == MirOperandType::Integer &&
+                             zeroCand->getOperand(1)->get<MirInteger>()->getValue().getI64() == 0))
+                        {
+                            deadZeroInst = zeroCand;
+                        }
+                    }
+
+                    // Emit fused Jcc (+ optional JMP) directly after CMP*/UCOMIS*.
+                    // Keep UCOMIS* conservative (do not invert on NaN); invert integer Jcc when trueBlock is fallthrough.
+                    if (falseIsNext)
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(jccOp),
+                                       inst->getSourceRef(),
+                                       { trueBlock });
+                    }
+                    else if (!isFloatCmp && trueIsNext)
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(invertJcc(jccOp)),
+                                       inst->getSourceRef(),
+                                       { falseBlock });
+                    }
+                    else
+                    {
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(jccOp),
+                                       inst->getSourceRef(),
+                                       { trueBlock });
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JMP),
+                                       inst->getSourceRef(),
+                                       { falseBlock });
+                    }
+
+                    // Erase BR_COND, SETcc, and dead zero-init.
+                    inst->eraseFromOwner();
+                    setccInst->eraseFromOwner();
+                    if (deadZeroInst)
+                    {
+                        deadZeroInst->eraseFromOwner();
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. General boolean register: TEST %cond, %cond + Jcc (+ optional JMP)
     bool is64 = false;
     if (auto *r = cond->get<MirRegister>())
     {
@@ -187,24 +541,32 @@ bool X86_64TargetInstructionSelector::selectBR_COND(MirBuilderContext *ctx, MirI
         is64 = true;
     }
 
-    auto cmpOp = is64 ? x86_64TargetInst::CMP64ri : x86_64TargetInst::CMP32ri;
-    auto *zeroImm = ob.buildInt(is64 ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32(),
-                                FlexInt(0, is64 ? 64 : 32));
-
-    // Emit: CMP %cond, 0
-    ib.buildTarget(x86_64TargetInst::getTargetDesc(cmpOp),
+    auto testOp = is64 ? x86_64TargetInst::TEST64rr : x86_64TargetInst::TEST32rr;
+    ib.buildTarget(x86_64TargetInst::getTargetDesc(testOp),
                    inst->getSourceRef(),
-                   { cond, zeroImm });
+                   { cond, cond });
 
-    // Emit: JNE %trueBlock
-    ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JNE),
-                   inst->getSourceRef(),
-                   { trueBlock });
-
-    // Emit: JMP %falseBlock
-    ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JMP),
-                   inst->getSourceRef(),
-                   { falseBlock });
+    if (falseIsNext)
+    {
+        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JNE),
+                       inst->getSourceRef(),
+                       { trueBlock });
+    }
+    else if (trueIsNext)
+    {
+        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JE),
+                       inst->getSourceRef(),
+                       { falseBlock });
+    }
+    else
+    {
+        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JNE),
+                       inst->getSourceRef(),
+                       { trueBlock });
+        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::JMP),
+                       inst->getSourceRef(),
+                       { falseBlock });
+    }
 
     inst->eraseFromOwner();
     return true;
@@ -330,10 +692,9 @@ bool X86_64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInstr
             }
         }
 
-        auto *zeroImm = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(static_cast<int32_t>(0)));
-        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::MOV32ri),
+        ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::XOR32zero),
                        inst->getSourceRef(),
-                       { dst, zeroImm });
+                       { dst });
 
         auto ucomiOp = is64 ? x86_64TargetInst::UCOMISD : x86_64TargetInst::UCOMISS;
         ib.buildTarget(x86_64TargetInst::getTargetDesc(ucomiOp),
@@ -369,7 +730,7 @@ bool X86_64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInstr
         }
     }
 
-    // 1. Zero destination register first: MOV32ri %dst, 0
+    // 1. Zero destination register first: XOR32zero %dst (2-byte xorl %r, %r, before CMP so EFLAGS-safe)
     if (auto *r = dst->get<MirRegister>())
     {
         if (!r->getRegClass())
@@ -377,10 +738,9 @@ bool X86_64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInstr
             r->setClass(findClass("GPR32"));
         }
     }
-    auto *zeroImm = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(static_cast<int32_t>(0)));
-    ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::MOV32ri),
+    ib.buildTarget(x86_64TargetInst::getTargetDesc(x86_64TargetInst::XOR32zero),
                    inst->getSourceRef(),
-                   { dst, zeroImm });
+                   { dst });
 
     // 2. Emit CMP (CMP64ri/rr or CMP32ri/rr)
     if (rhs->getType() == MirOperandType::Integer)
@@ -955,6 +1315,21 @@ bool X86_64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInstr
     }
     else if (src->getType() == MirOperandType::Integer)
     {
+        int64_t val = src->get<MirInteger>()->getValue().getI64();
+        if (val == 0 && dst->getType() == MirOperandType::Register)
+        {
+            bool use64 = (sizeInBits == 64);
+            if (auto *r = dst->get<MirRegister>(); r && r->getRegClass())
+            {
+                use64 = (r->getRegClass() == findClass("GPR64"));
+            }
+            auto zeroOp = use64 ? x86_64TargetInst::XOR64zero : x86_64TargetInst::XOR32zero;
+            ib.buildTarget(x86_64TargetInst::getTargetDesc(zeroOp),
+                           inst->getSourceRef(),
+                           { dst });
+            inst->eraseFromOwner();
+            return true;
+        }
         auto op = (sizeInBits == 64) ? x86_64TargetInst::MOV64ri : x86_64TargetInst::MOV32ri;
         ib.buildTarget(x86_64TargetInst::getTargetDesc(op),
                        inst->getSourceRef(),
