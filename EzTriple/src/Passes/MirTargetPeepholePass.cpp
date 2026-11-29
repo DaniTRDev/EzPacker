@@ -770,11 +770,11 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
     }
 
     // Only consider pure, side-effect-free MOV / immediate-load instructions that do not touch memory or flags.
-    MirInstructionFlags flags = inst->getFlags();
-    if (inst->getTargetDesc())
-    {
-        flags = flags | inst->getTargetDesc()->getTargetFlags();
-    }
+    // Note: generic TARGET_INST carries HasSideEffect as a conservative placeholder, so when a
+    // target descriptor is present we query its exact target flags directly.
+    MirInstructionFlags flags = inst->getTargetDesc()
+                                        ? inst->getTargetDesc()->getTargetFlags()
+                                        : inst->getFlags();
     constexpr MirInstructionFlags forbiddenFlags =
             MirInstructionFlags::ReadsMemory | MirInstructionFlags::WritesMemory |
             MirInstructionFlags::IsCall | MirInstructionFlags::IsBranch |
@@ -840,11 +840,9 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
 
     for (MirInstruction *cur = inst->getNext(); cur != nullptr; cur = cur->getNext())
     {
-        MirInstructionFlags curFlags = cur->getFlags();
-        if (cur->getTargetDesc())
-        {
-            curFlags = curFlags | cur->getTargetDesc()->getTargetFlags();
-        }
+        MirInstructionFlags curFlags = cur->getTargetDesc()
+                                               ? cur->getTargetDesc()->getTargetFlags()
+                                               : cur->getFlags();
 
         // Stop at control-flow, call, side-effect, or architectural implicit-use barriers
         // (e.g. x86-64 variable shifts reading %cl, DIV/IDIV/CQO/CDQ reading %eax/%edx).
