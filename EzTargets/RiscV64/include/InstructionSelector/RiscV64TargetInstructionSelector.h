@@ -43,6 +43,9 @@ class RiscV64TargetInstructionSelector : public riscv64InstructionSelector
     bool trySelectBitmanip(MirBuilderContext *ctx, MirInstruction *inst); ///< Attempts Zba/Zbb/Zbs instruction selection when enabled.
     bool selectRET(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectFCMP(MirBuilderContext *ctx, MirInstruction *inst);
+    bool selectShift(MirBuilderContext *ctx, MirInstruction *inst);
+    bool selectUnary(MirBuilderContext *ctx, MirInstruction *inst);
+    bool selectImmFallback(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectVectorALU(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectVNEG(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects RVV vector negation (`vrsub.vi` / `vfneg.v`).
     bool selectVNOT(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects RVV vector bitwise NOT (`vxor.vi`).
