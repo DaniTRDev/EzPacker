@@ -652,3 +652,78 @@ TEST_F(MirTargetPeepholeTest, TestRiscVSelfMoveAndDeadWrite)
     }
     EXPECT_EQ(count, 2u); // ADDI64ri r0, r1, 2 + RET
 }
+
+// ============================================================================
+// 12. Non-RISC-V (x86-64) Shared ALU Opcodes Must Never Be Dead-Write Eliminated
+// ============================================================================
+
+TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("x86_alu_flag_guard", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+    auto *gpr = getTargetDesc()->getGprClass();
+    auto regIt = gpr->getRegs().begin();
+    auto *p0Desc = regIt->second;
+    ++regIt;
+    auto *p1Desc = regIt->second;
+    ++regIt;
+    auto *p2Desc = regIt->second;
+
+    // SUB32rr without WritesCPUFlags (matching x86_64_instructions.idf) followed by SETE and MOV32ri eax, 0.
+    // Even though eax is overwritten before being read, SUB32rr MUST NOT be erased on non-RISC-V targets.
+    static const MirTargetInstructionDesc sub32Desc(
+            "SUB32rr",
+            9201,
+            { MirOperandFlag::Write, MirOperandFlag::Read, MirOperandFlag::Read },
+            { nullptr, nullptr, nullptr },
+            {},
+            {},
+            MirInstructionFlags::None);
+
+    static const MirTargetInstructionDesc seteDesc(
+            "SETE",
+            9202,
+            { MirOperandFlag::Write },
+            { nullptr },
+            {},
+            {},
+            MirInstructionFlags::ReadsCPUFlags);
+
+    static const MirTargetInstructionDesc mov32riDesc(
+            "MOV32ri",
+            9203,
+            { MirOperandFlag::Write, MirOperandFlag::Read },
+            { nullptr, nullptr },
+            {},
+            {},
+            MirInstructionFlags::None);
+
+    MirOperand *eax = ob.buildPhysReg(typeTable->i32(), p0Desc->m_id, p0Desc->m_name, gpr);
+    MirOperand *ebx = ob.buildPhysReg(typeTable->i32(), p1Desc->m_id, p1Desc->m_name, gpr);
+    MirOperand *cl  = ob.buildPhysReg(typeTable->i8(),  p2Desc->m_id, p2Desc->m_name, gpr);
+    MirOperand *imm0 = ob.buildInt(typeTable->i32(), FlexInt(static_cast<int64_t>(0), 32));
+
+    ib.buildTarget(&sub32Desc, nullptr, { eax, eax, ebx });
+    ib.buildTarget(&seteDesc, nullptr, { cl });
+    ib.buildTarget(&mov32riDesc, nullptr, { eax, imm0 });
+    ib.buildTarget(getTargetDesc()->getDescRET(), nullptr, { cl });
+
+    MirPassManager pm(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    auto *peepPass = pm.addPass<MirTargetPeepholePass>(ctx, getTargetDesc());
+    MirPassResult res = pm.runPass(peepPass, ctx);
+    EXPECT_TRUE(res.m_succeeded);
+    EXPECT_EQ(peepPass->getMetrics().m_deadWritesEliminated, 0u);
+
+    size_t count = 0;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        (void)inst;
+        count++;
+    }
+    EXPECT_EQ(count, 4u);
+}

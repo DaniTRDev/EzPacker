@@ -185,6 +185,13 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
                 MirInstruction *scan = after ? after->getPrev() : block->back();
                 while (scan && scan != prev)
                 {
+                    // Stop cleanly if `prev` was folded/erased during select(ctx, curr):
+                    // newly emitted instructions always carry a TargetDesc, while earlier
+                    // unselected instructions do not.
+                    if (!scan->isSelected() && scan->getTargetDesc() == nullptr)
+                    {
+                        break;
+                    }
                     if (!scan->getSourceRef())
                     {
                         scan->setSourceRef(origRef);

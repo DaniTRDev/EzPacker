@@ -753,3 +753,90 @@ TEST_F(EzCodeEmitterTestSuite, TestRiscV64CompareBranchSimm12AndLoadExtFold)
     EXPECT_FALSE(has("SLT64rr"));
     EXPECT_FALSE(has("JAL"));
 }
+
+// Verifies RV64 32-bit ordered comparisons emit ADDI32ri (sext.w) canonicalization before
+// 64-bit BLTU/SLTIU so upper 32 garbage bits cannot corrupt 32-bit comparisons.
+TEST_F(EzCodeEmitterTestSuite, TestRiscV64OrderedCmp32Canonicalization)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    RiscV64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getDefaultCallingConv());
+
+    auto *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    ASSERT_NE(gpr32, nullptr);
+
+    // Case 1: 32-bit CMP_ULT with 0xFFFFFFFF (-1 in simm12) -> ADDI32ri (sext.w) + SLTIU64ri
+    {
+        MirOperandBuilder ob(ctx);
+        MirFunctionBuilder fb(ctx);
+        MirFunction *fn = fb.build(tt->i32(), {}, "rv64_cmp32_sltiu");
+        MirBlock *entry = fn->getEntryPoint();
+
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        MirRegister *a = ob.buildVReg(tt->i32(), "a");
+        ib.MOV(a, ob.buildPhysReg(tt->i32(), 10, "a0", gpr32));
+        MirRegister *res = ob.buildVReg(tt->i32(), "res");
+        ib.CMP_ULT(res, a, ob.buildInt(tt->i32(), FlexInt(static_cast<int64_t>(0xFFFFFFFFu), 32)));
+        ib.MOV(ob.buildPhysReg(tt->i32(), 10, "a0", gpr32), res);
+        ib.RET();
+
+        ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+        std::vector<std::string> insts;
+        for (MirInstruction *inst : entry->getInstructions())
+        {
+            if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+            {
+                insts.emplace_back(inst->getTargetDesc()->getName());
+            }
+        }
+        auto has = [&](std::string_view n) { return std::find(insts.begin(), insts.end(), n) != insts.end(); };
+        EXPECT_TRUE(has("ADDI32ri"));
+        EXPECT_TRUE(has("SLTIU64ri"));
+    }
+
+    // Case 2: 32-bit CMP_ULT + BR_COND -> ADDI32ri (sext.w) on both operands + BLTU
+    {
+        MirOperandBuilder ob(ctx);
+        MirFunctionBuilder fb(ctx);
+        MirFunction *fn = fb.build(tt->_void(), {}, "rv64_cmp32_br");
+        MirBlock *entry = fn->getEntryPoint();
+        MirBlockBuilder bb(ctx, fn);
+        MirBlock *falseBlk = bb.build(nullptr, "false_next");
+        MirBlock *trueBlk = bb.build(nullptr, "true_far");
+
+        MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+        MirRegister *a = ob.buildVReg(tt->i32(), "a");
+        MirRegister *b = ob.buildVReg(tt->i32(), "b");
+        ib.MOV(a, ob.buildPhysReg(tt->i32(), 10, "a0", gpr32));
+        ib.MOV(b, ob.buildPhysReg(tt->i32(), 11, "a1", gpr32));
+        MirRegister *c = ob.buildVReg(tt->i32(), "c");
+        ib.CMP_ULT(c, a, b);
+        ib.BR_COND(c, ob.buildRef(trueBlk), ob.buildRef(falseBlk));
+
+        MirInstructionBuilder ibF(ctx, falseBlk, InsertionType::Append);
+        ibF.RET();
+        MirInstructionBuilder ibT(ctx, trueBlk, InsertionType::Append);
+        ibT.RET();
+
+        ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+        size_t addi32Count = 0;
+        bool hasBltu = false;
+        for (MirInstruction *inst : entry->getInstructions())
+        {
+            if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+            {
+                std::string_view n(inst->getTargetDesc()->getName());
+                if (n == "ADDI32ri")
+                    ++addi32Count;
+                if (n == "BLTU")
+                    hasBltu = true;
+            }
+        }
+        EXPECT_GE(addi32Count, 2u);
+        EXPECT_TRUE(hasBltu);
+    }
+}

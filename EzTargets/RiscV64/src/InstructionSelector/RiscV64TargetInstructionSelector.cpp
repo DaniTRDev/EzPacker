@@ -503,8 +503,8 @@ bool RiscV64TargetInstructionSelector::selectBR_COND(MirBuilderContext *ctx, Mir
                 MirOperand *bLhs = resolveCmpOp(lhs, erasedLhsMov);
                 MirOperand *bRhs = resolveCmpOp(rhs, erasedRhsMov);
 
-                // For 32-bit EQ/NE, canonicalize via SUB32rr or ADDI32ri (sext.w) so upper 32
-                // garbage bits (e.g. from TRUNC) cannot corrupt the 64-bit BEQ/BNE comparison.
+                // For 32-bit comparisons on RV64, canonicalize via sext.w (ADDI32ri tmp, op, 0) or
+                // SUB32rr so upper 32 garbage bits (e.g. from TRUNC) cannot corrupt 64-bit branch ops.
                 if (isEqNe && !is64)
                 {
                     MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "br32_tmp", nullptr, findClass("GPR64"));
@@ -531,9 +531,28 @@ bool RiscV64TargetInstructionSelector::selectBR_COND(MirBuilderContext *ctx, Mir
                     bLhs = tmp;
                     bRhs = zeroReg;
                 }
-                else if (swapOps)
+                else
                 {
-                    std::swap(bLhs, bRhs);
+                    if (!is64)
+                    {
+                        auto sext32 = [&](MirOperand *op) -> MirOperand *
+                        {
+                            if (op == zeroReg)
+                                return op;
+                            MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "br32_sext", nullptr, findClass("GPR64"));
+                            MirOperand *imm0 = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(static_cast<int64_t>(0)));
+                            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI32ri),
+                                           prevInst->getSourceRef(),
+                                           { tmp, op, imm0 });
+                            return tmp;
+                        };
+                        bLhs = sext32(bLhs);
+                        bRhs = sext32(bRhs);
+                    }
+                    if (swapOps)
+                    {
+                        std::swap(bLhs, bRhs);
+                    }
                 }
 
                 if (falseIsNext)
@@ -814,10 +833,22 @@ bool RiscV64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInst
         lhs->getType() == MirOperandType::Register &&
         findFoldableRvImm(inst, rhs, is64, foldedMov, immVal) && fitsSimm12(immVal))
     {
+        MirOperand *cmpLhs = lhs;
+        if (!is64)
+        {
+            // Sign-extend 32-bit lhs to 64 bits so both signed and unsigned 32-bit comparisons
+            // match RV64 SLTI/SLTIU's sign-extended simm12 immediate.
+            MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "cmp32_sext", nullptr, findClass("GPR64"));
+            MirOperand *imm0 = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(static_cast<int64_t>(0)));
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI32ri),
+                           inst->getSourceRef(),
+                           { tmp, lhs, imm0 });
+            cmpLhs = tmp;
+        }
         auto sltiOp = (cmpOp == MirInstructionOpCode::CMP_SLT) ? riscv64TargetInst::SLTI64ri : riscv64TargetInst::SLTIU64ri;
         ib.buildTarget(riscv64TargetInst::getTargetDesc(sltiOp),
                        inst->getSourceRef(),
-                       { dst, lhs, ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(immVal)) });
+                       { dst, cmpLhs, ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(immVal)) });
         if (foldedMov)
             foldedMov->eraseFromOwner();
         inst->eraseFromOwner();
@@ -833,34 +864,55 @@ bool RiscV64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInst
         effectiveRhs = materializeImm(ctx, inst, immTy, rawImm);
     }
 
+    // For 32-bit ordered comparisons, canonicalize non-zero operands via sext.w (ADDI32ri)
+    // so upper 32 garbage bits cannot corrupt 64-bit SLT/SLTU.
+    MirOperand *effectiveLhs = lhs;
+    const bool isOrdered = (cmpOp != MirInstructionOpCode::CMP_EQ && cmpOp != MirInstructionOpCode::CMP_NE);
+    if (!is64 && isOrdered)
+    {
+        auto sext32 = [&](MirOperand *op) -> MirOperand *
+        {
+            if (op == zeroReg)
+                return op;
+            MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "cmp32_sext", nullptr, findClass("GPR64"));
+            MirOperand *imm0 = ob.buildInt(ctx->getTypeTable()->i32(), FlexInt(static_cast<int64_t>(0)));
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI32ri),
+                           inst->getSourceRef(),
+                           { tmp, op, imm0 });
+            return tmp;
+        };
+        effectiveLhs = sext32(effectiveLhs);
+        effectiveRhs = sext32(effectiveRhs);
+    }
+
     switch (inst->getOpCode())
     {
         case MirInstructionOpCode::CMP_SLT:
         {
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLT64rr),
                            inst->getSourceRef(),
-                           { dst, lhs, effectiveRhs });
+                           { dst, effectiveLhs, effectiveRhs });
             break;
         }
         case MirInstructionOpCode::CMP_ULT:
         {
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLTU64rr),
                            inst->getSourceRef(),
-                           { dst, lhs, effectiveRhs });
+                           { dst, effectiveLhs, effectiveRhs });
             break;
         }
         case MirInstructionOpCode::CMP_SGT:
         {
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLT64rr),
                            inst->getSourceRef(),
-                           { dst, effectiveRhs, lhs });
+                           { dst, effectiveRhs, effectiveLhs });
             break;
         }
         case MirInstructionOpCode::CMP_UGT:
         {
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLTU64rr),
                            inst->getSourceRef(),
-                           { dst, effectiveRhs, lhs });
+                           { dst, effectiveRhs, effectiveLhs });
             break;
         }
         case MirInstructionOpCode::CMP_EQ:
@@ -896,7 +948,7 @@ bool RiscV64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInst
             MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "cmp_sle_tmp", nullptr, findClass("GPR64"));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLT64rr),
                            inst->getSourceRef(),
-                           { tmp, effectiveRhs, lhs });
+                           { tmp, effectiveRhs, effectiveLhs });
             MirOperand *imm1 = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(1)));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::XORI64ri),
                            inst->getSourceRef(),
@@ -909,7 +961,7 @@ bool RiscV64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInst
             MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "cmp_sge_tmp", nullptr, findClass("GPR64"));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLT64rr),
                            inst->getSourceRef(),
-                           { tmp, lhs, effectiveRhs });
+                           { tmp, effectiveLhs, effectiveRhs });
             MirOperand *imm1 = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(1)));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::XORI64ri),
                            inst->getSourceRef(),
@@ -922,7 +974,7 @@ bool RiscV64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInst
             MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "cmp_ule_tmp", nullptr, findClass("GPR64"));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLTU64rr),
                            inst->getSourceRef(),
-                           { tmp, effectiveRhs, lhs });
+                           { tmp, effectiveRhs, effectiveLhs });
             MirOperand *imm1 = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(1)));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::XORI64ri),
                            inst->getSourceRef(),
@@ -935,7 +987,7 @@ bool RiscV64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInst
             MirOperand *tmp = ob.buildVReg(ctx->getTypeTable()->i64(), "cmp_uge_tmp", nullptr, findClass("GPR64"));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::SLTU64rr),
                            inst->getSourceRef(),
-                           { tmp, lhs, effectiveRhs });
+                           { tmp, effectiveLhs, effectiveRhs });
             MirOperand *imm1 = ob.buildInt(ctx->getTypeTable()->i64(), FlexInt(static_cast<int64_t>(1)));
             ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::XORI64ri),
                            inst->getSourceRef(),

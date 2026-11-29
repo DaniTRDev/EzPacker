@@ -404,3 +404,59 @@ TEST_F(EzCodeEmitterTestSuite, TestX86ImmFoldAndLoadZextFold)
     EXPECT_FALSE(has("XOR32rr"));
     EXPECT_FALSE(has("MOV32ri"));
 }
+
+// Verifies x86-64 selectCMP with an out-of-range imm64 on LHS (e.g. 0x100000000 < vreg)
+// swaps and materializes the imm64 cleanly instead of emitting unencodable CMP64rr(imm, reg).
+TEST_F(EzCodeEmitterTestSuite, TestX86SelectCmpImm64OnLhs)
+{
+    auto *ctx = getBuilderCtx();
+    auto *tt = getTypeTable();
+    X86_64TargetDesc target(ctx);
+    target.initialize();
+    ctx->setDefaultCallingConvention(target.getSysVCallingConv());
+
+    auto *gpr64 = target.getAvailableRegisterBanks()[0]->getClass("GPR64");
+    auto *gpr32 = target.getAvailableRegisterBanks()[0]->getClass("GPR32");
+    ASSERT_NE(gpr64, nullptr);
+    ASSERT_NE(gpr32, nullptr);
+
+    MirOperandBuilder ob(ctx);
+    MirFunctionBuilder fb(ctx);
+    MirFunction *fn = fb.build(tt->i32(), {}, "x86_cmp_imm64_lhs");
+    MirBlock *entry = fn->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirRegister *x = ob.buildVReg(tt->i64(), "x");
+    ib.MOV(x, ob.buildPhysReg(tt->i64(), 7, "rdi", gpr64));
+    MirRegister *dst = ob.buildVReg(tt->i32(), "dst");
+    ib.CMP_SLT(dst, ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(0x100000000LL), 64)), x);
+    ib.MOV(ob.buildPhysReg(tt->i32(), 0, "eax", gpr32), dst);
+    ib.RET();
+
+    ASSERT_TRUE(target.getInstructionSelector()->selectFunction(ctx, fn));
+
+    bool hasMov64ri = false;
+    bool hasCmp64rr = false;
+    bool hasSetg = false;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
+        {
+            std::string_view n(inst->getTargetDesc()->getName());
+            if (n == "MOV64ri")
+                hasMov64ri = true;
+            if (n == "CMP64rr")
+            {
+                hasCmp64rr = true;
+                ASSERT_GE(inst->getOperandCount(), 2u);
+                EXPECT_EQ(inst->getOperand(0)->getType(), MirOperandType::Register);
+                EXPECT_EQ(inst->getOperand(1)->getType(), MirOperandType::Register);
+            }
+            if (n == "SETG")
+                hasSetg = true;
+        }
+    }
+    EXPECT_TRUE(hasMov64ri);
+    EXPECT_TRUE(hasCmp64rr);
+    EXPECT_TRUE(hasSetg);
+}

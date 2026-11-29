@@ -912,6 +912,8 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
     if (!isPureMoveOrImm && inst->getTargetDesc() && inst->getTargetDesc()->getName())
     {
         std::string_view name(inst->getTargetDesc()->getName());
+        const bool isRiscV64 = (m_targetDesc && m_targetDesc->getName() &&
+                                std::string_view(m_targetDesc->getName()).find("riscv") != std::string_view::npos);
         if (name == "MOV8ri" || name == "MOV16ri" || name == "MOV32ri" || name == "MOV64ri" ||
             name == "MV" || name == "LI" || name == "LUI" ||
             name == "ADDI64ri" || name == "ADDI32ri" ||
@@ -919,13 +921,19 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
             name == "SLTI64ri" || name == "SLTIU64ri" ||
             name == "SLLI64ri" || name == "SRLI64ri" || name == "SRAI64ri" ||
             name == "SLLI32ri" || name == "SRLI32ri" || name == "SRAI32ri" ||
-            name == "ADD64rr" || name == "ADD32rr" ||
-            name == "SUB64rr" || name == "SUB32rr" ||
-            name == "AND64rr" || name == "AND32rr" ||
-            name == "OR64rr" || name == "OR32rr" ||
-            name == "XOR64rr" || name == "XOR32rr" ||
             name == "SLT64rr" || name == "SLTU64rr")
         {
+            isPureMoveOrImm = true;
+        }
+        else if (isRiscV64 &&
+                 (name == "ADD64rr" || name == "ADD32rr" ||
+                  name == "SUB64rr" || name == "SUB32rr" ||
+                  name == "AND64rr" || name == "AND32rr" ||
+                  name == "OR64rr" || name == "OR32rr" ||
+                  name == "XOR64rr" || name == "XOR32rr"))
+        {
+            // RISC-V integer ALU ops never modify CPU flags; x86-64 shares these opcode names
+            // and modifies EFLAGS, so gate strictly on RISC-V 64.
             isPureMoveOrImm = true;
         }
     }

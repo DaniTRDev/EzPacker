@@ -950,6 +950,21 @@ bool X86_64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInstr
         cmpOpCode = swapCmpOpCode(cmpOpCode);
         hasFoldedImm = true;
     }
+    else if (lhs->getType() == MirOperandType::Integer && rhs->getType() == MirOperandType::Register)
+    {
+        // Out-of-range imm64 on LHS vs register on RHS: swap so the RHS integer path materializes it cleanly.
+        std::swap(lhs, rhs);
+        cmpOpCode = swapCmpOpCode(cmpOpCode);
+    }
+    else if (lhs->getType() == MirOperandType::Integer)
+    {
+        // Both operands are immediates (e.g. non-folded imm64): materialize LHS into a register first.
+        MirRegister *vreg = ob.buildVReg(is64 ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32(), "lhs_imm");
+        vreg->setClass(findClass(gprClass));
+        auto movOp = is64 ? x86_64TargetInst::MOV64ri : x86_64TargetInst::MOV32ri;
+        ib.buildTarget(x86_64TargetInst::getTargetDesc(movOp), inst->getSourceRef(), { vreg, lhs });
+        lhs = vreg;
+    }
 
     if (auto *r = lhs->get<MirRegister>())
     {
