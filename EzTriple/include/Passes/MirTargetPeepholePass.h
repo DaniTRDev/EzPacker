@@ -18,12 +18,13 @@ struct MirTargetPeepholeMetrics
     size_t m_spillReloadsForwarded{ 0 };
     size_t m_redundantLoadsEliminated{ 0 };
     size_t m_deadStoresEliminated{ 0 };
+    size_t m_deadWritesEliminated{ 0 };
 
     [[nodiscard]] size_t totalEliminated() const
     {
         return m_selfMovesEliminated + m_reciprocalMovesEliminated + m_redundantJumpsEliminated +
                m_zeroIdentitiesEliminated + m_spillReloadsForwarded + m_redundantLoadsEliminated +
-               m_deadStoresEliminated;
+               m_deadStoresEliminated + m_deadWritesEliminated;
     }
 };
 
@@ -63,6 +64,7 @@ class MirTargetPeepholePass : public IMirTransformPass
     bool tryEliminateAdjacentJump(class MirInstruction *inst, class MirBlock *block);
     bool tryEliminateZeroIdentity(class MirInstruction *inst, class MirBlock *block);
     bool tryOptimizeMemoryAccesses(class MirInstruction *inst, class MirBlock *block);
+    bool tryEliminateDeadWrite(class MirInstruction *inst, class MirBlock *block);
 
     class MirBuilderContext *m_ctx;
     class TargetDesc *m_targetDesc;
