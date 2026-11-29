@@ -79,9 +79,9 @@ Items are organized by architectural subsystem and categorized by priority:
 ### 5.2 Instruction Selection & Target Emitter
 - **[Implemented] x86-64 Complex Memory Addressing Synthesis (Milestone 3)**:
   - `MirInstructionSelector::selectBlock()` resolves the active matcher via `resolveAddressingModeMatcher()` / `setOwnedAddressingModeMatcher()`, and `X86AddressingModeMatcher` synthesizes `[base + index*scale + disp32]` (`scale` in `{1, 2, 4, 8}`, excluding `RSP` as index, signed 32-bit displacement) across `ADD`/`SUB`/`SHL`/`MUL`/`IMUL` trees and erases dead intermediate arithmetic instructions.
-- **[P2] RISC-V Bitmanip & Vector Extensions**:
-  - Add declarative IDF/ISF definitions for RISC-V Bitmanip (Zba, Zbb, Zbc, Zbs) extensions (e.g. `SH1ADD`, `SH2ADD`, `ANDN`, `ORN`, `XNOR`, `ROL`, `ROR`).
-  - Expand RVV (Vector) lowering for 128-bit and 256-bit SIMD operations.
+- **[Implemented] RISC-V Bitmanip & Vector Extensions (Milestone 5)**:
+  - Added declarative IDF/encoding definitions for RISC-V Bitmanip (`Zba`, `Zbb`, `Zbc`, `Zbs`) extensions (`sh1add`/`sh2add`/`sh3add`, `*.uw`, `andn`, `orn`, `xnor`, `clz`/`ctz`/`cpop`, `min`/`max`, `sext.b`/`sext.h`/`zext.h`, `rol`/`ror`, `orc.b`, `rev8`, `clmul*`, `bclr`/`bext`/`binv`/`bset`) gated by `-mattr=+zba,+zbb,+zbc,+zbs` / `-mzba` etc., with pattern selection in `RiscV64TargetInstructionSelector::trySelectBitmanip()`.
+  - Expanded RVV 1.0 lowering for 128-bit (`VR128`) and 256-bit (`VR256` `LMUL=m2` even register pairs) SIMD operations (`VNEG`, `VNOT`, `VANDN`, `VBROADCAST`, `VEXTRACT`, `VINSERT`, `VSHUFFLE`, unsigned/float min/max/div) with automatic block-cached `vsetvli`/`vsetivli` emission.
 - **[P3] New Target Architectures**:
   - **AArch64 (ARM64)**: Implement 64-bit ARM target descriptors, calling conventions (AAPCS64), instruction encodings, and Mach-O/ELF64 object writers.
   - **AVX-512**: Support 512-bit `ZMM` registers and EVEX prefix encoding on x86-64.
@@ -135,6 +135,6 @@ Items are organized by architectural subsystem and categorized by priority:
 | `OPT-03` | `EzTriple` | Loop-depth weighted spill costs, cross-block rematerialization, coalescing & x86-64 SIB addressing | ✅ Done | v1.1 |
 | `DBG-01` | `EzCodeEmitter` | Emit DWARF v5 line and symbol tables for Linux ELF64 | ✅ Done | v1.1 |
 | `DBG-02` | `EzCodeEmitter` | Emit CodeView / PDB debug sections for Windows | ✅ Done | v1.2 |
-| `TGT-01` | `EzTargets` | Declarative RISC-V Bitmanip (Zba/Zbb/Zbc/Zbs) extension support | P2 | v1.2 |
+| `TGT-01` | `EzTargets` | Declarative RISC-V Bitmanip (Zba/Zbb/Zbc/Zbs) extension support | ✅ Done | v1.2 |
 | `TGT-02` | `EzTargets` | AArch64 (ARM64) Target Architecture Backend | P3 | v2.0 |
 | `WEB-01` | `web` | Compile `ezc` to WebAssembly for offline in-browser execution | P2 | v1.2 |

@@ -10,7 +10,7 @@
 
 EzTargets currently provides production backends for two major 64-bit computing architectures:
 - **x86-64 (AMD64)**: Native support for both **System V AMD64** (Linux, macOS, BSD) and **Microsoft x64** (Windows) ABIs, with full SSE and AVX/AVX2 vector extensions.
-- **RISC-V 64-bit (riscv64)**: Native support for the **RV64GCV** base ISA and standard extensions (including RV64IMAFDV), **LP64D** calling convention, 128-bit vector SIMD lowering, and **ELF64** (`EM_RISCV`) binary output.
+- **RISC-V 64-bit (riscv64)**: Native support for the **RV64GCV** base ISA, standard Bitmanip extensions (**Zba**, **Zbb**, **Zbc**, **Zbs**), **LP64D** calling convention, 128-bit and 256-bit (`LMUL=m2`) RVV 1.0 vector SIMD lowering with automatic `vsetvli`/`vsetivli` emission, and **ELF64** (`EM_RISCV`) binary output.
 
 ```
        +-------------------------------------------------------------+
@@ -315,6 +315,7 @@ Inheriting from `TargetDesc` (`EzTriple`), it serves as the central factory and 
   - `FPR64`: 64-bit double-precision floating-point registers.
   - `FPR32`: 32-bit single-precision floating-point registers (`FPR64 <: FPR32`).
   - `VR128` (`getVr128Class()`): 128-bit vector register class (`v0`–`v31`).
+  - `VR256` (`getVr256Class()`): 256-bit vector register-group class (`LMUL=m2` even register pairs `v0`, `v2`, ..., `v30`, with sub-register relation `VR256 <: VR128`).
 - **Stack Slot Size**: 8 bytes.
 - **Stack Alignment**: 16 bytes.
 - **Memory Displacement Type**: `i64` (`getMemOperandDisplacementType()`).
@@ -330,8 +331,12 @@ Inheriting from `TargetDesc` (`EzTriple`), it serves as the central factory and 
   - `rv64a`: Atomic memory instructions (`lr`, `sc`, `amoswap`, `amoadd`, etc.).
   - `rv64f`: Single-precision floating-point (`flw`, `fsw`, `fadd.s`, `fsub.s`, `fmul.s`, `fdiv.s`, `feq.s`, `flt.s`, `fle.s`, `fmv.s`, `fsgnj.s`).
   - `rv64d`: Double-precision floating-point (`fld`, `fsd`, `fadd.d`, `fsub.d`, `fmul.d`, `fdiv.d`, `feq.d`, `flt.d`, `fle.d`, `fmv.d`, `fsgnj.d`, implies `rv64f`).
-  - `rv64v`: Vector extension RVV 1.0 (`vadd.vv`, `vfadd.vv`, `vsub.vv`, `vfsub.vv`, `vmul.vv`, `vfmul.vv`, `vdiv.vv`, `vfdiv.vv`, `vand.vv`, `vor.vv`, `vxor.vv`, `vmin.vv`, `vmax.vv`, `vmv.v.v`, `vle8.v`, `vle16.v`, `vle32.v`, `vle64.v`, `vse8.v`, `vse16.v`, `vse32.v`, `vse64.v`, implies `rv64d`).
+  - `rv64v`: Vector extension RVV 1.0 supporting 128-bit (`VR128`) and 256-bit (`VR256`, `LMUL=m2`) SIMD lowering (`vadd.vv`, `vfadd.vv`, `vsub.vv`, `vfsub.vv`, `vrsub.vi`, `vmul.vv`, `vfmul.vv`, `vdiv.vv`, `vdivu.vv`, `vfdiv.vv`, `vand.vv`, `vor.vv`, `vxor.vv`, `vxor.vi`, `vmin.vv`, `vminu.vv`, `vfmin.vv`, `vmax.vv`, `vmaxu.vv`, `vfmax.vv`, `vfneg.v`, `vmv.v.v`, `vmv1r.v`, `vmv.v.x`, `vfmv.v.f`, `vmv.x.s`, `vfmv.f.s`, `vmv.s.x`, `vfmv.s.f`, `vslidedown.vi`, `vslideup.vi`, `vrgather.vv`, `vrgather.vi`, `vle8.v`–`vle64.v`, `vse8.v`–`vse64.v`), with automatic per-block `vsetvli`/`vsetivli` emission (`emitVsetvlIfNeeded()`, implies `rv64d`).
   - `rv64c`: Standard 16-bit compressed instruction extensions.
+  - `zba`: Standard Extension for Address Generation (`sh1add`, `sh2add`, `sh3add`, `add.uw`, `sh1add.uw`, `sh2add.uw`, `sh3add.uw`, `slli.uw`; disabled by default, enable via `-mattr=+zba` or `-mzba`).
+  - `zbb`: Standard Extension for Basic Bit-Manipulation (`andn`, `orn`, `xnor`, `clz`/`clzw`, `ctz`/`ctzw`, `cpop`/`cpopw`, `max`/`maxu`, `min`/`minu`, `sext.b`, `sext.h`, `zext.h`, `rol`/`rolw`, `ror`/`rorw`/`rori`/`roriw`, `orc.b`, `rev8`; disabled by default, enable via `-mattr=+zbb` or `-mzbb`).
+  - `zbc`: Standard Extension for Carry-less Multiplication (`clmul`, `clmulh`, `clmulr`; disabled by default, enable via `-mattr=+zbc` or `-mzbc`).
+  - `zbs`: Standard Extension for Single-bit Instructions (`bclr`/`bclri`, `bext`/`bexti`, `binv`/`binvi`, `bset`/`bseti`; disabled by default, enable via `-mattr=+zbs` or `-mzbs`).
 - **Runtime Components**:
   - `RiscV64FrameLowerer` (`getFrameLowerer()`).
   - `RiscV64TargetInstructionSelector` (`getInstructionSelector()`).
@@ -347,7 +352,7 @@ The legality matrix in `targets/riscv64/riscv64_legalize.lad` specifies:
 - **Scalar Operations**: 32-bit and 64-bit integers are natively `LEGAL`. Sub-word integers (`i1`, `i8`, `i16`) are widened to `i32`.
 - **Pointers**: `ptr` is 64-bit and natively `LEGAL`.
 - **Floating-Point**: `f32` and `f64` are natively `LEGAL` when floating-point extensions (`rv64f`, `rv64d`) are enabled.
-- **Vector Operations**: Standard 128-bit vector types (`v16i8`, `v8i16`, `v4i32`, `v2i64`, `v4f32`, `v2f64`) are natively `LEGAL` for `VADD`, `VSUB`, `VMUL`, `VDIV`, `VAND`, `VOR`, `VXOR`, `VMIN`, `VMAX`, `VLOAD`, and `VSTORE` when `rv64v` is enabled.
+- **Vector Operations**: Both 128-bit (`VECTOR_128`: `v16i8`, `v8i16`, `v4i32`, `v2i64`, `v4f32`, `v2f64`) and 256-bit (`VECTOR_256`: `v32i8`, `v16i16`, `v8i32`, `v4i64`, `v8f32`, `v4f64`) vector types are natively `LEGAL` for `VADD`, `VSUB`, `VMUL`, `VDIV`, `VAND`, `VOR`, `VXOR`, `VANDN`, `VMIN`, `VMAX`, `VNEG`, `VNOT`, `VBROADCAST`, `VEXTRACT`, `VINSERT`, `VSHUFFLE`, `VLOAD`, `VSTORE`, `MOV`, `SELECT`, `PHI`, `LOAD`, `STORE`, and ABI `PUSH_ARG`/`POP_ARG`/`PUSH_RET`/`POP_RET` when `rv64v` is enabled.
 - **Compiler-RT Libcalls**: Operations on 128-bit integers (`i128`) are declared as `LIBCALL` and routed to runtime helpers:
   - `MUL i128` -> `__multi3`
   - `SDIV i128` -> `__divti3`

@@ -34,8 +34,8 @@ struct RiscVEncodingSpec
     uint8_t m_funct3{ 0 };
     bool m_hasFunct7{ false };
     uint8_t m_funct7{ 0 };
-    bool m_hasFixedRs2{ false };
-    uint8_t m_fixedRs2{ 0 };
+    bool m_hasFixedRs2{ false }; ///< True if encoding specifies a fixed 5-bit rs2 / unary sub-opcode.
+    uint8_t m_fixedRs2{ 0 };     ///< Fixed 5-bit rs2 / unary sub-opcode value (bits 24:20).
     std::vector<RiscVOperandBindingSpec> m_operands;
     std::optional<uint8_t> m_funct2;
     bool m_aq{ false };
