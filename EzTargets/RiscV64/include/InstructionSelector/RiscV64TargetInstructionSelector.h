@@ -46,6 +46,7 @@ class RiscV64TargetInstructionSelector : public riscv64InstructionSelector
     bool selectShift(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectUnary(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectImmFallback(MirBuilderContext *ctx, MirInstruction *inst);
+    class MirOperand *materializeImm(MirBuilderContext *ctx, MirInstruction *anchor, MirType *ty, int64_t val);
     bool selectVectorALU(MirBuilderContext *ctx, MirInstruction *inst);
     bool selectVNEG(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects RVV vector negation (`vrsub.vi` / `vfneg.v`).
     bool selectVNOT(MirBuilderContext *ctx, MirInstruction *inst);       ///< Selects RVV vector bitwise NOT (`vxor.vi`).

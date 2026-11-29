@@ -319,6 +319,7 @@ bool X86_64TargetInstructionSelector::selectBR_COND(MirBuilderContext *ctx, MirI
                             lhs->getMirType()->getKind() == MirTypeKind::FloatingPoint);
             x86_64TargetInst::OpCode jccOp = x86_64TargetInst::JNE;
             if (lhs && rhs && lhs->getType() == MirOperandType::Register &&
+                (!isFloat || rhs->getType() == MirOperandType::Register) &&
                 cmpOpToJcc(prevInst->getOpCode(), isFloat, jccOp))
             {
                 if (isFloat)

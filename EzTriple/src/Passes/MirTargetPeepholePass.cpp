@@ -415,21 +415,24 @@ bool MirTargetPeepholePass::tryEliminateSelfMove(MirInstruction *inst, MirBlock 
         return false;
     }
 
+    // Preserve x86-64 MOV32rr whenever it may perform 32->64 zero-extension
+    // (e.g. dst/src class mismatch or dst operand has >32-bit MirType like ZEXT i32->i64).
+    if (inst->getTargetDesc() && inst->getTargetDesc()->getName() &&
+        std::string_view(inst->getTargetDesc()->getName()) == "MOV32rr")
+    {
+        MirOperand *op0 = inst->getOperand(0);
+        bool dstIsWide = (op0 && op0->getMirType() && op0->getMirType()->getTotalSizeInBits() > 32);
+        if (dst.getClass() != src.getClass() || dstIsWide)
+        {
+            return false;
+        }
+    }
+
     bool isSelfMove = (dst == src);
     if (!isSelfMove && dst.isPhysical() && src.isPhysical() && dst.getId() == src.getId() &&
         sameRegBank(dst.getClass(), src.getClass()))
     {
-        // Preserve x86-64 MOV32rr when dst and src classes differ (e.g. GPR64 <- GPR32 zero-extension).
-        bool isMov32rr = false;
-        if (inst->getTargetDesc() && inst->getTargetDesc()->getName())
-        {
-            std::string_view name(inst->getTargetDesc()->getName());
-            isMov32rr = (name == "MOV32rr");
-        }
-        if (!isMov32rr || dst.getClass() == src.getClass())
-        {
-            isSelfMove = true;
-        }
+        isSelfMove = true;
     }
 
     if (isSelfMove)
@@ -776,7 +779,8 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
             MirInstructionFlags::ReadsMemory | MirInstructionFlags::WritesMemory |
             MirInstructionFlags::IsCall | MirInstructionFlags::IsBranch |
             MirInstructionFlags::IsTerminator | MirInstructionFlags::IsReturn |
-            MirInstructionFlags::ReadsCPUFlags | MirInstructionFlags::WritesCPUFlags;
+            MirInstructionFlags::ReadsCPUFlags | MirInstructionFlags::WritesCPUFlags |
+            MirInstructionFlags::HasSideEffect;
     if (flags & forbiddenFlags)
     {
         return false;
@@ -842,24 +846,48 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
             curFlags = curFlags | cur->getTargetDesc()->getTargetFlags();
         }
 
-        // Stop at control-flow / call barriers where physical registers may be live-out or implicitly read.
-        bool isBarrier = (cur->getOpCode() == MirInstructionOpCode::CALL ||
+        // Stop at control-flow, call, side-effect, or architectural implicit-use barriers
+        // (e.g. x86-64 variable shifts reading %cl, DIV/IDIV/CQO/CDQ reading %eax/%edx).
+        bool hasImplicitRegUse = false;
+        if (cur->getTargetDesc() && cur->getTargetDesc()->getName())
+        {
+            std::string_view curName(cur->getTargetDesc()->getName());
+            if (curName == "IDIV32r" || curName == "IDIV64r" ||
+                curName == "DIV32r" || curName == "DIV64r" ||
+                curName == "MUL32r" || curName == "MUL64r" ||
+                curName == "IMUL32r" || curName == "IMUL64r" ||
+                curName == "SHL32rCL" || curName == "SHL64rCL" ||
+                curName == "SHR32rCL" || curName == "SHR64rCL" ||
+                curName == "SAR32rCL" || curName == "SAR64rCL" ||
+                curName == "CDQ" || curName == "CQO" || curName == "CWD" ||
+                curName == "CBW" || curName == "CWDE" || curName == "CDQE" ||
+                curName == "SYSCALL" || curName == "CPUID" || curName == "RDTSC")
+            {
+                hasImplicitRegUse = true;
+            }
+        }
+
+        bool isBarrier = hasImplicitRegUse ||
+                         (cur->getOpCode() == MirInstructionOpCode::CALL ||
                           cur->getOpCode() == MirInstructionOpCode::RET ||
                           cur->getOpCode() == MirInstructionOpCode::JMP ||
                           cur->getOpCode() == MirInstructionOpCode::BR_COND) ||
                          (curFlags & (MirInstructionFlags::IsCall | MirInstructionFlags::IsBranch |
-                                      MirInstructionFlags::IsTerminator | MirInstructionFlags::IsReturn));
+                                      MirInstructionFlags::IsTerminator | MirInstructionFlags::IsReturn |
+                                      MirInstructionFlags::HasSideEffect));
         if (isBarrier)
         {
             break;
         }
 
-        // Check reads BEFORE writes: if cur reads any aliasing register, inst is live.
+        // Check reads BEFORE writes: if cur reads any aliasing register (conservatively
+        // matching null-class register refs as well), inst is live.
         uses.clear();
         cur->getUsedRegisters(uses);
         for (const auto &u : uses)
         {
-            if (u.isPhysical() && u.getId() == dstId && sameRegBank(u.getClass(), dstCls))
+            if (u.isPhysical() && u.getId() == dstId &&
+                (!u.getClass() || !dstCls || sameRegBank(u.getClass(), dstCls)))
             {
                 return false;
             }
