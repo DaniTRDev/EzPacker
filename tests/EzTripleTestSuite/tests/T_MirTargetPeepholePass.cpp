@@ -584,3 +584,71 @@ TEST_F(MirTargetPeepholeTest, TestAdjacentJumpPreservesConditionalBranch)
     }
     EXPECT_EQ(count, 1u);
 }
+
+// ============================================================================
+// 11. RISC-V Self-Move (MV / ADDI64ri rd, rd, 0) and Dead Write Elimination
+// ============================================================================
+
+TEST_F(MirTargetPeepholeTest, TestRiscVSelfMoveAndDeadWrite)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("rv_peephole_self_and_dead", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+    auto *gpr = getTargetDesc()->getGprClass();
+    auto regIt = gpr->getRegs().begin();
+    auto *p0Desc = regIt->second;
+    ++regIt;
+    auto *p1Desc = regIt->second;
+
+    static const MirTargetInstructionDesc mvDesc(
+            "MV",
+            9101,
+            { MirOperandFlag::Write, MirOperandFlag::Read },
+            { nullptr, nullptr },
+            {},
+            {},
+            MirInstructionFlags::IsMove);
+
+    static const MirTargetInstructionDesc addi64Desc(
+            "ADDI64ri",
+            9102,
+            { MirOperandFlag::Write, MirOperandFlag::Read, MirOperandFlag::Read },
+            { nullptr, nullptr, nullptr },
+            {},
+            {},
+            MirInstructionFlags::None);
+
+    MirOperand *r0 = ob.buildPhysReg(typeTable->i64(), p0Desc->m_id, p0Desc->m_name, gpr);
+    MirOperand *r1 = ob.buildPhysReg(typeTable->i64(), p1Desc->m_id, p1Desc->m_name, gpr);
+    MirOperand *imm0 = ob.buildInt(typeTable->i64(), FlexInt(static_cast<int64_t>(0), 64));
+    MirOperand *imm1 = ob.buildInt(typeTable->i64(), FlexInt(static_cast<int64_t>(1), 64));
+    MirOperand *imm2 = ob.buildInt(typeTable->i64(), FlexInt(static_cast<int64_t>(2), 64));
+
+    // Self-moves: MV r0, r0 and ADDI64ri r0, r0, 0
+    ib.buildTarget(&mvDesc, nullptr, { r0, r0 });
+    ib.buildTarget(&addi64Desc, nullptr, { r0, r0, imm0 });
+    // Dead write: ADDI64ri r0, r1, 1 overwritten immediately by ADDI64ri r0, r1, 2
+    ib.buildTarget(&addi64Desc, nullptr, { r0, r1, imm1 });
+    ib.buildTarget(&addi64Desc, nullptr, { r0, r1, imm2 });
+    ib.buildTarget(getTargetDesc()->getDescRET(), nullptr, { r0 });
+
+    MirPassManager pm(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    auto *peepPass = pm.addPass<MirTargetPeepholePass>(ctx, getTargetDesc());
+    MirPassResult res = pm.runPass(peepPass, ctx);
+    EXPECT_TRUE(res.m_succeeded);
+    EXPECT_TRUE(res.m_modifiedMir);
+    EXPECT_EQ(peepPass->getMetrics().m_selfMovesEliminated, 2u);
+    EXPECT_EQ(peepPass->getMetrics().m_deadWritesEliminated, 1u);
+
+    size_t count = 0;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        (void)inst;
+        count++;
+    }
+    EXPECT_EQ(count, 2u); // ADDI64ri r0, r1, 2 + RET
+}

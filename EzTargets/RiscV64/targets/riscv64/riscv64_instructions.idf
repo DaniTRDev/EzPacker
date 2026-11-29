@@ -1636,6 +1636,7 @@ target_inst NOP() {
 
 target_inst MV(GPR64:dst OUT, GPR64:src IN) {
     MNEMONIC("mv");
+    FLAGS(IsMove);
     ENCODING {
         form: i_type;
         opcode: [0x13];
@@ -1646,6 +1647,7 @@ target_inst MV(GPR64:dst OUT, GPR64:src IN) {
 
 target_inst FMV_D(FPR64:dst OUT, FPR64:src IN) {
     MNEMONIC("fmv.d");
+    FLAGS(IsMove);
     ENCODING {
         form: r_type;
         opcode: [0x53];
