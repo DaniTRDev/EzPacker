@@ -99,6 +99,7 @@ class ChibiccWrapper
   private:
     std::vector<std::string> m_includePaths;
     std::vector<std::pair<std::string, std::string>> m_macros;
+    std::vector<std::pair<std::string, std::string>> m_userMacros;
     TargetTriple m_target{ TargetTriple::getHostTriple() };
     bool m_hosted{ false };
 };
