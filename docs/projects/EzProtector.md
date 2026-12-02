@@ -17,9 +17,9 @@ flowchart TD
         Core["Core/\nDeterministicRng, ProtectionPolicy,\nProtectionContext, ProtectionTelemetry"]
         Target["Target/\nTargetPlatformSpec, IPlatformBackend,\nWindowsPlatformBackend, LinuxPlatformBackend"]
         Pipeline["Pipeline/\nProtectionPhase, IProtectionPass,\nProtectionPassRegistry, ProtectionPipeline"]
-        Integrity["Integrity/\nIntegrityEngine (CRC32C, FNV-1a-64),\nIntegrityManifestPass"]
-        Virt["Virtualizer/\nVmOpcodeTable (Seeded Bijection),\nVirtualizationPlannerPass"]
-        MirPass["Mir/\nObfuscationPlannerPass"]
+        Integrity["Integrity/\nIntegrityEngine (CRC32C, FNV-1a-64),\nIntegrityManifestPass, SectionEncryptionPass"]
+        Virt["Virtualizer/\nVmOpcodeTable, VmBytecodeEngine,\nVirtualizationPlannerPass"]
+        MirPass["Mir/\nObfuscationPlannerPass, MbaSubstitutionPass,\nConstantEncryptionPass"]
     end
 
     EzProtector --> CLI["ez-protect (CLI Driver)"]
@@ -35,15 +35,15 @@ flowchart TD
 
 ## 2. Cutting-Edge Protection Feature Architecture
 
-1. **Mixed Boolean-Arithmetic (MBA) & Algebraic Obfuscation**: Replaces linear arithmetic/bitwise MIR operations (`ADD`, `SUB`, `XOR`, `AND`, `OR`) with semantically equivalent, configurable-depth (`mbaDepth`) nonlinear identities driven by `DeterministicRng::deriveSubRng(fnName)`.
+1. **Mixed Boolean-Arithmetic (MBA) & Algebraic Obfuscation (`MbaSubstitutionPass`)**: Replaces linear arithmetic/bitwise MIR operations (`ADD`, `SUB`, `XOR`, `AND`, `OR`) with semantically equivalent, configurable-depth (`mbaDepth`) nonlinear identities driven by `DeterministicRng::deriveSubRng(fnName)`.
 2. **Control-Flow Flattening (CFF) & Contextual Opaque Predicates**: Transforms structured CFGs into state-machine dispatchers keyed by encrypted state variables, guarded by data-dependent opaque predicates.
-3. **Constant & String Encryption with White-Box Key Schedules**: Splits immediate constants and `.rodata`/`.rdata` literals into runtime-reconstructed shares decrypted on first use.
-4. **Target-Agnostic Polymorphic Code Virtualizer (`VmOpcodeTable`)**:
-   - Generates a per-build bijective 8-bit opcode permutation over `VmCanonicalOp` (`PushImm`, `LoadLocal`, `StoreLocal`, `Add`, `Sub`, `Xor`, `Cmp`, `Jump`, `JumpIfZero`, `CallNative`, `CheckIntegrity`, `Ret`, `Trap`) plus a 64-bit rolling key seed.
-   - Selected functions are lowered to VM bytecode and executed by a MIR-synthesized interpreter lowered natively by `EzTriple` for `x86_64` or `riscv64`.
-5. **Self-Checksumming & Integrity Manifests (`IntegrityEngine`)**:
-   - Computes Castagnoli **CRC32C** (`0x82F63B78`) and **FNV-1a-64** (`0x100000001b3`) digests over `.text` and `.rodata`/`.rdata` sections.
-   - Supports configurable `TamperAction` responses (`Trap`, `ExitFailure`, `SilentCorrupt`, `InvokeCallback`).
+3. **Constant & String Encryption (`ConstantEncryptionPass`)**: Splits immediate integer `MOV` constants into masked/encoded runtime expressions (`c ^ k` / `c - k`) to hide magic constants from static analysis.
+4. **Target-Agnostic Polymorphic Code Virtualizer (`VmOpcodeTable` + `VmBytecodeCompiler` + `VmInterpreter`)**:
+   - Generates a per-build bijective 8-bit opcode permutation over `VmCanonicalOp` (`PushImm`, `LoadLocal`, `StoreLocal`, `Add`, `Sub`, `Xor`, `And`, `Or`, `Not`, `Shl`, `Cmp`, `Jump`, `JumpIfZero`, `CallNative`, `CheckIntegrity`, `Ret`, `Trap`) plus a 64-bit rolling key seed.
+   - Compiles straight-line integer MIR (including MBA-obfuscated and constant-encrypted MIR) into whitened, CRC32C-sealed bytecode executed by the portable `VmInterpreter`.
+5. **Self-Checksumming & Integrity Manifests (`IntegrityEngine` + `IntegrityManifestPass`)**:
+   - Classifies `CodeSection`s strictly via `SectionType` and `SectionFlags` (zero section-name string matching).
+   - Computes Castagnoli **CRC32C** (`0x82F63B78`) and **FNV-1a-64** (`0x100000001b3`) digests and verifies them via `IntegrityEngine::verifyManifest`.
 6. **Cross-Platform Anti-Debug, Anti-Dump & Runtime Protection Matrix**:
 
 | Capability | Windows (`WindowsPlatformBackend`) | Linux (`LinuxPlatformBackend`) |
@@ -54,7 +54,7 @@ flowchart TD
 | **Protected Vault Section** | `.ezprot` | `.ezprot` |
 | **Anti-Debug Probes** | `win.peb.being_debugged`, `win.peb.nt_global_flag`, `win.nt.debug_port`, `win.hw_breakpoints`, `win.timing.rdtsc` | `linux.proc.tracer_pid`, `linux.syscall.ptrace_traceme`, `linux.env.ld_preload`, `linux.auxv.at_secure`, `linux.timing.monotonic` |
 
-7. **Code Section Packing / Runtime Unpacking**: Uses `.CRT$XCU` (Windows) or `.init_array` (Linux) constructors to decrypt `.ezprot` payloads and toggle `RX` page permissions via `VirtualProtect` / `mprotect`.
+7. **Code Section Packing / Stream Encryption (`SectionEncryptionPass`)**: Classifies sections via `SectionType`/`SectionFlags` and encrypts finalized code/rodata sections in-place with a deterministic XOR keystream (`applyKeystream`), ready for `.CRT$XCU` (Windows) or `.init_array` (Linux) runtime unpacking via `VirtualProtect` / `mprotect`.
 
 ---
 
@@ -81,5 +81,5 @@ ez-protect --plan --profile maximum --seed 123456
 cmake --build <build-dir> --target EzProtector -j8
 
 # Run EzProtector GTest suite
-ctest --test-dir <build-dir> -R "T_ProtectionCore|T_PlatformBackends|T_ProtectionPipeline|T_IntegrityAndVirtualizer" --output-on-failure
+ctest --test-dir <build-dir> -R "T_ProtectionCore|T_PlatformBackends|T_ProtectionPipeline|T_IntegrityAndVirtualizer|T_MirObfuscation|T_VmBytecodeEngine" --output-on-failure
 ```
