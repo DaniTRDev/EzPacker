@@ -21,7 +21,7 @@ class EZPROTECTOR_API IntegrityEngine
     static uint32_t computeCrc32c(std::span<const uint8_t> data) noexcept;
 
     /**
-     * Computes 64-bit FNV-1a hash (offset basis 14695981039346656037, prime 10995111628211).
+     * Computes 64-bit FNV-1a hash (offset basis 14695981039346656037, prime 1099511628211).
      */
     static uint64_t computeFnv1a64(std::span<const uint8_t> data) noexcept;
 

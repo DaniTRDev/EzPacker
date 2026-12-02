@@ -26,7 +26,7 @@ uint64_t IntegrityEngine::computeFnv1a64(std::span<const uint8_t> data) noexcept
     for (uint8_t byte : data)
     {
         hash ^= static_cast<uint64_t>(byte);
-        hash *= 10995111628211ULL;
+        hash *= 0x100000001b3ULL;
     }
     return hash;
 }

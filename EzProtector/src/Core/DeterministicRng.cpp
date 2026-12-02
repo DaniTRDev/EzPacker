@@ -108,7 +108,7 @@ DeterministicRng DeterministicRng::deriveSubRng(std::string_view domain) const n
     for (unsigned char ch : domain)
     {
         hash ^= static_cast<uint64_t>(ch);
-        hash *= 10995111628211ULL;
+        hash *= 0x100000001b3ULL;
     }
     return DeterministicRng(hash);
 }
