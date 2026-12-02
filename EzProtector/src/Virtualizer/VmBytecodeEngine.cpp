@@ -162,7 +162,44 @@ struct JumpPatch
     MirId targetBlockId;
 };
 
+struct TryFrame
+{
+    uint32_t catchPc{ 0 };
+    size_t stackDepth{ 0 };
+};
+
+std::string formatVmDebugSuffix(const VmBytecodeModule &mod, uint32_t vmPc)
+{
+    if (const auto m = mod.lookupDebugMapping(vmPc))
+    {
+        return " [debug: block=" + m->blockName + ", inst#" + std::to_string(m->mirInstIndex) + " (" +
+               m->mirOpcodeName + ") at vmPc=" + std::to_string(vmPc) + "]";
+    }
+    return "";
+}
+
 } // namespace
+
+std::optional<VmDebugMapping> VmBytecodeModule::lookupDebugMapping(uint32_t vmPc) const
+{
+    if (debugMappings.empty())
+    {
+        return std::nullopt;
+    }
+    const VmDebugMapping *best = nullptr;
+    for (const auto &m : debugMappings)
+    {
+        if (m.vmPc <= vmPc)
+        {
+            best = &m;
+        }
+        else
+        {
+            break;
+        }
+    }
+    return best ? std::optional<VmDebugMapping>(*best) : std::nullopt;
+}
 
 std::optional<VmBytecodeModule> VmBytecodeCompiler::compile(const MirFunction &fn,
                                                               const VmOpcodeTable &table,
@@ -499,12 +536,21 @@ std::optional<VmBytecodeModule> VmBytecodeCompiler::compile(const MirFunction &f
         blockStartPc[blk->getId()] = static_cast<uint32_t>(raw.size());
         emitOpaquePredicate();
 
-        for (auto instIt = blk->getInstructions().begin(); instIt != blk->getInstructions().end(); ++instIt)
+        uint32_t mirInstIdx = 0;
+        for (auto instIt = blk->getInstructions().begin(); instIt != blk->getInstructions().end(); ++instIt, ++mirInstIdx)
         {
             const MirInstruction *inst = *instIt;
             if (!inst)
             {
                 continue;
+            }
+            if (options.enableDebugInfo)
+            {
+                mod.debugMappings.push_back({ static_cast<uint32_t>(raw.size()),
+                                              static_cast<uint32_t>(blk->getId()),
+                                              std::string(blk->getName()),
+                                              mirInstIdx,
+                                              inst->getOpCodeName() });
             }
             emitHandlerNoise();
             const auto op = inst->getOpCode();
@@ -821,7 +867,26 @@ std::optional<VmBytecodeModule> VmBytecodeCompiler::compile(const MirFunction &f
             case MirInstructionOpCode::CATCH:
             {
                 const auto *dst = inst->getOperandCount() >= 1 ? inst->getConstOperand(0)->get<MirRegister>() : nullptr;
+                const uint16_t filterCount =
+                        inst->getOperandCount() > 1 ? static_cast<uint16_t>(inst->getOperandCount() - 1) : 0;
                 raw.push_back(table.encode(VmCanonicalOp::CatchLand));
+                appendU16(raw, filterCount);
+                for (uint16_t fi = 0; fi < filterCount; ++fi)
+                {
+                    uint64_t rttiId = 0;
+                    if (const auto *fOp = inst->getConstOperand(1 + fi))
+                    {
+                        if (const auto *imm = fOp->get<MirInteger>())
+                        {
+                            rttiId = imm->getValue().getU64();
+                        }
+                        else if (const auto *ref = fOp->get<MirReference>())
+                        {
+                            rttiId = static_cast<uint64_t>(ref->getRefId());
+                        }
+                    }
+                    appendU64(raw, rttiId);
+                }
                 if (dst)
                 {
                     emitStoreReg(dst);
@@ -834,13 +899,31 @@ std::optional<VmBytecodeModule> VmBytecodeCompiler::compile(const MirFunction &f
             }
 
             case MirInstructionOpCode::THROW:
+            {
                 if (inst->getOperandCount() < 1 || !emitValue(inst->getConstOperand(0)))
                 {
                     errorOut = "Unsupported THROW operand";
                     return std::nullopt;
                 }
+                uint64_t rttiId = 0;
+                if (inst->getOperandCount() >= 2)
+                {
+                    if (const auto *rOp = inst->getConstOperand(1))
+                    {
+                        if (const auto *imm = rOp->get<MirInteger>())
+                        {
+                            rttiId = imm->getValue().getU64();
+                        }
+                        else if (const auto *ref = rOp->get<MirReference>())
+                        {
+                            rttiId = static_cast<uint64_t>(ref->getRefId());
+                        }
+                    }
+                }
                 raw.push_back(table.encode(VmCanonicalOp::ThrowExc));
+                appendU64(raw, rttiId);
                 break;
+            }
 
             case MirInstructionOpCode::SYSCALL:
                 if (inst->getOperandCount() < 1 || !emitValue(inst->getConstOperand(0)))
@@ -1068,8 +1151,8 @@ bool VmInterpreter::execute(const VmBytecodeModule &mod,
     std::vector<VmValue> stack;
     std::vector<VmValue> hwStack;
     std::vector<std::vector<uint8_t>> heapBuffers(1); // index 0 reserved for null
-    std::vector<uint32_t> tryCatchStack;
-    VmValue pendingException;
+    std::vector<TryFrame> tryCatchStack;
+    VmExceptionPayload pendingException;
     uint32_t prevBlockId = 0;
     size_t pc = 0;
 
@@ -1355,33 +1438,90 @@ bool VmInterpreter::execute(const VmBytecodeModule &mod,
             uint32_t catchPc = 0;
             if (!readU32(code, pc, catchPc))
             {
-                errorOut = "Truncated TryEnter";
+                errorOut = "Truncated TryEnter" + formatVmDebugSuffix(mod, static_cast<uint32_t>(pc));
                 return false;
             }
-            tryCatchStack.push_back(catchPc);
+            tryCatchStack.push_back({ catchPc, stack.size() });
             break;
         }
 
-        case VmCanonicalOp::CatchLand:
-            stack.push_back(pendingException);
+        case VmCanonicalOp::TryLeave:
+            if (!tryCatchStack.empty())
+            {
+                tryCatchStack.pop_back();
+            }
             break;
 
-        case VmCanonicalOp::ThrowExc:
-            if (stack.empty())
+        case VmCanonicalOp::CatchLand:
+        {
+            uint16_t filterCount = 0;
+            if (!readU16(code, pc, filterCount))
             {
-                errorOut = "Stack underflow on ThrowExc";
+                errorOut = "Truncated CatchLand" + formatVmDebugSuffix(mod, static_cast<uint32_t>(pc));
                 return false;
             }
-            pendingException = stack.back();
+            bool matched = (filterCount == 0);
+            for (uint16_t fi = 0; fi < filterCount; ++fi)
+            {
+                uint64_t filterId = 0;
+                if (!readU64(code, pc, filterId))
+                {
+                    errorOut = "Truncated CatchLand filter";
+                    return false;
+                }
+                if (filterId == 0 || filterId == pendingException.rttiTypeId)
+                {
+                    matched = true;
+                }
+            }
+            if (!matched)
+            {
+                if (tryCatchStack.empty())
+                {
+                    if (env.uncaughtExceptionHandler)
+                    {
+                        env.uncaughtExceptionHandler(pendingException);
+                    }
+                    errorOut = "Uncaught VM exception (RTTI mismatch)" +
+                               formatVmDebugSuffix(mod, pendingException.throwPc);
+                    return false;
+                }
+                const TryFrame frame = tryCatchStack.back();
+                tryCatchStack.pop_back();
+                stack.resize(frame.stackDepth);
+                pc = frame.catchPc;
+                break;
+            }
+            stack.push_back(pendingException.payload);
+            break;
+        }
+
+        case VmCanonicalOp::ThrowExc:
+        {
+            const uint32_t throwPc = static_cast<uint32_t>(pc - 1);
+            uint64_t rttiId = 0;
+            if (!readU64(code, pc, rttiId) || stack.empty())
+            {
+                errorOut = "Invalid ThrowExc" + formatVmDebugSuffix(mod, throwPc);
+                return false;
+            }
+            pendingException = { stack.back(), rttiId, throwPc };
             stack.pop_back();
             if (tryCatchStack.empty())
             {
-                errorOut = "Uncaught VM exception";
+                if (env.uncaughtExceptionHandler)
+                {
+                    env.uncaughtExceptionHandler(pendingException);
+                }
+                errorOut = "Uncaught VM exception" + formatVmDebugSuffix(mod, throwPc);
                 return false;
             }
-            pc = tryCatchStack.back();
+            const TryFrame frame = tryCatchStack.back();
             tryCatchStack.pop_back();
+            stack.resize(frame.stackDepth);
+            pc = frame.catchPc;
             break;
+        }
 
         case VmCanonicalOp::Syscall:
             if (stack.empty())

@@ -2,6 +2,7 @@
 #define EZPROTECTOR_CORE_PROTECTION_CONTEXT_H
 
 #include "Core/DeterministicRng.h"
+#include "Core/ProtectionDebugInfo.h"
 #include "Core/ProtectionPolicy.h"
 #include "Core/ProtectionTelemetry.h"
 #include "EzProtectorCommon.h"
@@ -78,6 +79,9 @@ class EZPROTECTOR_API ProtectionContext
     ProtectionTelemetry &getTelemetry() noexcept { return m_telemetry; }
     const ProtectionTelemetry &getTelemetry() const noexcept { return m_telemetry; }
 
+    ProtectionDebugInfo &getDebugInfo() noexcept { return m_debugInfo; }
+    const ProtectionDebugInfo &getDebugInfo() const noexcept { return m_debugInfo; }
+
     std::vector<IntegrityRegionRecord> &getIntegrityManifest() noexcept { return m_integrityManifest; }
     const std::vector<IntegrityRegionRecord> &getIntegrityManifest() const noexcept { return m_integrityManifest; }
 
@@ -105,6 +109,7 @@ class EZPROTECTOR_API ProtectionContext
     DeterministicRng m_rng;
     std::unique_ptr<IPlatformBackend> m_platformBackend;
     ProtectionTelemetry m_telemetry;
+    ProtectionDebugInfo m_debugInfo;
     std::vector<IntegrityRegionRecord> m_integrityManifest;
     std::vector<EncryptedSectionRecord> m_encryptedSections;
     std::vector<VirtualizedFunctionPlan> m_virtualizationPlans;

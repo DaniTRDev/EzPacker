@@ -89,19 +89,28 @@ ProtectionPassResult ConstantEncryptionPass::runOnMir(MirBuilderContext &mir, Pr
                 }
 
                 MirInstructionBuilder builder(&mir, inst, InsertionType::InsertBefore);
-                auto *tmp = opBuilder.buildVReg(ty);
+                auto *tmp = opBuilder.buildVReg(ty, "", inst->getSourceRef());
+
+                if (policy.enableDebugInfo)
+                {
+                    ctx.getDebugInfo().recordEvent({ std::string(getId()),
+                                                     std::string(fn->getName()),
+                                                     std::string(blk->getName()),
+                                                     "MOV",
+                                                     "encrypted immediate constant" });
+                }
 
                 if (fnRng.nextRange(2) == 0)
                 {
                     const uint64_t encoded = (c ^ k) & maskBits;
-                    builder.build(MirInstructionOpCode::MOV, nullptr, { tmp, opBuilder.buildInt(ty, FlexInt(encoded, bits)) });
-                    builder.build(MirInstructionOpCode::XOR, nullptr, { dst, tmp, opBuilder.buildInt(ty, FlexInt(k, bits)) });
+                    builder.build(MirInstructionOpCode::MOV, inst->getSourceRef(), { tmp, opBuilder.buildInt(ty, FlexInt(encoded, bits), inst->getSourceRef()) });
+                    builder.build(MirInstructionOpCode::XOR, inst->getSourceRef(), { dst, tmp, opBuilder.buildInt(ty, FlexInt(k, bits), inst->getSourceRef()) });
                 }
                 else
                 {
                     const uint64_t encoded = (c - k) & maskBits;
-                    builder.build(MirInstructionOpCode::MOV, nullptr, { tmp, opBuilder.buildInt(ty, FlexInt(encoded, bits)) });
-                    builder.build(MirInstructionOpCode::ADD, nullptr, { dst, tmp, opBuilder.buildInt(ty, FlexInt(k, bits)) });
+                    builder.build(MirInstructionOpCode::MOV, inst->getSourceRef(), { tmp, opBuilder.buildInt(ty, FlexInt(encoded, bits), inst->getSourceRef()) });
+                    builder.build(MirInstructionOpCode::ADD, inst->getSourceRef(), { dst, tmp, opBuilder.buildInt(ty, FlexInt(k, bits), inst->getSourceRef()) });
                 }
 
                 inst->eraseFromOwner();

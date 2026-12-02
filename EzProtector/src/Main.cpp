@@ -40,6 +40,11 @@ int main(int argc, char **argv)
             .default_value(false)
             .implicit_value(true);
 
+    program.add_argument("--ezprot_debug")
+            .help("Enable EzProtector debug info generation")
+            .default_value(false)
+            .implicit_value(true);
+
     try
     {
         program.parse_args(argc, argv);
@@ -69,6 +74,7 @@ int main(int argc, char **argv)
     }
 
     auto policy = EzProtector::ProtectionPolicy::fromPreset(*levelOpt, seed);
+    policy.enableDebugInfo = program.get<bool>("--ezprot_debug");
     std::vector<std::string> errors;
     if (!policy.validate(errors))
     {

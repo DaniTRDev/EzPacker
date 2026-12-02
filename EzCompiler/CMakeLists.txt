@@ -30,8 +30,8 @@ set(EZCOMPILER_LIB_FILES_LIST
 EzCMK_ConfigureLib(NAME "EzCompilerLib"
         FILE_LIST ${EZCOMPILER_LIB_FILES_LIST}
         PRECOMPILED_HEADER "include/EzCompilerCommon.h"
-        LINKED_LIBRARIES "EzTriple;EzMir;EzCore;EzCodeEmitter;argparse;chibicc_frontend"
-        INCLUDED_DIRS "include;../EzCodeEmitter/include;../EzTriple/include;../EzMir/include;../EzCore/include;${chibicc_SOURCE_DIR};${chibicc_SOURCE_DIR}/shims"
+        LINKED_LIBRARIES "EzTriple;EzMir;EzCore;EzCodeEmitter;EzProtectorLib;argparse;chibicc_frontend"
+        INCLUDED_DIRS "include;../EzCodeEmitter/include;../EzTriple/include;../EzMir/include;../EzCore/include;../EzProtector/include;${chibicc_SOURCE_DIR};${chibicc_SOURCE_DIR}/shims"
 )
 
 EzCMK_AddExecutable(NAME "ezc"

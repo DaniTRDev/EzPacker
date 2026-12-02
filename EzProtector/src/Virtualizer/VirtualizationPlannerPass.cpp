@@ -57,6 +57,16 @@ ProtectionPassResult VirtualizationPlannerPass::runOnMir(MirBuilderContext &mir,
             totalOpaque += modOpt->opaquePredicates;
             ctx.getVirtualizationPlans().push_back(
                     { std::string(fnName), blockCount, modOpt->encryptedBytecode.size(), vcfg.vmKind });
+            if (policy.enableDebugInfo)
+            {
+                ctx.getDebugInfo().recordEvent({ std::string(getId()),
+                                                 std::string(fnName),
+                                                 "",
+                                                 "VM_COMPILE",
+                                                 "compiled " + std::to_string(modOpt->encryptedBytecode.size()) +
+                                                         "B bytecode, " + std::to_string(modOpt->debugMappings.size()) +
+                                                         " debug mappings" });
+            }
             ctx.getVirtualizedModules().push_back(std::move(*modOpt));
             ++compiled;
         }

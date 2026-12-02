@@ -32,6 +32,11 @@
 #include "Legalizer/MirLegalizer.h"
 #include "FrameLowerer/MirFrameLowerer.h"
 #include "RegisterAllocator/MirRegisterAllocator.h"
+#include "Core/ProtectionContext.h"
+#include "Core/ProtectionPolicy.h"
+#include "Pipeline/ProtectionPassRegistry.h"
+#include "Pipeline/ProtectionPipeline.h"
+#include "Target/TargetPlatformSpec.h"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -274,6 +279,44 @@ bool CompilationPipeline::runPipeline()
         if (m_ctx.getOptions().emissionStage == EmissionStage::GenericMir)
         {
             return true;
+        }
+
+        const auto &opts = m_ctx.getOptions();
+        if (opts.ezprotDebug || !opts.ezprotProfile.empty())
+        {
+            const auto level = EzProtector::ProtectionPolicy::parseLevel(
+                    opts.ezprotProfile.empty() ? "balanced" : opts.ezprotProfile);
+            EzProtector::ProtectionPolicy policy =
+                    EzProtector::ProtectionPolicy::fromPreset(level.value_or(EzProtector::ProtectionLevel::Balanced));
+            policy.enableDebugInfo = opts.ezprotDebug;
+            EzProtector::ProtectionContext pCtx(
+                    EzProtector::TargetPlatformSpec::fromTriple(opts.target.toString()),
+                    policy,
+                    m_ctx.getDiagCollector(),
+                    std::pmr::get_default_resource());
+            EzProtector::ProtectionPassRegistry reg;
+            reg.registerBuiltinPasses();
+            EzProtector::ProtectionPipeline protPipeline;
+            for (auto &p : reg.createAllPasses())
+            {
+                protPipeline.addPass(std::move(p));
+            }
+            std::string schedErr;
+            if (!protPipeline.buildSchedule(schedErr) || !protPipeline.executeOnMir(*bCtx, pCtx))
+            {
+                return reportPassFailure(schedErr.empty() ? "EzProtector pipeline failed" : schedErr.c_str());
+            }
+            if (opts.ezprotDebug)
+            {
+                MirPassManager verifyMgr(m_ctx.getDiagCollector(), std::pmr::get_default_resource());
+                MirVerifierPass postProtVerifier(bCtx);
+                if (!verifyMgr.runOnFunction(&postProtVerifier, func, bCtx).m_succeeded)
+                {
+                    return reportPassFailure("MirVerifierPass failed after EzProtector (--ezprot_debug)");
+                }
+                std::lock_guard<std::mutex> lock(m_ioMutex);
+                std::cerr << pCtx.getDebugInfo().formatReport();
+            }
         }
 
         // 2. Legalization Passes (Signatures, Ops, Types)

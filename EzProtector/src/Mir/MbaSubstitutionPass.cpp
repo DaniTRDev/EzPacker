@@ -112,9 +112,19 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
                     auto *b = inst->getOperand(2)->get<MirRegister>();
                     MirType *ty = dst->getMirType();
                     const size_t bits = ty->getTotalSizeInBits();
+                    SourceReference *srcRef = inst->getSourceRef();
 
                     MirInstructionBuilder builder(&mir, inst, InsertionType::InsertBefore);
                     const auto op = inst->getOpCode();
+
+                    if (policy.enableDebugInfo)
+                    {
+                        ctx.getDebugInfo().recordEvent({ std::string(getId()),
+                                                         std::string(fn->getName()),
+                                                         std::string(blk->getName()),
+                                                         inst->getOpCodeName(),
+                                                         "MBA round " + std::to_string(round + 1) });
+                    }
 
                     if (op == MirInstructionOpCode::ADD)
                     {

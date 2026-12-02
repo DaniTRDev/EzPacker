@@ -167,6 +167,15 @@ void CommandLineParser::setupArguments()
             .default_value(false)
             .implicit_value(true);
 
+    m_program->add_argument("--ezprot_debug")
+            .help("Enable EzProtector debug info generation to catch protection-generated code bugs")
+            .default_value(false)
+            .implicit_value(true);
+
+    m_program->add_argument("--ezprot-profile")
+            .help("Enable EzProtector protection pipeline with preset (light|balanced|maximum)")
+            .default_value(std::string(""));
+
     m_program->add_argument("-j", "--jobs")
             .help("Number of parallel worker threads (0 = auto-detect hardware concurrency, 1 = serial [default])")
             .metavar("<N>")
@@ -503,6 +512,8 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
         outOptions.noStdLib = m_program->get<bool>("-nostdlib");
     }
 
+    outOptions.ezprotDebug = m_program->get<bool>("--ezprot_debug");
+    outOptions.ezprotProfile = m_program->get<std::string>("--ezprot-profile");
     outOptions.jobs = m_program->get<size_t>("-j");
 
     return true;

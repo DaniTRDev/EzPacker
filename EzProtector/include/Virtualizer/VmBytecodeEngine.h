@@ -1,6 +1,7 @@
 #ifndef EZPROTECTOR_VIRTUALIZER_VM_BYTECODE_ENGINE_H
 #define EZPROTECTOR_VIRTUALIZER_VM_BYTECODE_ENGINE_H
 
+#include "Core/ProtectionDebugInfo.h"
 #include "Core/ProtectionPolicy.h"
 #include "EzProtectorCommon.h"
 #include "Virtualizer/VmOpcodeTable.h"
@@ -70,6 +71,7 @@ struct EZPROTECTOR_API VmCompileOptions
     bool enableConstantEncryption{ false };
     bool enableOpaquePredicates{ false };
     bool enableHandlerMutation{ false };
+    bool enableDebugInfo{ false };
     uint64_t seed{ 0xE2707EC7ULL };
 
     static VmCompileOptions fromPolicy(const ProtectionPolicy &policy, uint64_t derivedSeed) noexcept
@@ -80,19 +82,31 @@ struct EZPROTECTOR_API VmCompileOptions
         opts.enableConstantEncryption = policy.obfuscation.enableConstantEncryption;
         opts.enableOpaquePredicates = policy.obfuscation.enableOpaquePredicates;
         opts.enableHandlerMutation = policy.virtualization.enableHandlerMutation;
+        opts.enableDebugInfo = policy.enableDebugInfo;
         opts.seed = derivedSeed;
         return opts;
     }
 };
 
 /**
- * Host environment callbacks for virtualized CALL and SYSCALL instructions.
+ * Exception payload and RTTI metadata raised inside a virtualized function.
+ */
+struct VmExceptionPayload
+{
+    VmValue payload;
+    uint64_t rttiTypeId{ 0 };
+    uint32_t throwPc{ 0 };
+};
+
+/**
+ * Host environment callbacks for virtualized CALL, SYSCALL, and uncaught exceptions.
  */
 struct VmExecutionEnv
 {
     using HostCallFn = std::function<VmValue(std::span<const VmValue>)>;
     std::unordered_map<std::string, HostCallFn> hostFunctions;
     std::function<VmValue(const VmValue &)> syscallHandler;
+    std::function<void(const VmExceptionPayload &)> uncaughtExceptionHandler;
 };
 
 /**
@@ -112,6 +126,12 @@ struct VmBytecodeModule
     size_t mbaExpansions{ 0 };
     size_t encryptedConstants{ 0 };
     size_t opaquePredicates{ 0 };
+    std::vector<VmDebugMapping> debugMappings;
+
+    /**
+     * Finds the originating MIR block/instruction for a given VM bytecode PC.
+     */
+    std::optional<VmDebugMapping> lookupDebugMapping(uint32_t vmPc) const;
 };
 
 /**

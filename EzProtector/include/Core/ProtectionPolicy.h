@@ -119,6 +119,7 @@ struct EZPROTECTOR_API ProtectionPolicy
 {
     ProtectionLevel level{ ProtectionLevel::Balanced };
     uint64_t seed{ 0xE2707EC7ULL };
+    bool enableDebugInfo{ false };
     ObfuscationConfig obfuscation{};
     VirtualizationConfig virtualization{};
     IntegrityConfig integrity{};

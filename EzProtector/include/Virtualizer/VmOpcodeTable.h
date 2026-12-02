@@ -86,6 +86,7 @@ enum class VmCanonicalOp : uint8_t
     CallNative,
     Ret,
     TryEnter,
+    TryLeave,
     CatchLand,
     ThrowExc,
 
