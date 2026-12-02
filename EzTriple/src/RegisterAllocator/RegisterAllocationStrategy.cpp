@@ -77,6 +77,17 @@ bool GraphColoringStrategy::allocate(MirFunction *func,
                                      MirPassManager *passManager,
                                      RegisterAllocatorCtx *raCtx)
 {
+    // Mega-function fast-path: functions with huge CFGs (e.g., bytecode interpreters like
+    // sqlite3VdbeExec) exhibit O(V^2) interference graph density across spill iterations.
+    // Delegate extreme outliers to LinearScanStrategy while keeping full Chaitin-Briggs
+    // graph coloring for all normal functions.
+    constexpr size_t kGraphColoringMaxBlocks = 400;
+    if (func && func->getBlockCount() > kGraphColoringMaxBlocks)
+    {
+        LinearScanStrategy fallback;
+        return fallback.allocate(func, ctx, targetDesc, regAllocator, passManager, raCtx);
+    }
+
     (void)targetDesc;
     bool allocationComplete = false;
     size_t iterationCount = 0;
