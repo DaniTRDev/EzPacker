@@ -430,7 +430,7 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
     auto &defSites = m_result.m_defSites;
     MirInstructionBuilder iBuilder(m_ctx, nullptr, InsertionType::InsertBefore, {});
 
-    // Visit non-local registers (semi-pruned SSA) in sorted order so phi placement is
+    // Visit non-local registers (pruned SSA) in sorted order so phi placement is
     // independent of unordered container iteration order.
     const auto &nonLocalRegs = m_result.m_nonLocalRegs;
     std::pmr::vector<MirId> regIds(m_resc);
@@ -444,8 +444,9 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
     }
     std::sort(regIds.begin(), regIds.end());
 
-    // Dense block-slot mapping for O(1) stamp-based worklist / phi-placed checks.
+    // Dense block-slot mapping for O(1) stamp-based worklist / phi-placed checks and liveness.
     const size_t numBlocks = func->getBlockCount();
+    const size_t numNonLocal = regIds.size();
     std::pmr::unordered_map<MirId, uint32_t> blockIdToSlot(m_resc);
     blockIdToSlot.reserve(numBlocks);
     uint32_t nextSlot = 0;
@@ -453,6 +454,130 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
     {
         blockIdToSlot.emplace(b->getId(), nextSlot++);
     }
+
+    // Compute exact live-in bitsets over non-local registers (Pruned SSA) so PHIs are
+    // only inserted at dominance-frontier blocks where the register is actually live-in.
+    const size_t numWords = (numNonLocal + 63) / 64;
+    std::pmr::vector<uint64_t> liveInBits(numBlocks * numWords, 0ULL, m_resc);
+    if (numNonLocal > 0 && numBlocks > 0)
+    {
+        std::pmr::unordered_map<MirId, uint32_t> regToBit(m_resc);
+        regToBit.reserve(numNonLocal);
+        for (uint32_t i = 0; i < numNonLocal; ++i)
+        {
+            regToBit.emplace(regIds[i], i);
+        }
+
+        std::pmr::vector<uint64_t> useBits(numBlocks * numWords, 0ULL, m_resc);
+        std::pmr::vector<uint64_t> defBits(numBlocks * numWords, 0ULL, m_resc);
+        std::pmr::vector<MirRegisterRef> uses(m_resc);
+        std::pmr::vector<MirRegisterRef> defs(m_resc);
+
+        for (const MirBlock *b : func->getBlocks())
+        {
+            const uint32_t bSlot = blockIdToSlot[b->getId()];
+            uint64_t *bUse = useBits.data() + static_cast<size_t>(bSlot) * numWords;
+            uint64_t *bDef = defBits.data() + static_cast<size_t>(bSlot) * numWords;
+
+            if (func->getEntryPoint() && b->getId() == func->getEntryPoint()->getId())
+            {
+                for (MirRegister *param : func->getParameters())
+                {
+                    if (param && param->isVirtual())
+                    {
+                        if (auto rIt = regToBit.find(param->getRegId()); rIt != regToBit.end())
+                        {
+                            bDef[rIt->second >> 6] |= (1ULL << (rIt->second & 63));
+                        }
+                    }
+                }
+            }
+
+            for (const MirInstruction *inst : b->getInstructions())
+            {
+                uses.clear();
+                inst->getUsedRegisters(uses);
+                for (const auto &u : uses)
+                {
+                    if (!u.isVirtual())
+                        continue;
+                    if (auto rIt = regToBit.find(u.getId()); rIt != regToBit.end())
+                    {
+                        const uint32_t bit = rIt->second;
+                        if ((bDef[bit >> 6] & (1ULL << (bit & 63))) == 0ULL)
+                        {
+                            bUse[bit >> 6] |= (1ULL << (bit & 63));
+                        }
+                    }
+                }
+                defs.clear();
+                inst->getDefinedRegisters(defs);
+                for (const auto &d : defs)
+                {
+                    if (!d.isVirtual())
+                        continue;
+                    if (auto rIt = regToBit.find(d.getId()); rIt != regToBit.end())
+                    {
+                        const uint32_t bit = rIt->second;
+                        bDef[bit >> 6] |= (1ULL << (bit & 63));
+                    }
+                }
+            }
+        }
+
+        // Precompute dense successor slot lists for fast backward fixed-point iteration.
+        std::pmr::vector<std::pmr::vector<uint32_t>> succSlots(numBlocks, std::pmr::vector<uint32_t>(m_resc), m_resc);
+        for (const MirBlock *b : func->getBlocks())
+        {
+            const uint32_t bSlot = blockIdToSlot[b->getId()];
+            for (MirId succId : cfg->getSuccessors(b->getId()))
+            {
+                if (auto sIt = blockIdToSlot.find(succId); sIt != blockIdToSlot.end())
+                {
+                    succSlots[bSlot].push_back(sIt->second);
+                }
+            }
+        }
+
+        // Initialize liveIn = useBeforeDef and iterate in post-order (bottom-up) until fixed point.
+        std::copy(useBits.begin(), useBits.end(), liveInBits.begin());
+        std::pmr::vector<uint32_t> poSlots(m_resc);
+        poSlots.reserve(m_result.m_postOrderNodes.size());
+        for (MirId bId : m_result.m_postOrderNodes)
+        {
+            if (auto sIt = blockIdToSlot.find(bId); sIt != blockIdToSlot.end())
+            {
+                poSlots.push_back(sIt->second);
+            }
+        }
+
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (uint32_t bSlot : poSlots)
+            {
+                uint64_t *bIn = liveInBits.data() + static_cast<size_t>(bSlot) * numWords;
+                const uint64_t *bUse = useBits.data() + static_cast<size_t>(bSlot) * numWords;
+                const uint64_t *bDef = defBits.data() + static_cast<size_t>(bSlot) * numWords;
+                for (size_t w = 0; w < numWords; ++w)
+                {
+                    uint64_t outW = 0ULL;
+                    for (uint32_t sSlot : succSlots[bSlot])
+                    {
+                        outW |= liveInBits[static_cast<size_t>(sSlot) * numWords + w];
+                    }
+                    const uint64_t newIn = bUse[w] | (outW & ~bDef[w]);
+                    if (newIn != bIn[w])
+                    {
+                        bIn[w] = newIn;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
     std::pmr::vector<uint32_t> worklistStamp(numBlocks, 0, m_resc);
     std::pmr::vector<uint32_t> hasPhiStamp(numBlocks, 0, m_resc);
     uint32_t stamp = 0;
@@ -461,8 +586,11 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
     std::pmr::vector<MirId> sortedDefBlocks(m_resc);
     std::pmr::vector<MirId> dfBlocks(m_resc);
 
-    for (MirId regId : regIds)
+    for (uint32_t regBit = 0; regBit < numNonLocal; ++regBit)
     {
+        const MirId regId = regIds[regBit];
+        const size_t regWord = regBit >> 6;
+        const uint64_t regMask = 1ULL << (regBit & 63);
         ++stamp;
         const auto &definingBlocks = defSites.at(regId);
 
@@ -501,6 +629,10 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
                 if (dfSlotIt == blockIdToSlot.end())
                     continue;
                 const uint32_t dfSlot = dfSlotIt->second;
+
+                // Pruned SSA gate: skip inserting a PHI if regId is not live-in at dfBlockId.
+                if ((liveInBits[static_cast<size_t>(dfSlot) * numWords + regWord] & regMask) == 0ULL)
+                    continue;
 
                 if (hasPhiStamp[dfSlot] != stamp)
                 {
