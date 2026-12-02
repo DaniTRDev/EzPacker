@@ -1,8 +1,27 @@
 set(EZPROTECTOR_LIB_FILES_LIST
         "include/EzProtectorCommon.h"
         "include/Core/Version.h"
+        "include/Core/DeterministicRng.h"
+        "include/Core/ProtectionPolicy.h"
+        "include/Core/ProtectionTelemetry.h"
+        "include/Core/ProtectionContext.h"
+        "include/Target/TargetPlatformSpec.h"
+        "include/Target/IPlatformBackend.h"
+        "include/Target/WindowsPlatformBackend.h"
+        "include/Target/LinuxPlatformBackend.h"
+        "include/Target/PlatformBackendFactory.h"
+        "include/Pipeline/ProtectionPhase.h"
 
         "src/Core/Version.cpp"
+        "src/Core/DeterministicRng.cpp"
+        "src/Core/ProtectionPolicy.cpp"
+        "src/Core/ProtectionTelemetry.cpp"
+        "src/Core/ProtectionContext.cpp"
+        "src/Target/TargetPlatformSpec.cpp"
+        "src/Target/WindowsPlatformBackend.cpp"
+        "src/Target/LinuxPlatformBackend.cpp"
+        "src/Target/PlatformBackendFactory.cpp"
+        "src/Pipeline/ProtectionPhase.cpp"
 )
 
 EzCMK_ConfigureLib(NAME "EzProtectorLib"
