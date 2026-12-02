@@ -918,12 +918,17 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
 
 
             MirBlock *oldBreak = m_breakBlock;
-
             MirBlock *oldCont = m_continueBlock;
-
             m_breakBlock = exitB;
-
             m_continueBlock = stepB;
+            if (node->brk_label)
+            {
+                m_labeledBlocks[node->brk_label] = exitB;
+            }
+            if (node->cont_label)
+            {
+                m_labeledBlocks[node->cont_label] = stepB;
+            }
 
 
 
@@ -1000,12 +1005,17 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
 
 
             MirBlock *oldBreak = m_breakBlock;
-
             MirBlock *oldCont = m_continueBlock;
-
             m_breakBlock = exitB;
-
             m_continueBlock = condB;
+            if (node->brk_label)
+            {
+                m_labeledBlocks[node->brk_label] = exitB;
+            }
+            if (node->cont_label)
+            {
+                m_labeledBlocks[node->cont_label] = condB;
+            }
 
 
 
