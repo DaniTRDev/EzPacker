@@ -114,6 +114,7 @@ if (EZPACKER_BUILD_TESTS)
     add_subdirectory(tests/EzLinkerTestSuite)
     add_subdirectory(tests/EzProtectorTestSuite)
     add_subdirectory(tests/YarpgenDifferentialTests)
+    add_subdirectory(tests/SqliteTestHarness)
 
     EzPacker_BuildTests("${CMAKE_CURRENT_SOURCE_DIR}/CMake/TestMain.cpp")
 endif ()
