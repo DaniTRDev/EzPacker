@@ -18,6 +18,8 @@ set(EZPROTECTOR_LIB_FILES_LIST
         "include/Virtualizer/VmOpcodeTable.h"
         "include/Virtualizer/VirtualizationPlannerPass.h"
         "include/Mir/ObfuscationPlannerPass.h"
+        "include/Mir/MbaSubstitutionPass.h"
+        "include/Mir/ConstantEncryptionPass.h"
 
         "src/Core/Version.cpp"
         "src/Core/DeterministicRng.cpp"
@@ -35,6 +37,8 @@ set(EZPROTECTOR_LIB_FILES_LIST
         "src/Virtualizer/VmOpcodeTable.cpp"
         "src/Virtualizer/VirtualizationPlannerPass.cpp"
         "src/Mir/ObfuscationPlannerPass.cpp"
+        "src/Mir/MbaSubstitutionPass.cpp"
+        "src/Mir/ConstantEncryptionPass.cpp"
 )
 
 EzCMK_ConfigureLib(NAME "EzProtectorLib"

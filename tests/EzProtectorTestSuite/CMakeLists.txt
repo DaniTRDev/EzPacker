@@ -37,3 +37,10 @@ EzPacker_AddTest(
         ""
         "tests/T_IntegrityAndVirtualizer.cpp"
 )
+
+EzPacker_AddTest(
+        "T_MirObfuscation"
+        "EzProtectorTestSuite"
+        ""
+        "tests/T_MirObfuscation.cpp"
+)
