@@ -448,6 +448,20 @@ bool CompilationPipeline::runPipeline()
     TargetDesc *targetDesc = m_ctx.getTargetDesc();
     DiagnosticCollector *diagCollector = m_ctx.getDiagCollector();
     EzCore::Concurrency::ThreadPool pool(numWorkers);
+
+    // Longest-Processing-Time-First (LPT) scheduling: dispatch largest functions first
+    // to minimize parallel makespan tail latency while preserving deterministic 0..M-1
+    // diagnostic and telemetry merge order.
+    std::vector<size_t> dispatchOrder(worklist.size());
+    for (size_t i = 0; i < worklist.size(); ++i)
+    {
+        dispatchOrder[i] = i;
+    }
+    std::stable_sort(dispatchOrder.begin(),
+                     dispatchOrder.end(),
+                     [&worklist](size_t a, size_t b)
+                     { return worklist[a]->getBlockCount() > worklist[b]->getBlockCount(); });
+
     std::atomic<size_t> nextFuncIdx{ 0 };
     std::atomic<bool> anyFailed{ false };
 
@@ -481,11 +495,12 @@ bool CompilationPipeline::runPipeline()
 
         while (!anyFailed.load(std::memory_order_acquire))
         {
-            const size_t i = nextFuncIdx.fetch_add(1, std::memory_order_relaxed);
-            if (i >= worklist.size())
+            const size_t orderPos = nextFuncIdx.fetch_add(1, std::memory_order_relaxed);
+            if (orderPos >= dispatchOrder.size())
             {
                 break;
             }
+            const size_t i = dispatchOrder[orderPos];
 
             MirFunction *func = worklist[i];
             MirWorkerScope workerScope(func, workerArena);

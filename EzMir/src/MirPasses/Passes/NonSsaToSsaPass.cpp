@@ -61,6 +61,8 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
     std::pmr::memory_resource *prevResc = m_resc;
     m_resc = &fnArena;
 
+    m_result.clear();
+
     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass", "--- Starting SSA Construction for function ---");
 
     buildVirtualRegDefPlaces(func);
@@ -69,6 +71,57 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
     buildDominanceFrontier(cfg, func, passManager);
     insertPhiNodes(cfg, func);
     renameVariables(cfg, func);
+
+    // Iteratively remove dead PHI nodes whose destination register has zero uses.
+    if (MirFunctionRegisterInfo *regInfo = func->getRegisterInfo())
+    {
+        std::pmr::vector<MirInstruction *> phiWorklist(m_resc);
+        for (MirBlock *block : func->getBlocks())
+        {
+            for (MirInstruction *inst : block->getInstructions())
+            {
+                if (!inst->hasOpcode(MirInstructionOpCode::PHI))
+                    break;
+                if (MirRegister *dst = inst->getOpAs<MirRegister>(0);
+                    dst && dst->isVirtual() && regInfo->getUseCount(dst->getRegId()) == 0)
+                {
+                    phiWorklist.push_back(inst);
+                }
+            }
+        }
+        std::pmr::vector<MirRegisterRef> phiUses(m_resc);
+        while (!phiWorklist.empty())
+        {
+            MirInstruction *phi = phiWorklist.back();
+            phiWorklist.pop_back();
+            if (!phi || phi->isErased())
+                continue;
+            MirRegister *dst = phi->getOpAs<MirRegister>(0);
+            if (!dst || !dst->isVirtual() || regInfo->getUseCount(dst->getRegId()) > 0)
+                continue;
+
+            phiUses.clear();
+            for (size_t i = 1; i < phi->getOperandCount(); ++i)
+            {
+                if (MirRegister *inReg = phi->getOpAs<MirRegister>(i); inReg && inReg->isVirtual())
+                {
+                    phiUses.push_back(inReg->getRef());
+                }
+            }
+            phi->eraseFromOwner();
+            for (const MirRegisterRef &u : phiUses)
+            {
+                if (regInfo->getUseCount(u.getId()) == 0)
+                {
+                    if (MirInstruction *defInst = regInfo->getDef(u.getId());
+                        defInst && !defInst->isErased() && defInst->hasOpcode(MirInstructionOpCode::PHI))
+                    {
+                        phiWorklist.push_back(defInst);
+                    }
+                }
+            }
+        }
+    }
 
     m_resc = prevResc;
 
@@ -124,6 +177,7 @@ NonSsaToSsaPass::createPhiInstruction(MirInstructionBuilder *iBuilder, MirId reg
 void NonSsaToSsaPass::buildVirtualRegDefPlaces(MirFunction *func)
 {
     auto &defSites = m_result.m_defSites;
+    auto &nonLocalRegs = m_result.m_nonLocalRegs;
 
     if (func->getEntryPoint())
     {
@@ -137,19 +191,49 @@ void NonSsaToSsaPass::buildVirtualRegDefPlaces(MirFunction *func)
         }
     }
 
+    std::pmr::vector<MirRegisterRef> uses(m_resc);
+    std::pmr::vector<MirRegisterRef> defs(m_resc);
+    std::pmr::unordered_set<MirId> definedInBlock(m_resc);
+
     for (const MirBlock *block : func->getBlocks())
     {
         MirId bId = block->getId();
+        definedInBlock.clear();
 
-        std::pmr::vector<MirRegisterRef> defs(m_resc);
+        if (func->getEntryPoint() && bId == func->getEntryPoint()->getId())
+        {
+            for (MirRegister *param : func->getParameters())
+            {
+                if (param && param->isVirtual())
+                {
+                    definedInBlock.insert(param->getRegId());
+                }
+            }
+        }
+
         for (const MirInstruction *inst : block->getInstructions())
         {
+            // Semi-pruned SSA (Briggs-Cooper-Harvey-Simpson): any virtual register used
+            // in a block before being defined in that block is live across block boundaries
+            // and requires PHI placement; strictly block-local temporaries do not.
+            uses.clear();
+            inst->getUsedRegisters(uses);
+            for (const auto &u : uses)
+            {
+                if (u.isVirtual() && !definedInBlock.contains(u.getId()))
+                {
+                    nonLocalRegs.insert(u.getId());
+                }
+            }
+
+            defs.clear();
             inst->getDefinedRegisters(defs);
             for (const auto &def : defs)
             {
                 if (def.isVirtual())
                 {
                     defSites[def.getId()].insert(bId);
+                    definedInBlock.insert(def.getId());
 
                     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass",
                                                      "Tracked definition of virtual register {} in block {}",
@@ -346,13 +430,17 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
     auto &defSites = m_result.m_defSites;
     MirInstructionBuilder iBuilder(m_ctx, nullptr, InsertionType::InsertBefore, {});
 
-    // Visit registers (and their def/dominance-frontier sets) in sorted order so phi placement is
+    // Visit non-local registers (semi-pruned SSA) in sorted order so phi placement is
     // independent of unordered container iteration order.
+    const auto &nonLocalRegs = m_result.m_nonLocalRegs;
     std::pmr::vector<MirId> regIds(m_resc);
-    regIds.reserve(defSites.size());
+    regIds.reserve(nonLocalRegs.size());
     for (const auto &[regId, definingBlocks] : defSites)
     {
-        regIds.push_back(regId);
+        if (nonLocalRegs.contains(regId))
+        {
+            regIds.push_back(regId);
+        }
     }
     std::sort(regIds.begin(), regIds.end());
 

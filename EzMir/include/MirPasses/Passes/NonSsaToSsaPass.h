@@ -14,6 +14,7 @@ struct NonSsaToSsaPassResult
 
     // Virtual Register ID, Set of blocks that write to it (DEFs).
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirId>> m_defSites; // Register ID -> blocks defining it.
+    std::pmr::unordered_set<MirId> m_nonLocalRegs;                             // Registers with upward-exposed uses (semi-pruned SSA).
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirId>>
             m_domFrontier;                    // Block ID -> dominance frontier blocks.
     std::pmr::vector<MirId> m_postOrderNodes; // Blocks in computed post-order.
@@ -22,8 +23,26 @@ struct NonSsaToSsaPassResult
      * Allocates all analysis maps/vectors from the given arena.
      */
     NonSsaToSsaPassResult(std::pmr::memory_resource *alloc) :
-        m_immDomTree(alloc), m_postOrderIndexes(alloc), m_defSites(alloc), m_domFrontier(alloc), m_postOrderNodes(alloc)
+        m_immDomTree(alloc),
+        m_postOrderIndexes(alloc),
+        m_defSites(alloc),
+        m_nonLocalRegs(alloc),
+        m_domFrontier(alloc),
+        m_postOrderNodes(alloc)
     {
+    }
+
+    /**
+     * Clears all per-function intermediate state before processing a new function.
+     */
+    void clear()
+    {
+        m_immDomTree.clear();
+        m_postOrderIndexes.clear();
+        m_defSites.clear();
+        m_nonLocalRegs.clear();
+        m_domFrontier.clear();
+        m_postOrderNodes.clear();
     }
 };
 

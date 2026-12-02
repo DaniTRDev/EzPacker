@@ -26,7 +26,7 @@ struct RegisterAllocatorCtx
      */
     struct ScratchState
     {
-        static constexpr size_t SparseGraphThreshold = 1024; ///< Node count threshold above which adjacency switches to sparse edge storage.
+        static constexpr size_t SparseGraphThreshold = 4096; ///< Node count threshold above which adjacency switches to sparse edge storage.
 
         size_t m_adjCapacity{ 0 };
         bool m_sparseGraph{ false }; ///< True when using m_sparseEdges instead of dense m_adjBits.
