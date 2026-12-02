@@ -294,7 +294,81 @@ Building on Section 10 (`perf/code-size-x86-riscv`), both x86-64 and RISC-V 64 b
 
 ---
 
-## 12. Remaining Optimization Roadmap
+## 12. SQLite 3.54.1 Amalgamation Benchmark & Optimization (`perf/sqlite-amalgamation-compilation`)
+
+To stress-test `ezc` on a large, real-world C11 codebase, we compiled the full **SQLite 3.54.1 amalgamation** (`sqlite3.c`, **271,131 LOC**, **9.58 MB**, **2,578 functions**) on both **Linux (WSL2, 8 vCPUs)** and **Windows 11 (16 logical cores)** and compared `ezc` (`RelWithDebInfo`) against local **GCC** (`gcc 14.3.0` on WSL; MinGW `gcc 15.2.0` on Windows). *(Note: LLVM/Clang was not installed on the benchmark host; GCC serves as the reference production compiler on both platforms.)*
+
+### 12.1 Compilation Flags
+- **Linux (WSL)**: `ezc --hosted -O{0,1,2} -j {1,2,4,8} -D SQLITE_THREADSAFE=0 -D SQLITE_OMIT_LOAD_EXTENSION sqlite3.c -o sqlite3.o`
+- **Windows**: `ezc.exe --hosted -O{0,1,2} -j {1,2,4,8} -D SQLITE_OS_OTHER=1 -D SQLITE_DISABLE_INTRINSIC=1 -D SQLITE_THREADSAFE=0 -D SQLITE_OMIT_LOAD_EXTENSION sqlite3.c -o sqlite3.obj`
+
+### 12.2 Correctness Fixes & Optimization Pillars
+1. **C11 Frontend & Lowering Fixes**:
+   - Memoized mutually-recursive struct pointer mapping in `CFrontendTypeMapper` to avoid exponential traversal on SQLite's `sqlite3`/`Parse`/`Vdbe`/`Expr`/`Select` type graphs.
+   - Preserved user-defined `-D` macros across `ChibiccWrapper::setHostedMode()` calls via a dedicated `m_userMacros` list.
+   - Added floating-point `ND_NEG` (`FSUB` from `-0.0`), typed fallback `RET` (pointer/float/aggregate), aggregate `ND_COND`/`ND_CAST` pointer pass-through, `MirReference` materialization via `MOV_ADDR` in `ND_ASSIGN`/`ND_RETURN`/`ND_COND`/binary ops, sub-32-bit signed integer `SEXT` before `SITOFP`, and `ND_FOR`/`ND_DO` `brk_label`/`cont_label` registration.
+2. **Backend Lowering & Encoding Fixes**:
+   - Allowed 0-argument void indirect `CALL` in `MirVerifierPass`, disambiguated void indirect calls in `LegalizeCallAction` and `CFrontendFunctionLowerer`, and materialized floating-point immediates (`MOV64ri`/`STORE64`/`LOAD64` and 32-bit equivalents) in `X86_64TargetInstructionSelector::selectMOV`/`selectCMP` along with FPR register-class assignment in `selectPHI`.
+3. **Compile-Time & Code-Size Optimizations**:
+   - **Semi-Pruned SSA + Dead-PHI Pruning + Per-Function State Reset (`NonSsaToSsaPass`)**: Skip strictly block-local expression temporaries during iterated dominance-frontier PHI placement, clear `m_result` between functions, and iteratively prune zero-use PHI chains. Eliminated tens of thousands of dead 282-predecessor PHIs in `sqlite3VdbeExec` (`.text` dropped from `68.94 MB → 3.77 MB`).
+   - **O(I + V log V) Sweep-Line Spill Rewriter (`LinearScanStrategy::allocate`)**: Replaced the O(I × V) per-instruction `allocatedVRegs` scan and per-instruction PMR `unordered_map` allocations with sorted active-interval sweep pointers and a non-spilled instruction fast path.
+   - **O(1) Reverse Terminator Scan (`X86_64TargetInstructionSelector::selectPHI`)**: Scan predecessor blocks backwards from `end()` instead of forwards from `begin()`, and skip self-moves.
+   - **Dense RA Threshold & Mega-Function Linear-Scan Fallback (`MirRegisterAllocator`, `GraphColoringStrategy`)**: Raised `SparseGraphThreshold` from `1024 → 4096` and delegated extreme CFG outliers (`> 400` basic blocks, e.g. `sqlite3VdbeExec`) to `LinearScanStrategy` while retaining full Chaitin-Briggs graph coloring for all normal functions.
+   - **Longest-Processing-Time-First (LPT) Parallel Scheduling (`CompilationPipeline`)**: Dispatch largest functions first to `parallelFor` workers while preserving deterministic `0..M-1` diagnostic/telemetry merge order.
+
+### 12.3 Before vs After Optimization (`sqlite3.c`, WSL Linux)
+| Metric | Before (Baseline) | After (Optimized) | Improvement |
+|---|---:|---:|---:|
+| `ezc -O0 -j 1` compile time | `63.751 s` | **`5.410 s`** | **11.8× faster** |
+| `ezc -O0 -j 8` compile time | `51.410 s` | **`3.620 s`** | **14.2× faster** |
+| `ezc -O1 -j 8` compile time | `> 150 s` (timeout) | **`9.522 s`** | **> 15.8× faster** |
+| `ezc -O2 -j 8` compile time | `> 150 s` (timeout) | **`9.826 s`** | **> 15.3× faster** |
+| Object file size (`-O0`) | `69,923,648 B` (69.9 MB) | **`4,744,344 B`** (4.74 MB) | **14.7× smaller (-93.2%)** |
+| `.text` size (`-O0`) | `68,942,461 B` (68.9 MB) | **`3,771,869 B`** (3.77 MB) | **18.3× smaller (-94.5%)** |
+| `.text` size (`-O1` / `-Os`) | — | **`3,100,866 B`** (3.10 MB) | **22.2× smaller vs baseline** |
+| `MirRegisterAllocatorPass` (`-O0 -j1`) | `30,419 ms` (max `25,317 ms`) | **`997 ms`** (max `438 ms`) | **30.5× faster (57.9× max)** |
+| `MirInstructionSelectorPass` (`-O0 -j1`) | `11,287 ms` (max `9,163 ms`) | **`718 ms`** (max `206 ms`) | **15.7× faster (44.4× max)** |
+| `NonSsaToSsaPass` (`-O0 -j1`) | `5,811 ms` (max `2,504 ms`) | **`468 ms`** (max `66 ms`) | **12.4× faster (38.2× max)** |
+| `MirFrameLowererPass` (`-O0 -j1`) | `4,980 ms` (max `4,116 ms`) | **`179 ms`** (max `103 ms`) | **27.9× faster (40.2× max)** |
+
+### 12.4 Full Compile-Time & Size Matrix: `ezc` vs `gcc` (WSL Linux & Windows)
+Object sizes are bit-for-bit identical across `-j 1`, `-j 2`, `-j 4`, and `-j 8` on both platforms.
+
+#### Linux (WSL2, 8 vCPUs) — `ezc` vs `gcc 14.3.0`
+| Compiler | Opt | `-j 1` (s) | `-j 2` (s) | `-j 4` (s) | `-j 8` (s) | Object (B) | `.text` (B) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `ezc` | `-O0` | `6.134` | `4.349` | **`3.775`** | `4.074` | `4,744,344` | `3,771,869` |
+| `gcc 14.3.0` | `-O0` | `5.008` | — | — | — | `1,549,440` | `1,159,590` |
+| `ezc` | `-O1` | `13.753` | **`10.305`** | `10.313` | `10.900` | `4,059,744` | `3,100,866` |
+| `gcc 14.3.0` | `-O1` | `14.050` | — | — | — | `1,174,704` | `811,691` |
+| `ezc` | `-O2` | `13.805` | `11.101` | **`10.495`** | `10.679` | `4,136,672` | `3,177,266` |
+| `gcc 14.3.0` | `-O2` | `29.822` | — | — | — | `1,422,552` | `1,046,147` |
+
+#### Windows 11 (16 cores) — `ezc.exe` vs MinGW `gcc 15.2.0`
+| Compiler | Opt | `-j 1` (s) | `-j 2` (s) | `-j 4` (s) | `-j 8` (s) | Object (B) | `.text` (B) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `ezc.exe` | `-O0` | `5.603` | `4.274` | `3.632` | **`3.543`** | `4,350,987` | `3,739,854` |
+| `gcc 15.2.0` | `-O0` | `6.126` | — | — | — | `1,351,582` | `1,084,808` |
+| `ezc.exe` | `-O1` | `12.716` | **`9.747`** | `9.906` | `9.817` | `3,687,807` | `3,082,248` |
+| `gcc 15.2.0` | `-O1` | `15.731` | — | — | — | `986,460` | `758,112` |
+| `ezc.exe` | `-O2` | `12.848` | **`9.978`** | `10.098` | `10.039` | `3,765,411` | `3,159,720` |
+| `gcc 15.2.0` | `-O2` | `33.661` | — | — | — | `1,206,617` | `987,344` |
+
+### 12.5 Runtime Benchmark (WSL Linux, Linked SQLite Core Workload)
+Workload: 200,000 iterations of `sqlite3_stricmp`, `sqlite3_strnicmp`, `sqlite3_strglob`, `sqlite3_strlike`, and `sqlite3_keyword_check` (1 warmup + 5 timed runs, exact result verification `sink == 400000`, `kw_cnt == 147`, `ver == 3054001`):
+
+| Compiler | Opt | Linked Binary (B) | Median Runtime (ms) | Min Runtime (ms) | vs `ezc -O0` |
+|---|---|---:|---:|---:|---:|
+| `ezc` | `-O0` | `4,414,784` | `227.80` | `191.60` | `1.00×` |
+| `ezc` | `-O1` | `3,849,536` | **`111.72`** | **`88.77`** | **`2.04× faster`** |
+| `ezc` | `-O2` | `3,927,360` | `123.19` | `113.10` | `1.85× faster` |
+| `gcc 14.3.0` | `-O0` | `1,367,024` | `89.88` | `81.33` | — |
+| `gcc 14.3.0` | `-O1` | `981,184` | `43.03` | `35.78` | — |
+| `gcc 14.3.0` | `-O2` | `1,201,256` | `34.53` | `34.46` | — |
+
+---
+
+## 13. Remaining Optimization Roadmap
 
 Completed in Milestone 1:
 - **Sparse Bitset Liveness (`FunctionLivenessData` + backward worklist)** — implemented in `LivenessAnalysisPass`.
