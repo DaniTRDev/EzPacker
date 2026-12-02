@@ -8,6 +8,8 @@
 #include "Target/IPlatformBackend.h"
 #include "Target/TargetPlatformSpec.h"
 
+enum class SectionType : uint8_t;
+
 class DiagnosticCollector;
 
 namespace EzProtector
@@ -19,6 +21,7 @@ namespace EzProtector
 struct IntegrityRegionRecord
 {
     std::string sectionName;
+    SectionType sectionType{};
     uint64_t offset{ 0 };
     uint64_t size{ 0 };
     ChecksumAlgorithm algorithm{ ChecksumAlgorithm::Crc32c };

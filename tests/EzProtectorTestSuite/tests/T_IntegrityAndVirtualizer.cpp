@@ -49,8 +49,67 @@ TEST_F(EzProtectorTestSuite, IntegrityManifestPassHashesCodeSection)
     ASSERT_TRUE(pipeline.executeOnSections(sections, ctx));
     ASSERT_EQ(ctx.getIntegrityManifest().size(), 1U);
     EXPECT_EQ(ctx.getIntegrityManifest()[0].sectionName, ".text");
+    EXPECT_EQ(ctx.getIntegrityManifest()[0].sectionType, SectionType::Text);
     EXPECT_EQ(ctx.getIntegrityManifest()[0].size, 4U);
     EXPECT_EQ(ctx.getIntegrityManifest()[0].expectedDigest, IntegrityEngine::computeCrc32c(insns));
+}
+
+TEST_F(EzProtectorTestSuite, IntegrityClassifiesByAbstractedTypeAndDetectsTamper)
+{
+    std::pmr::monotonic_buffer_resource arena;
+    CodeSection customCode(SectionFlags{ true, false, true },
+                           SectionType::Text,
+                           16,
+                           TargetEndianness::Little,
+                           0x90,
+                           "__CUSTOM_CODE",
+                           &arena);
+    const std::array<uint8_t, 4> codeBytes{ 0x55, 0x48, 0x89, 0xE5 };
+    customCode.emitBytes(codeBytes.data(), codeBytes.size());
+    customCode.finalize();
+
+    CodeSection customRo(SectionFlags{ true, false, false },
+                         SectionType::ReadOnly,
+                         8,
+                         TargetEndianness::Little,
+                         0x00,
+                         "__CUSTOM_RO",
+                         &arena);
+    const std::array<uint8_t, 4> roBytes{ 0xDE, 0xAD, 0xBE, 0xEF };
+    customRo.emitBytes(roBytes.data(), roBytes.size());
+    customRo.finalize();
+
+    CodeSection rwData(SectionFlags{ true, true, false },
+                       SectionType::Data,
+                       8,
+                       TargetEndianness::Little,
+                       0x00,
+                       ".data",
+                       &arena);
+    const std::array<uint8_t, 4> rwBytes{ 0x01, 0x02, 0x03, 0x04 };
+    rwData.emitBytes(rwBytes.data(), rwBytes.size());
+    rwData.finalize();
+
+    ProtectionContext ctx(TargetPlatformSpec::fromTriple("x86_64-unknown-linux-gnu"),
+                          ProtectionPolicy::fromPreset(ProtectionLevel::Balanced, 77));
+
+    ProtectionPipeline pipeline;
+    pipeline.addPass(std::make_unique<IntegrityManifestPass>());
+    std::string err;
+    ASSERT_TRUE(pipeline.buildSchedule(err)) << err;
+
+    std::array<CodeSection *, 3> sections{ &customCode, &customRo, &rwData };
+    ASSERT_TRUE(pipeline.executeOnSections(sections, ctx));
+    ASSERT_EQ(ctx.getIntegrityManifest().size(), 2U);
+    EXPECT_EQ(ctx.getIntegrityManifest()[0].sectionType, SectionType::Text);
+    EXPECT_EQ(ctx.getIntegrityManifest()[1].sectionType, SectionType::ReadOnly);
+
+    std::string mismatch;
+    EXPECT_TRUE(IntegrityEngine::verifyManifest(sections, ctx.getIntegrityManifest(), mismatch)) << mismatch;
+
+    customCode.getMutableData()[0] ^= 0xFF;
+    EXPECT_FALSE(IntegrityEngine::verifyManifest(sections, ctx.getIntegrityManifest(), mismatch));
+    EXPECT_NE(mismatch.find("__CUSTOM_CODE"), std::string::npos);
 }
 
 TEST_F(EzProtectorTestSuite, VmOpcodeTableIsDeterministicBijection)

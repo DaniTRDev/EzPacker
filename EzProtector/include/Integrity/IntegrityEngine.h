@@ -29,6 +29,24 @@ class EZPROTECTOR_API IntegrityEngine
      * Dispatches digest computation based on the configured ChecksumAlgorithm.
      */
     static uint64_t computeDigest(ChecksumAlgorithm algo, std::span<const uint8_t> data) noexcept;
+
+    /**
+     * Returns true if the section holds executable machine code (SectionType::Text or executable flag).
+     */
+    static bool isCodeSection(const CodeSection &sec) noexcept;
+
+    /**
+     * Returns true if the section holds immutable read-only data/constants.
+     */
+    static bool isReadOnlyDataSection(const CodeSection &sec) noexcept;
+
+    /**
+     * Re-verifies every IntegrityRegionRecord against the provided CodeSections.
+     * Returns true if all regions match; otherwise returns false and populates mismatchOut.
+     */
+    static bool verifyManifest(std::span<CodeSection *> sections,
+                               const std::vector<IntegrityRegionRecord> &manifest,
+                               std::string &mismatchOut);
 };
 
 /**
