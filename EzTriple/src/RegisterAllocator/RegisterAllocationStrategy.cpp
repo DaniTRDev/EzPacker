@@ -857,6 +857,20 @@ bool LinearScanStrategy::allocate(MirFunction *func,
     {
         MirOperandBuilder opBuilder(ctx);
         std::pmr::unordered_set<MirRegisterRef> rematSpilled(&scratch);
+        // Linear-scan stack-slot coloring: reuse spill slots across disjoint spilled
+        // live intervals of matching (byteSize, alignment) to shrink stack frames and
+        // maximize compact disp8(%rbp) encodings.
+        struct SpilledItem
+        {
+            MirRegisterRef ref;
+            MirRegister *vreg;
+            uint32_t start;
+            uint32_t end;
+            uint64_t slotKey;
+        };
+        std::vector<SpilledItem> spillItems;
+        spillItems.reserve(spilledVRegs.size());
+
         for (auto &[spillRef, slotPtr] : spilledVRegs)
         {
             MirRegister *vreg = func->getRegisterInfo() ? func->getRegisterInfo()->getRegister(spillRef.getId()) : nullptr;
@@ -871,14 +885,64 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             }
             else if (vreg)
             {
-                slotPtr = stackFrame->createStackSpill(vreg->getMirType());
-                analysisData->m_vregToLocation[spillRef.getId()] = {
-                    .isSpill = true,
-                    .physRegId = 0,
-                    .isFpr = false,
-                    .spillSlotId = slotPtr->m_id
-                };
+                const uint32_t vIdx = regToIdx[spillRef];
+                const LiveInterval &iv = intervals[vIdx];
+                MirType *ty = vreg->getMirType();
+                const uint64_t bytes = ty ? (ty->getTotalSizeInBits() + 7) / 8 : 8;
+                const uint64_t align = ty ? (ty->getMaxAlignmentInBits() + 7) / 8 : 8;
+                spillItems.push_back({ spillRef, vreg, iv.start, iv.end, (bytes << 32) | align });
             }
+        }
+        std::sort(spillItems.begin(),
+                  spillItems.end(),
+                  [](const SpilledItem &a, const SpilledItem &b)
+                  { return a.start != b.start ? a.start < b.start : a.end < b.end; });
+
+        struct ActiveSlot
+        {
+            uint32_t end;
+            uint64_t slotKey;
+            StackFrameObject *slot;
+        };
+        std::vector<ActiveSlot> activeSlots;
+        std::unordered_map<uint64_t, std::vector<StackFrameObject *>> freeSlotsByKey;
+
+        for (const auto &item : spillItems)
+        {
+            for (size_t i = 0; i < activeSlots.size();)
+            {
+                if (activeSlots[i].end < item.start)
+                {
+                    freeSlotsByKey[activeSlots[i].slotKey].push_back(activeSlots[i].slot);
+                    activeSlots[i] = activeSlots.back();
+                    activeSlots.pop_back();
+                }
+                else
+                {
+                    ++i;
+                }
+            }
+
+            StackFrameObject *slotPtr = nullptr;
+            auto freeIt = freeSlotsByKey.find(item.slotKey);
+            if (freeIt != freeSlotsByKey.end() && !freeIt->second.empty())
+            {
+                slotPtr = freeIt->second.back();
+                freeIt->second.pop_back();
+            }
+            else
+            {
+                slotPtr = stackFrame->createStackSpill(item.vreg->getMirType());
+            }
+
+            spilledVRegs[item.ref] = slotPtr;
+            activeSlots.push_back({ item.end, item.slotKey, slotPtr });
+            analysisData->m_vregToLocation[item.ref.getId()] = {
+                .isSpill = true,
+                .physRegId = 0,
+                .isFpr = false,
+                .spillSlotId = slotPtr->m_id
+            };
         }
 
         struct ActivePhysRange
@@ -1162,6 +1226,81 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     }
                     return state.scratchReg;
                 };
+
+                // Fast-path folding for register-to-register MOV instructions involving spilled vregs:
+                // eliminates the redundant middle `mov r1, r2` (17B -> 14B or 0B when slots match).
+                MirInstructionFlags instFlags = inst->getFlags();
+                if (inst->getTargetDesc())
+                {
+                    instFlags = inst->getTargetDesc()->getTargetFlags();
+                }
+                const bool isMoveInst = bool(instFlags & MirInstructionFlags::IsMove) &&
+                                        operands.size() == 2 &&
+                                        operands[0] && operands[0]->isOfType<MirRegister>() &&
+                                        operands[1] && operands[1]->isOfType<MirRegister>();
+                if (isMoveInst)
+                {
+                    MirRegister *dstReg = operands[0]->get<MirRegister>();
+                    MirRegister *srcReg = operands[1]->get<MirRegister>();
+                    const bool dstSpilled = dstReg->getRef().isVirtual() && spilledVRegs.contains(dstReg->getRef());
+                    const bool srcSpilled = srcReg->getRef().isVirtual() && spilledVRegs.contains(srcReg->getRef());
+                    const bool dstRemat = dstSpilled && rematSpilled.contains(dstReg->getRef());
+                    const bool srcRemat = srcSpilled && rematSpilled.contains(srcReg->getRef());
+                    const size_t dstBits = dstReg->getMirType() ? dstReg->getMirType()->getTotalSizeInBits() : 0;
+                    const size_t srcBits = srcReg->getMirType() ? srcReg->getMirType()->getTotalSizeInBits() : 0;
+                    const bool sameClassWidth = (dstBits == srcBits) && (dstBits == 32 || dstBits == 64);
+
+                    if (sameClassWidth && !dstRemat && !srcRemat)
+                    {
+                        if (dstSpilled && srcSpilled)
+                        {
+                            StackFrameObject *dstSlot = spilledVRegs[dstReg->getRef()];
+                            StackFrameObject *srcSlot = spilledVRegs[srcReg->getRef()];
+                            if (dstSlot && srcSlot)
+                            {
+                                if (dstSlot == srcSlot)
+                                {
+                                    inst->eraseFromOwner();
+                                    it = nextIt;
+                                    continue;
+                                }
+                                // Single-scratch reload + store (no intermediate MOV reg, reg)
+                                MirRegister *tmpReg = pickScratchPhys(srcReg, true, false);
+                                if (!spillFailed && tmpReg)
+                                {
+                                    regAllocator->emitSpill(raCtx, block, it, srcRef, dstSlot, tmpReg);
+                                    inst->eraseFromOwner();
+                                    it = nextIt;
+                                    continue;
+                                }
+                            }
+                        }
+                        else if (dstSpilled && !srcSpilled && srcReg->getRef().isPhysical())
+                        {
+                            StackFrameObject *dstSlot = spilledVRegs[dstReg->getRef()];
+                            if (dstSlot && dstReg->getRegClass() && srcReg->getRegClass() &&
+                                dstReg->getRegClass()->getBank() == srcReg->getRegClass()->getBank())
+                            {
+                                regAllocator->emitSpill(raCtx, block, it, srcRef, dstSlot, srcReg);
+                                inst->eraseFromOwner();
+                                it = nextIt;
+                                continue;
+                            }
+                        }
+                        else if (srcSpilled && !dstSpilled && dstReg->getRef().isPhysical())
+                        {
+                            StackFrameObject *srcSlot = spilledVRegs[srcReg->getRef()];
+                            if (srcSlot && dstReg->getRegClass() && srcReg->getRegClass() &&
+                                dstReg->getRegClass()->getBank() == srcReg->getRegClass()->getBank())
+                            {
+                                regAllocator->emitReload(raCtx, block, it, srcRef, dstReg, srcSlot);
+                                inst->eraseFromOwner();
+                                it = nextIt;
+                                continue;
+                            }
+                        }
+                    }
+                }
 
                 for (size_t i = 0; i < operands.size(); ++i)
                 {
