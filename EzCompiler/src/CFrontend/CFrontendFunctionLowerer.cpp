@@ -2845,25 +2845,17 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
 
                 MirType *retType = mapType(m_tt, node->ty);
-
                 bool isVoid = (retType && retType->getKind() == MirTypeKind::Void) ||
-
                               (node->ty && node->ty->kind == TY_VOID);
-
-                MirRegister *dest = isVoid ? nullptr : m_opBuilder.buildVReg(retType, "call_ret");
-
-
+                // Indirect calls always provide an explicit operand-0 destination register so
+                // LegalizeCall unambiguously distinguishes calleeReg (operand 1) from args (2..N).
+                MirRegister *callDst = isVoid
+                    ? m_opBuilder.buildVReg(m_tt->i64(), "void_icall_ret")
+                    : m_opBuilder.buildVReg(retType, "call_ret");
+                MirRegister *dest = isVoid ? nullptr : callDst;
 
                 std::vector<MirOperand *> operands;
-
-                if (dest)
-
-                {
-
-                    operands.push_back(dest);
-
-                }
-
+                operands.push_back(callDst);
                 operands.push_back(calleeReg);
 
 

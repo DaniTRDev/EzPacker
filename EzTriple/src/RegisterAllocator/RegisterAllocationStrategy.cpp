@@ -870,6 +870,62 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             }
         }
 
+        struct ActivePhysRange
+        {
+            uint32_t start;
+            uint32_t end;
+            MirRegisterBank *bank;
+            size_t physId;
+        };
+
+        std::vector<ActivePhysRange> sortedAllocRanges;
+        sortedAllocRanges.reserve(allocatedVRegs.size());
+        for (const auto &[vreg, physRef] : allocatedVRegs)
+        {
+            const uint32_t vIdx = regToIdx[vreg];
+            const LiveInterval &iv = intervals[vIdx];
+            sortedAllocRanges.push_back({ iv.start,
+                                          iv.end,
+                                          physRef.getClass() ? physRef.getClass()->getBank() : nullptr,
+                                          physRef.getId() });
+        }
+        std::sort(sortedAllocRanges.begin(),
+                  sortedAllocRanges.end(),
+                  [](const ActivePhysRange &a, const ActivePhysRange &b) { return a.start < b.start; });
+
+        std::vector<ActivePhysRange> sortedFixedRanges;
+        for (const auto &[bank, fixedList] : fixedPhysByBank)
+        {
+            for (const auto &fr : fixedList)
+            {
+                sortedFixedRanges.push_back({ fr.start, fr.end, bank, fr.physId });
+            }
+        }
+        std::sort(sortedFixedRanges.begin(),
+                  sortedFixedRanges.end(),
+                  [](const ActivePhysRange &a, const ActivePhysRange &b) { return a.start < b.start; });
+
+        std::vector<ActivePhysRange> activeAlloc;
+        std::vector<ActivePhysRange> activeFixed;
+        size_t allocCursor = 0;
+        size_t fixedCursor = 0;
+
+        // Reused per-instruction scratch containers (cleared per instruction, never leaking into PMR arena)
+        std::unordered_map<MirRegisterBank *, std::vector<size_t>> busyPhysByBank;
+        auto markBusy = [&](MirRegisterBank *bank, size_t physId)
+        {
+            auto &vec = busyPhysByBank[bank];
+            if (std::find(vec.begin(), vec.end(), physId) == vec.end())
+                vec.push_back(physId);
+        };
+        auto isBusy = [&](MirRegisterBank *bank, size_t physId) -> bool
+        {
+            auto bIt = busyPhysByBank.find(bank);
+            if (bIt == busyPhysByBank.end())
+                return false;
+            return std::find(bIt->second.begin(), bIt->second.end(), physId) != bIt->second.end();
+        };
+
         uint32_t curInstPos = 0;
         for (MirBlock *block : blockList)
         {
@@ -878,6 +934,44 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             {
                 auto nextIt = std::next(it);
                 MirInstruction *inst = *it;
+
+                // Advance sweep-line active intervals to curInstPos in amortized O(1)
+                while (allocCursor < sortedAllocRanges.size() && sortedAllocRanges[allocCursor].start <= curInstPos)
+                {
+                    if (sortedAllocRanges[allocCursor].end >= curInstPos)
+                        activeAlloc.push_back(sortedAllocRanges[allocCursor]);
+                    ++allocCursor;
+                }
+                for (size_t i = 0; i < activeAlloc.size();)
+                {
+                    if (activeAlloc[i].end < curInstPos)
+                    {
+                        activeAlloc[i] = activeAlloc.back();
+                        activeAlloc.pop_back();
+                    }
+                    else
+                    {
+                        ++i;
+                    }
+                }
+                while (fixedCursor < sortedFixedRanges.size() && sortedFixedRanges[fixedCursor].start <= curInstPos)
+                {
+                    if (sortedFixedRanges[fixedCursor].end >= curInstPos)
+                        activeFixed.push_back(sortedFixedRanges[fixedCursor]);
+                    ++fixedCursor;
+                }
+                for (size_t i = 0; i < activeFixed.size();)
+                {
+                    if (activeFixed[i].end < curInstPos)
+                    {
+                        activeFixed[i] = activeFixed.back();
+                        activeFixed.pop_back();
+                    }
+                    else
+                    {
+                        ++i;
+                    }
+                }
 
                 inst->getDefinedRegisters(defs);
                 if (defs.size() == 1 && defs[0].isVirtual() && rematSpilled.contains(defs[0]))
@@ -893,13 +987,47 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 SourceReference *srcRef = inst->getSourceRef();
                 auto &operands = inst->getOperands();
 
-                // Collect physical register IDs used by this instruction OR live across curInstPos.
-                std::pmr::unordered_map<MirRegisterBank *, std::pmr::unordered_set<size_t>> busyPhysByBank(&scratch);
-                auto markBusy = [&](MirRegisterBank *bank, size_t physId)
+                // Fast path: skip instructions that reference no spilled virtual registers
+                bool touchesSpilled = false;
+                for (MirOperand *op : operands)
                 {
-                    auto [bIt, _] = busyPhysByBank.try_emplace(bank);
-                    bIt->second.insert(physId);
-                };
+                    if (!op)
+                        continue;
+                    if (op->isOfType<MirRegister>())
+                    {
+                        MirRegisterRef r = op->get<MirRegister>()->getRef();
+                        if (r.isVirtual() && spilledVRegs.contains(r))
+                        {
+                            touchesSpilled = true;
+                            break;
+                        }
+                    }
+                    else if (op->isOfType<MirMemory>())
+                    {
+                        auto *mem = op->get<MirMemory>();
+                        if (mem->getBase() && mem->getBase()->getRef().isVirtual() &&
+                            spilledVRegs.contains(mem->getBase()->getRef()))
+                        {
+                            touchesSpilled = true;
+                            break;
+                        }
+                        if (mem->getIndex() && mem->getIndex()->getRef().isVirtual() &&
+                            spilledVRegs.contains(mem->getIndex()->getRef()))
+                        {
+                            touchesSpilled = true;
+                            break;
+                        }
+                    }
+                }
+                if (!touchesSpilled)
+                {
+                    it = nextIt;
+                    continue;
+                }
+
+                // Collect physical register IDs used by this instruction OR live across curInstPos.
+                for (auto &[_, vec] : busyPhysByBank)
+                    vec.clear();
 
                 inst->getUsedRegisters(uses);
                 for (const auto &u : uses)
@@ -907,28 +1035,18 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     if (u.isPhysical())
                         markBusy(u.getClass() ? u.getClass()->getBank() : nullptr, u.getId());
                 }
-                inst->getDefinedRegisters(defs);
                 for (const auto &d : defs)
                 {
                     if (d.isPhysical())
                         markBusy(d.getClass() ? d.getClass()->getBank() : nullptr, d.getId());
                 }
-                for (const auto &[vreg, physRef] : allocatedVRegs)
+                for (const auto &ar : activeAlloc)
                 {
-                    const uint32_t vIdx = regToIdx[vreg];
-                    const LiveInterval &iv = intervals[vIdx];
-                    if (iv.start <= curInstPos && curInstPos <= iv.end)
-                    {
-                        markBusy(physRef.getClass() ? physRef.getClass()->getBank() : nullptr, physRef.getId());
-                    }
+                    markBusy(ar.bank, ar.physId);
                 }
-                for (const auto &[bank, fixedList] : fixedPhysByBank)
+                for (const auto &fr : activeFixed)
                 {
-                    for (const auto &fr : fixedList)
-                    {
-                        if (fr.start <= curInstPos && curInstPos <= fr.end)
-                            markBusy(bank, fr.physId);
-                    }
+                    markBusy(fr.bank, fr.physId);
                 }
 
                 struct DeferredSpill
@@ -943,7 +1061,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     bool spilled{ false };
                 };
                 std::vector<DeferredSpill> postSpills;
-                std::pmr::unordered_map<MirRegisterRef, SpillTempState> reloadedTemps(&scratch);
+                std::unordered_map<MirRegisterRef, SpillTempState> reloadedTemps;
                 bool spillFailed = false;
 
                 auto pickScratchPhys = [&](MirRegister *origReg, bool isRead, bool isWrite) -> MirRegister *
@@ -966,7 +1084,6 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                             return nullptr;
                         }
                         MirRegisterBank *bank = cls->getBank();
-                        auto busyIt = busyPhysByBank.find(bank);
 
                         MirRegisterDescriptor *chosenDesc = nullptr;
                         for (MirRegisterDescriptor *regDesc : getSortedClassRegs(cls))
@@ -974,7 +1091,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                             MirRegisterRef cand = MirRegisterRef::preg(regDesc);
                             if (reservedRegs.contains(cand))
                                 continue;
-                            if (busyIt != busyPhysByBank.end() && busyIt->second.contains(regDesc->m_id))
+                            if (isBusy(bank, regDesc->m_id))
                                 continue;
                             chosenDesc = regDesc;
                             markBusy(bank, regDesc->m_id);

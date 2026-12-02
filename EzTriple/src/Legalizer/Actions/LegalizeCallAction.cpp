@@ -48,9 +48,18 @@ LegalizationResult LegalizeCall(LegalizeCtx &ctx)
             return LegalizationResult::NotModified;
         }
 
-        returnDest = operands[0];
-        callee = (operands.size() > 1) ? operands[1] : nullptr;
-        startingId = 2;
+        if (operands.size() == 1)
+        {
+            returnDest = nullptr;
+            callee = operands[0];
+            startingId = 1;
+        }
+        else
+        {
+            returnDest = operands[0];
+            callee = operands[1];
+            startingId = 2;
+        }
     }
     else
     {
