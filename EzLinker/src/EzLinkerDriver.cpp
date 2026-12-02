@@ -285,10 +285,10 @@ std::filesystem::path EzLinkerDriver::findEzProtectorRuntimeLibrary(const std::s
     auto searchRoots = buildLibrarySearchRoots();
 
     std::vector<std::string> libNames = {
-        "EzProtectorRuntime_protected.o",
-        "EzProtectorRuntime_protected.obj",
-        "EzProtectorRuntime.lib",
+        "libEzProtectorRuntime_protected.a",
+        "EzProtectorRuntime_protected.lib",
         "libEzProtectorRuntime.a",
+        "EzProtectorRuntime.lib",
         "EzProtectorRuntime.a"
     };
 

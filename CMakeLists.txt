@@ -52,15 +52,35 @@ add_subdirectory(EzTriple)
 add_subdirectory(EzCompiler)
 add_subdirectory(EzTargets)
 
-add_custom_target(EzProtectorRuntimeProtected
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
-    COMMAND $<TARGET_FILE:ezc> -ffreestanding -O1 --ezprot-profile light
-            "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
-            -o "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected${CMAKE_C_OUTPUT_EXTENSION}"
-    DEPENDS ezc "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
-    COMMENT "[EzProtector] Compiling self-protected EzProtectorRuntime with ezc"
-    VERBATIM
-)
+if (MSVC)
+    set(EZPROT_RT_PROTECTED_OBJ "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected.obj")
+    set(EZPROT_RT_PROTECTED_LIB "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected.lib")
+    add_custom_target(EzProtectorRuntimeProtected
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
+        COMMAND $<TARGET_FILE:ezc> -ffreestanding -O1 --ezprot-profile light
+                "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+                -o "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_AR} /NOLOGO "/OUT:${EZPROT_RT_PROTECTED_LIB}" "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${EZPROT_RT_PROTECTED_OBJ}"
+        DEPENDS ezc "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+        COMMENT "[EzProtector] Compiling & archiving self-protected static library EzProtectorRuntime_protected.lib"
+        VERBATIM
+    )
+else ()
+    set(EZPROT_RT_PROTECTED_OBJ "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected.o")
+    set(EZPROT_RT_PROTECTED_LIB "${CMAKE_BINARY_DIR}/lib/libEzProtectorRuntime_protected.a")
+    add_custom_target(EzProtectorRuntimeProtected
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
+        COMMAND $<TARGET_FILE:ezc> -ffreestanding -O1 --ezprot-profile light
+                "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+                -o "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_AR} rcs "${EZPROT_RT_PROTECTED_LIB}" "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${EZPROT_RT_PROTECTED_OBJ}"
+        DEPENDS ezc "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+        COMMENT "[EzProtector] Compiling & archiving self-protected static library libEzProtectorRuntime_protected.a"
+        VERBATIM
+    )
+endif ()
 add_subdirectory(EzLinker)
 add_subdirectory(EzMusl)
 

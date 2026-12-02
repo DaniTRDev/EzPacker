@@ -89,7 +89,7 @@ int runLinker(int argc, char **argv)
         .flag();
 
     program.add_argument("--protector-runtime")
-        .help("Explicit path to EzProtectorRuntime library or protected object")
+        .help("Explicit path to EzProtectorRuntime static library (.a / .lib)")
         .default_value(std::string(""));
 
     program.add_argument("--no-exception-rt")
