@@ -11,6 +11,20 @@ set(CHIBICC_SOURCES
     unicode.c
 )
 
+# Guard unnamed bitfield members (mem->name == NULL, e.g. musl struct timespec padding)
+# in chibicc's get_struct_member() so member lookup never dereferences a NULL Token*.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/parse.c" _CHIBICC_PARSE_C)
+string(FIND "${_CHIBICC_PARSE_C}" "if (!mem->name)\n      continue;" _HAS_UNNAMED_BF_FIX)
+if (_HAS_UNNAMED_BF_FIX EQUAL -1)
+    string(REPLACE
+        "    // Regular struct member\n    if (mem->name->len == tok->len &&"
+        "    // Regular struct member\n    if (!mem->name)\n      continue;\n    if (mem->name->len == tok->len &&"
+        _CHIBICC_PARSE_C
+        "${_CHIBICC_PARSE_C}"
+    )
+    file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/parse.c" "${_CHIBICC_PARSE_C}")
+endif ()
+
 add_library(chibicc_frontend STATIC ${CHIBICC_SOURCES})
 set_target_properties(chibicc_frontend PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

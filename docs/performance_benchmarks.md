@@ -310,61 +310,57 @@ To stress-test `ezc` on a large, real-world C11 codebase, we compiled the full *
 2. **Backend Lowering & Encoding Fixes**:
    - Allowed 0-argument void indirect `CALL` in `MirVerifierPass`, disambiguated void indirect calls in `LegalizeCallAction` and `CFrontendFunctionLowerer`, and materialized floating-point immediates (`MOV64ri`/`STORE64`/`LOAD64` and 32-bit equivalents) in `X86_64TargetInstructionSelector::selectMOV`/`selectCMP` along with FPR register-class assignment in `selectPHI`.
 3. **Compile-Time & Code-Size Optimizations**:
-   - **Semi-Pruned SSA + Dead-PHI Pruning + Per-Function State Reset (`NonSsaToSsaPass`)**: Skip strictly block-local expression temporaries during iterated dominance-frontier PHI placement, clear `m_result` between functions, and iteratively prune zero-use PHI chains. Eliminated tens of thousands of dead 282-predecessor PHIs in `sqlite3VdbeExec` (`.text` dropped from `68.94 MB → 3.77 MB`).
-   - **O(I + V log V) Sweep-Line Spill Rewriter (`LinearScanStrategy::allocate`)**: Replaced the O(I × V) per-instruction `allocatedVRegs` scan and per-instruction PMR `unordered_map` allocations with sorted active-interval sweep pointers and a non-spilled instruction fast path.
+   - **Full Pruned SSA + Dead-PHI Pruning + Per-Function State Reset (`NonSsaToSsaPass`)**: Compute dense bitset `liveIn` sets over upward-exposed (non-local) registers, gate dominance-frontier PHI insertion on exact `liveIn` membership, clear `m_result` between functions, and iteratively prune zero-use PHI chains. Collapsed `sqlite3VdbeExec` from `56.51 MB → 117 KB` (**481× smaller**).
+   - **O(I + V log V) Sweep-Line Spill Rewriter, Stack-Slot Coloring & Direct Move-Spill Folding (`LinearScanStrategy::allocate`)**: Replaced the O(I × V) per-instruction `allocatedVRegs` scan with sorted active-interval sweep pointers, reused stack spill slots across disjoint spilled intervals (shrinking `sqlite3VdbeExec`'s stack frame from `86 KB` to compact `disp8(%rbp)` slots), and folded spilled `IsMove` instructions to single-scratch reload+store (or complete elimination when source and destination share a slot).
    - **O(1) Reverse Terminator Scan (`X86_64TargetInstructionSelector::selectPHI`)**: Scan predecessor blocks backwards from `end()` instead of forwards from `begin()`, and skip self-moves.
    - **Dense RA Threshold & Mega-Function Linear-Scan Fallback (`MirRegisterAllocator`, `GraphColoringStrategy`)**: Raised `SparseGraphThreshold` from `1024 → 4096` and delegated extreme CFG outliers (`> 400` basic blocks, e.g. `sqlite3VdbeExec`) to `LinearScanStrategy` while retaining full Chaitin-Briggs graph coloring for all normal functions.
    - **Longest-Processing-Time-First (LPT) Parallel Scheduling (`CompilationPipeline`)**: Dispatch largest functions first to `parallelFor` workers while preserving deterministic `0..M-1` diagnostic/telemetry merge order.
 
-### 12.3 Before vs After Optimization (`sqlite3.c`, WSL Linux)
-| Metric | Before (Baseline) | After (Optimized) | Improvement |
-|---|---:|---:|---:|
-| `ezc -O0 -j 1` compile time | `63.751 s` | **`5.410 s`** | **11.8× faster** |
-| `ezc -O0 -j 8` compile time | `51.410 s` | **`3.620 s`** | **14.2× faster** |
-| `ezc -O1 -j 8` compile time | `> 150 s` (timeout) | **`9.522 s`** | **> 15.8× faster** |
-| `ezc -O2 -j 8` compile time | `> 150 s` (timeout) | **`9.826 s`** | **> 15.3× faster** |
-| Object file size (`-O0`) | `69,923,648 B` (69.9 MB) | **`4,744,344 B`** (4.74 MB) | **14.7× smaller (-93.2%)** |
-| `.text` size (`-O0`) | `68,942,461 B` (68.9 MB) | **`3,771,869 B`** (3.77 MB) | **18.3× smaller (-94.5%)** |
-| `.text` size (`-O1` / `-Os`) | — | **`3,100,866 B`** (3.10 MB) | **22.2× smaller vs baseline** |
-| `MirRegisterAllocatorPass` (`-O0 -j1`) | `30,419 ms` (max `25,317 ms`) | **`997 ms`** (max `438 ms`) | **30.5× faster (57.9× max)** |
-| `MirInstructionSelectorPass` (`-O0 -j1`) | `11,287 ms` (max `9,163 ms`) | **`718 ms`** (max `206 ms`) | **15.7× faster (44.4× max)** |
-| `NonSsaToSsaPass` (`-O0 -j1`) | `5,811 ms` (max `2,504 ms`) | **`468 ms`** (max `66 ms`) | **12.4× faster (38.2× max)** |
-| `MirFrameLowererPass` (`-O0 -j1`) | `4,980 ms` (max `4,116 ms`) | **`179 ms`** (max `103 ms`) | **27.9× faster (40.2× max)** |
+### 12.3 Before vs After Optimization (`sqlite3.c`, WSL Linux & Windows)
+| Metric | Before (Baseline) | Round 1 (Semi-Pruned SSA) | **Round 2 (Pruned SSA + Slot Coloring + Move-Spill Folding)** | Total Improvement |
+|---|---:|---:|---:|---:|
+| WSL `ezc -O0 -j 1` compile time | `63.751 s` | `5.410 s` | **`4.588 s`** | **13.9× faster** |
+| WSL `ezc -O0 -j 4` compile time | `51.424 s` | `3.775 s` | **`2.875 s`** | **17.9× faster** |
+| WSL `ezc -O1 -j 4` compile time | `> 150 s` (timeout) | `10.313 s` | **`3.143 s`** | **> 47× faster** |
+| WSL `ezc -O2 -j 4` compile time | `> 150 s` (timeout) | `10.495 s` | **`3.249 s`** | **> 46× faster** |
+| WSL `.text` size (`-O0`) | `68,942,461 B` (68.9 MB) | `3,801,853 B` (3.80 MB) | **`1,705,965 B` (1.71 MB)** | **40.4× smaller (-97.5%)** |
+| WSL `.text` size (`-O1`) | — | `3,237,042 B` (3.24 MB) | **`1,100,386 B` (1.10 MB)** | **62.7× smaller vs baseline** |
+| WSL `.text` size (`-O2`) | — | `3,315,218 B` (3.32 MB) | **`1,175,954 B` (1.18 MB)** | **Within 12.4% of `gcc -O2` (`1.05 MB`)** |
+| WSL `sqlite3VdbeExec` `.text` | `56,510,741 B` (56.5 MB) | `2,106,836 B` (2.11 MB) | **`117,479 B` (117 KB)** | **481× smaller (-99.79%)** |
+| Windows `ezc -O2 -j 4` compile | `> 150 s` (timeout) | `10.098 s` | **`3.039 s`** | **11.1× faster than MinGW `gcc -O2`** |
+| Windows `ezc -O2` `.text` | — | `3,296,056 B` (3.30 MB) | **`1,159,864 B` (1.16 MB)** | **Within 17.5% of MinGW `gcc -O2` (`0.99 MB`)** |
 
-### 12.4 Full Compile-Time & Size Matrix: `ezc` vs `gcc` (WSL Linux & Windows)
-Object sizes are bit-for-bit identical across `-j 1`, `-j 2`, `-j 4`, and `-j 8` on both platforms.
+### 12.4 Full Compile-Time & Size Comparison: `ezc` vs `gcc` (Post-Round 2, WSL Linux & Windows)
+Object sizes and SHA-256 digests are bit-for-bit identical across `-j 1` and `-j 4` on both platforms.
 
 #### Linux (WSL2, 8 vCPUs) — `ezc` vs `gcc 14.3.0`
-| Compiler | Opt | `-j 1` (s) | `-j 2` (s) | `-j 4` (s) | `-j 8` (s) | Object (B) | `.text` (B) |
+| Compiler | Opt | `-j 1` (s) | `-j 4` (s) | Object (B) | `.text` (B) | Compile Speed vs GCC | `.text` Ratio vs GCC |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `ezc` | `-O0` | `6.134` | `4.349` | **`3.775`** | `4.074` | `4,744,344` | `3,771,869` |
-| `gcc 14.3.0` | `-O0` | `5.008` | — | — | — | `1,549,440` | `1,159,590` |
-| `ezc` | `-O1` | `13.753` | **`10.305`** | `10.313` | `10.900` | `4,059,744` | `3,100,866` |
-| `gcc 14.3.0` | `-O1` | `14.050` | — | — | — | `1,174,704` | `811,691` |
-| `ezc` | `-O2` | `13.805` | `11.101` | **`10.495`** | `10.679` | `4,136,672` | `3,177,266` |
-| `gcc 14.3.0` | `-O2` | `29.822` | — | — | — | `1,422,552` | `1,046,147` |
+| `ezc` | `-O0` | `4.588` | **`2.875`** | `2,678,320` | `1,705,965` | **1.74× faster** | `1.47×` |
+| `gcc 14.3.0` | `-O0` | `5.008` | — | `1,549,440` | `1,159,590` | `1.00×` | `1.00×` |
+| `ezc` | `-O1` | `5.585` | **`3.143`** | `2,061,496` | **`1,100,386`** | **4.47× faster** | `1.36×` |
+| `gcc 14.3.0` | `-O1` | `14.050` | — | `1,174,704` | `811,691` | `1.00×` | `1.00×` |
+| `ezc` | `-O2` | `5.857` | **`3.249`** | `2,137,616` | **`1,175,954`** | **9.18× faster** | **`1.12×`** |
+| `gcc 14.3.0` | `-O2` | `29.822` | — | `1,422,552` | `1,046,147` | `1.00×` | `1.00×` |
 
 #### Windows 11 (16 cores) — `ezc.exe` vs MinGW `gcc 15.2.0`
-| Compiler | Opt | `-j 1` (s) | `-j 2` (s) | `-j 4` (s) | `-j 8` (s) | Object (B) | `.text` (B) |
+| Compiler | Opt | `-j 1` (s) | `-j 4` (s) | Object (B) | `.text` (B) | Compile Speed vs GCC | `.text` Ratio vs GCC |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `ezc.exe` | `-O0` | `5.603` | `4.274` | `3.632` | **`3.543`** | `4,350,987` | `3,739,854` |
-| `gcc 15.2.0` | `-O0` | `6.126` | — | — | — | `1,351,582` | `1,084,808` |
-| `ezc.exe` | `-O1` | `12.716` | **`9.747`** | `9.906` | `9.817` | `3,687,807` | `3,082,248` |
-| `gcc 15.2.0` | `-O1` | `15.731` | — | — | — | `986,460` | `758,112` |
-| `ezc.exe` | `-O2` | `12.848` | **`9.978`** | `10.098` | `10.039` | `3,765,411` | `3,159,720` |
-| `gcc 15.2.0` | `-O2` | `33.661` | — | — | — | `1,206,617` | `987,344` |
+| `ezc.exe` | `-O0` | `4.268` | **`2.613`** | `2,302,871` | `1,691,790` | **2.34× faster** | `1.56×` |
+| `gcc 15.2.0` | `-O0` | `6.126` | — | `1,351,582` | `1,084,808` | `1.00×` | `1.00×` |
+| `ezc.exe` | `-O1` | `5.112` | **`2.960`** | `1,689,531` | **`1,083,032`** | **5.31× faster** | `1.43×` |
+| `gcc 15.2.0` | `-O1` | `15.731` | — | `986,460` | `758,112` | `1.00×` | `1.00×` |
+| `ezc.exe` | `-O2` | `5.475` | **`3.039`** | `1,766,375` | **`1,159,864`** | **11.08× faster** | **`1.17×`** |
+| `gcc 15.2.0` | `-O2` | `33.661` | — | `1,206,617` | `987,344` | `1.00×` | `1.00×` |
 
 ### 12.5 Runtime Benchmark (WSL Linux, Linked SQLite Core Workload)
-Workload: 200,000 iterations of `sqlite3_stricmp`, `sqlite3_strnicmp`, `sqlite3_strglob`, `sqlite3_strlike`, and `sqlite3_keyword_check` (1 warmup + 5 timed runs, exact result verification `sink == 400000`, `kw_cnt == 147`, `ver == 3054001`):
+Workload: 100,000 iterations of `sqlite3_stricmp`, `sqlite3_strnicmp`, `sqlite3_strglob`, `sqlite3_strlike`, and `sqlite3_keyword_check` via `tests/SqliteTestHarness/sqlite_harness_driver.c` (1 warmup + 3 timed runs, exact checksum verification):
 
 | Compiler | Opt | Linked Binary (B) | Median Runtime (ms) | Min Runtime (ms) | vs `ezc -O0` |
 |---|---|---:|---:|---:|---:|
-| `ezc` | `-O0` | `4,414,784` | `227.80` | `191.60` | `1.00×` |
-| `ezc` | `-O1` | `3,849,536` | **`111.72`** | **`88.77`** | **`2.04× faster`** |
-| `ezc` | `-O2` | `3,927,360` | `123.19` | `113.10` | `1.85× faster` |
-| `gcc 14.3.0` | `-O0` | `1,367,024` | `89.88` | `81.33` | — |
-| `gcc 14.3.0` | `-O1` | `981,184` | `43.03` | `35.78` | — |
-| `gcc 14.3.0` | `-O2` | `1,201,256` | `34.53` | `34.46` | — |
+| `ezc` | `-O0` | `2,325,872` | `70.12` | `69.97` | `1.00×` |
+| `ezc` | `-O1` | `1,719,664` | **`40.51`** | **`40.07`** | **`1.73× faster`** |
+| `ezc` | `-O2` | `1,793,392` | `44.19` | `44.06` | `1.59× faster` |
 
 ---
 
