@@ -206,41 +206,44 @@ void ChibiccWrapper::addIncludePath(std::string_view path)
 
 void ChibiccWrapper::defineMacro(std::string_view name, std::string_view value)
 {
-    m_macros.emplace_back(std::string(name), std::string(value));
+    m_userMacros.emplace_back(std::string(name), std::string(value));
 }
 
 void ChibiccWrapper::setupDefaultMacros()
 {
     m_macros.clear();
-    defineMacro("__chibicc__", "1");
-    defineMacro("__STDC__", "1");
-    defineMacro("__STDC_VERSION__", "201112L");
+    auto addDefault = [this](std::string_view name, std::string_view value) {
+        m_macros.emplace_back(std::string(name), std::string(value));
+    };
+    addDefault("__chibicc__", "1");
+    addDefault("__STDC__", "1");
+    addDefault("__STDC_VERSION__", "201112L");
     if (m_hosted)
     {
-        defineMacro("__STDC_HOSTED__", "1");
-        defineMacro("__EZPACKER_HOSTED__", "1");
+        addDefault("__STDC_HOSTED__", "1");
+        addDefault("__EZPACKER_HOSTED__", "1");
     }
     else
     {
-        defineMacro("__STDC_HOSTED__", "0");
-        defineMacro("__EZPACKER_STANDALONE__", "1");
-        defineMacro("__STDC_FREESTANDING__", "1");
+        addDefault("__STDC_HOSTED__", "0");
+        addDefault("__EZPACKER_STANDALONE__", "1");
+        addDefault("__STDC_FREESTANDING__", "1");
     }
-    defineMacro("__builtin_alloca", "alloca");
-    defineMacro("__asm__", "asm");
-    defineMacro("__asm", "asm");
-    defineMacro("__volatile", "volatile");
-    defineMacro("__volatile__", "volatile");
-    defineMacro("__inline", "inline");
-    defineMacro("__inline__", "inline");
-    defineMacro("__const", "const");
-    defineMacro("__const__", "const");
-    defineMacro("__restrict", "restrict");
-    defineMacro("__restrict__", "restrict");
-    defineMacro("__extension__", "");
-    defineMacro("__attribute__(x)", "");
-    defineMacro("__builtin_expect(x, v)", "(x)");
-    defineMacro("__builtin_constant_p(x)", "0");
+    addDefault("__builtin_alloca", "alloca");
+    addDefault("__asm__", "asm");
+    addDefault("__asm", "asm");
+    addDefault("__volatile", "volatile");
+    addDefault("__volatile__", "volatile");
+    addDefault("__inline", "inline");
+    addDefault("__inline__", "inline");
+    addDefault("__const", "const");
+    addDefault("__const__", "const");
+    addDefault("__restrict", "restrict");
+    addDefault("__restrict__", "restrict");
+    addDefault("__extension__", "");
+    addDefault("__attribute__(x)", "");
+    addDefault("__builtin_expect(x, v)", "(x)");
+    addDefault("__builtin_constant_p(x)", "0");
 }
 
 ChibiccParseResult ChibiccWrapper::parseFile(std::string_view filePath)
@@ -338,6 +341,10 @@ ChibiccParseResult ChibiccWrapper::parseFile(std::string_view filePath)
     }
 
     for (const auto &[name, val] : m_macros)
+    {
+        define_macro(const_cast<char *>(name.c_str()), const_cast<char *>(val.c_str()));
+    }
+    for (const auto &[name, val] : m_userMacros)
     {
         define_macro(const_cast<char *>(name.c_str()), const_cast<char *>(val.c_str()));
     }

@@ -6,6 +6,7 @@
 #include "chibicc.h"
 
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -15,10 +16,16 @@ namespace EzCompiler::CFrontend
 namespace
 {
 
-MirType *mapTypeImpl(MirTypeTable *tt, struct Type *ty, std::unordered_set<const Type *> &visited)
+MirType *mapTypeImpl(MirTypeTable *tt,
+                     struct Type *ty,
+                     std::unordered_set<const Type *> &visited,
+                     std::unordered_map<const Type *, MirType *> &memo)
 {
     if (!ty)
         return tt->i32();
+
+    if (auto it = memo.find(ty); it != memo.end())
+        return it->second;
 
     switch (ty->kind)
     {
@@ -42,11 +49,22 @@ MirType *mapTypeImpl(MirTypeTable *tt, struct Type *ty, std::unordered_set<const
             return tt->f64();
         case TY_PTR:
             if (ty->base)
-                return tt->getPtr(mapTypeImpl(tt, ty->base, visited));
+            {
+                // Avoid exponential traversal of mutually-recursive C struct pointer graphs
+                // (e.g. SQLite's sqlite3/Parse/Vdbe/Expr/Select structs) when already inside
+                // a struct/union definition: emit an opaque pointer to _void.
+                if (!visited.empty() && (ty->base->kind == TY_STRUCT || ty->base->kind == TY_UNION))
+                    return tt->getPtr(tt->_void());
+                return tt->getPtr(mapTypeImpl(tt, ty->base, visited, memo));
+            }
             return tt->getPtr(tt->_void());
         case TY_VLA:
             if (ty->base)
-                return tt->getPtr(mapTypeImpl(tt, ty->base, visited));
+            {
+                if (!visited.empty() && (ty->base->kind == TY_STRUCT || ty->base->kind == TY_UNION))
+                    return tt->getPtr(tt->_void());
+                return tt->getPtr(mapTypeImpl(tt, ty->base, visited, memo));
+            }
             return tt->getPtr(tt->_void());
         case TY_ARRAY:
             if (ty->base)
@@ -54,7 +72,7 @@ MirType *mapTypeImpl(MirTypeTable *tt, struct Type *ty, std::unordered_set<const
                 size_t len = (ty->array_len > 0) ? static_cast<size_t>(ty->array_len)
                            : (ty->base->size > 0) ? static_cast<size_t>(ty->size / ty->base->size)
                            : static_cast<size_t>(ty->size);
-                return tt->getArray(mapTypeImpl(tt, ty->base, visited), len > 0 ? len : 1);
+                return tt->getArray(mapTypeImpl(tt, ty->base, visited, memo), len > 0 ? len : 1);
             }
             return tt->getArray(tt->i8(), ty->size > 0 ? static_cast<size_t>(ty->size) : 1);
         case TY_STRUCT:
@@ -71,7 +89,7 @@ MirType *mapTypeImpl(MirTypeTable *tt, struct Type *ty, std::unordered_set<const
             std::vector<size_t> memberOffsets;
             for (Member *m = ty->members; m; m = m->next)
             {
-                memberTypes.push_back(mapTypeImpl(tt, m->ty, visited));
+                memberTypes.push_back(mapTypeImpl(tt, m->ty, visited, memo));
                 memberOffsets.push_back(m->offset >= 0 ? static_cast<size_t>(m->offset) : 0);
             }
             visited.erase(ty);
@@ -84,7 +102,9 @@ MirType *mapTypeImpl(MirTypeTable *tt, struct Type *ty, std::unordered_set<const
             }
             size_t totalSize = ty->size > 0 ? static_cast<size_t>(ty->size) : 0;
             size_t align = ty->align > 0 ? static_cast<size_t>(ty->align) : 1;
-            return tt->getStruct(memberTypes, memberOffsets, totalSize, align, name);
+            MirType *res = tt->getStruct(memberTypes, memberOffsets, totalSize, align, name);
+            memo[ty] = res;
+            return res;
         }
         default:
             if (ty->size <= 1)
@@ -104,7 +124,8 @@ MirType *mapTypeImpl(MirTypeTable *tt, struct Type *ty, std::unordered_set<const
 MirType *mapType(MirTypeTable *tt, struct Type *ty)
 {
     std::unordered_set<const Type *> visited;
-    return mapTypeImpl(tt, ty, visited);
+    std::unordered_map<const Type *, MirType *> memo;
+    return mapTypeImpl(tt, ty, visited, memo);
 }
 
 bool isBlockTerminated(const MirBlock *block)
