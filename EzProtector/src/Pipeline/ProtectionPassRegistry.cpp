@@ -1,5 +1,6 @@
 #include "Pipeline/ProtectionPassRegistry.h"
 #include "Integrity/IntegrityEngine.h"
+#include "Integrity/SectionEncryptionPass.h"
 #include "Mir/ConstantEncryptionPass.h"
 #include "Mir/MbaSubstitutionPass.h"
 #include "Mir/ObfuscationPlannerPass.h"
@@ -25,6 +26,7 @@ void ProtectionPassRegistry::registerBuiltinPasses()
     registerPass("mir.const_encrypt", []() { return std::make_unique<ConstantEncryptionPass>(); });
     registerPass("virtualizer.planner", []() { return std::make_unique<VirtualizationPlannerPass>(); });
     registerPass("integrity.manifest", []() { return std::make_unique<IntegrityManifestPass>(); });
+    registerPass("section.encrypt", []() { return std::make_unique<SectionEncryptionPass>(); });
 }
 
 std::unique_ptr<IProtectionPass> ProtectionPassRegistry::createPass(std::string_view id) const

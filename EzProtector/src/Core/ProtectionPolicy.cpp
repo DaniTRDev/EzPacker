@@ -67,6 +67,7 @@ ProtectionPolicy ProtectionPolicy::fromPreset(ProtectionLevel level, uint64_t se
         policy.integrity.tamperAction = TamperAction::SilentCorrupt;
         policy.integrity.protectTextSection = true;
         policy.integrity.protectRodataSection = true;
+        policy.integrity.enableSectionEncryption = true;
         policy.integrity.guardDensity = 0.75;
         policy.antiDebug.enabled = true;
         policy.antiDebug.enableDebuggerPresenceCheck = true;

@@ -43,10 +43,13 @@ TEST_F(EzProtectorTestSuite, BuiltinRegistrySchedulesTopologicalOrder)
     std::string err;
     ASSERT_TRUE(pipeline.buildSchedule(err)) << err;
     const auto &sched = pipeline.getScheduledPasses();
-    ASSERT_EQ(sched.size(), 3U);
+    ASSERT_EQ(sched.size(), 6U);
     EXPECT_EQ(sched[0]->getId(), "mir.obfuscation.planner");
-    EXPECT_EQ(sched[1]->getId(), "virtualizer.planner");
-    EXPECT_EQ(sched[2]->getId(), "integrity.manifest");
+    EXPECT_EQ(sched[1]->getId(), "mir.mba");
+    EXPECT_EQ(sched[2]->getId(), "mir.const_encrypt");
+    EXPECT_EQ(sched[3]->getId(), "virtualizer.planner");
+    EXPECT_EQ(sched[4]->getId(), "integrity.manifest");
+    EXPECT_EQ(sched[5]->getId(), "section.encrypt");
 }
 
 TEST_F(EzProtectorTestSuite, DetectsMissingDependencyAndCycles)

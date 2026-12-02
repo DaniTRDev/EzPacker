@@ -84,6 +84,7 @@ struct IntegrityConfig
     TamperAction tamperAction{ TamperAction::Trap };
     bool protectTextSection{ true };
     bool protectRodataSection{ false };
+    bool enableSectionEncryption{ false };
     double guardDensity{ 0.25 };
 };
 

@@ -30,6 +30,19 @@ struct IntegrityRegionRecord
 };
 
 /**
+ * Metadata for a CodeSection encrypted in-place by SectionEncryptionPass.
+ */
+struct EncryptedSectionRecord
+{
+    std::string sectionName;
+    SectionType sectionType{};
+    uint64_t keySeed{ 0 };
+    uint64_t size{ 0 };
+    uint64_t plaintextDigest{ 0 };
+    uint64_t ciphertextDigest{ 0 };
+};
+
+/**
  * Plan entry for a function selected for polymorphic VM virtualization.
  */
 struct VirtualizedFunctionPlan
@@ -67,6 +80,9 @@ class EZPROTECTOR_API ProtectionContext
     std::vector<IntegrityRegionRecord> &getIntegrityManifest() noexcept { return m_integrityManifest; }
     const std::vector<IntegrityRegionRecord> &getIntegrityManifest() const noexcept { return m_integrityManifest; }
 
+    std::vector<EncryptedSectionRecord> &getEncryptedSections() noexcept { return m_encryptedSections; }
+    const std::vector<EncryptedSectionRecord> &getEncryptedSections() const noexcept { return m_encryptedSections; }
+
     std::vector<VirtualizedFunctionPlan> &getVirtualizationPlans() noexcept { return m_virtualizationPlans; }
     const std::vector<VirtualizedFunctionPlan> &getVirtualizationPlans() const noexcept
     {
@@ -83,6 +99,7 @@ class EZPROTECTOR_API ProtectionContext
     std::unique_ptr<IPlatformBackend> m_platformBackend;
     ProtectionTelemetry m_telemetry;
     std::vector<IntegrityRegionRecord> m_integrityManifest;
+    std::vector<EncryptedSectionRecord> m_encryptedSections;
     std::vector<VirtualizedFunctionPlan> m_virtualizationPlans;
     DiagnosticCollector *m_diagCollector{ nullptr };
     std::pmr::memory_resource *m_arena{ nullptr };

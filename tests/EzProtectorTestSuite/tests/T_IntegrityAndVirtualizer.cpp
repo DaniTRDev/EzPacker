@@ -2,6 +2,7 @@
 #include "CodeSection.h"
 #include "Core/ProtectionContext.h"
 #include "Integrity/IntegrityEngine.h"
+#include "Integrity/SectionEncryptionPass.h"
 #include "Pipeline/ProtectionPipeline.h"
 #include "Virtualizer/VmOpcodeTable.h"
 #include <array>
@@ -110,6 +111,44 @@ TEST_F(EzProtectorTestSuite, IntegrityClassifiesByAbstractedTypeAndDetectsTamper
     customCode.getMutableData()[0] ^= 0xFF;
     EXPECT_FALSE(IntegrityEngine::verifyManifest(sections, ctx.getIntegrityManifest(), mismatch));
     EXPECT_NE(mismatch.find("__CUSTOM_CODE"), std::string::npos);
+}
+
+TEST_F(EzProtectorTestSuite, SectionEncryptionPassRoundTripsByAbstractedType)
+{
+    std::pmr::monotonic_buffer_resource arena;
+    CodeSection codeSec(SectionFlags{ true, false, true },
+                        SectionType::Text,
+                        16,
+                        TargetEndianness::Little,
+                        0x90,
+                        "__ENCRYPTED_TEXT",
+                        &arena);
+    const std::array<uint8_t, 8> original{ 0x55, 0x48, 0x89, 0xE5, 0xB8, 0x2A, 0x00, 0x00 };
+    codeSec.emitBytes(original.data(), original.size());
+    codeSec.finalize();
+
+    ProtectionPolicy policy = ProtectionPolicy::fromPreset(ProtectionLevel::Maximum, 0x55AA55AAULL);
+    ProtectionContext ctx(TargetPlatformSpec::fromTriple("x86_64-pc-windows-msvc"), policy);
+
+    ProtectionPipeline pipeline;
+    pipeline.addPass(std::make_unique<IntegrityManifestPass>());
+    pipeline.addPass(std::make_unique<SectionEncryptionPass>());
+    std::string err;
+    ASSERT_TRUE(pipeline.buildSchedule(err)) << err;
+
+    std::array<CodeSection *, 1> sections{ &codeSec };
+    ASSERT_TRUE(pipeline.executeOnSections(sections, ctx));
+    ASSERT_EQ(ctx.getIntegrityManifest().size(), 1U);
+    ASSERT_EQ(ctx.getEncryptedSections().size(), 1U);
+
+    // Ciphertext must differ from original plaintext.
+    const auto encryptedView = codeSec.getData();
+    EXPECT_NE(std::vector<uint8_t>(encryptedView.begin(), encryptedView.end()),
+              std::vector<uint8_t>(original.begin(), original.end()));
+
+    // Symmetric keystream decryption restores exact plaintext & pre-encryption manifest digest.
+    SectionEncryptionPass::applyKeystream(codeSec.getMutableData(), ctx.getEncryptedSections()[0].keySeed);
+    EXPECT_TRUE(IntegrityEngine::verifyManifest(sections, ctx.getIntegrityManifest(), err)) << err;
 }
 
 TEST_F(EzProtectorTestSuite, VmOpcodeTableIsDeterministicBijection)
