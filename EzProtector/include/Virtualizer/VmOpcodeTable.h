@@ -22,6 +22,8 @@ enum class VmCanonicalOp : uint8_t
     Xor,
     And,
     Or,
+    Not,
+    Shl,
     Cmp,
     Jump,
     JumpIfZero,

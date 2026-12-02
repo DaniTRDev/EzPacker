@@ -44,3 +44,10 @@ EzPacker_AddTest(
         ""
         "tests/T_MirObfuscation.cpp"
 )
+
+EzPacker_AddTest(
+        "T_VmBytecodeEngine"
+        "EzProtectorTestSuite"
+        ""
+        "tests/T_VmBytecodeEngine.cpp"
+)
