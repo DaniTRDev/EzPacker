@@ -9,28 +9,124 @@ namespace EzProtector
 {
 
 /**
- * Target-agnostic canonical virtual machine instructions lowered from MIR.
+ * Target-agnostic canonical virtual machine instructions covering the full HighLevel MIR ISA.
  */
 enum class VmCanonicalOp : uint8_t
 {
+    // Core / Stack / SSA
     Nop = 0,
     PushImm,
     LoadLocal,
     StoreLocal,
+    Dup,
+    Pop,
+    SetPrevBlock,
+    PhiSelect,
+    Select,
+    MergeValues,
+    UnmergeValues,
+
+    // Memory & Stack Frame
+    Alloc,
+    Dalloc,
+    Load,
+    Store,
+    PushMem,
+    PopMem,
+    MovAddr,
+
+    // Integer Arithmetic
     Add,
     Sub,
-    Xor,
+    Mul,
+    Imul,
+    Div,
+    Idiv,
+    Rem,
+    Irem,
+    Uaddo,
+    Uadde,
+    Usubo,
+    Usube,
+    Umulh,
+    Smulh,
+
+    // Floating-Point Arithmetic
+    Fadd,
+    Fsub,
+    Fmul,
+    Fdiv,
+
+    // Bitwise
     And,
     Or,
+    Xor,
     Not,
     Shl,
-    Cmp,
+    Shr,
+    Sar,
+
+    // Comparisons
+    CmpEq,
+    CmpNe,
+    CmpSlt,
+    CmpSle,
+    CmpSgt,
+    CmpSge,
+    CmpUlt,
+    CmpUle,
+    CmpUgt,
+    CmpUge,
+    Fcmp,
+
+    // Control Flow & Exceptions
     Jump,
     JumpIfZero,
+    JumpIfNonZero,
     CallNative,
-    CheckIntegrity,
     Ret,
+    TryEnter,
+    CatchLand,
+    ThrowExc,
+
+    // Type Casting & Conversions
+    Trunc,
+    Zext,
+    Sext,
+    FpExt,
+    FpTrunc,
+    SiToFp,
+    FpToSi,
+    Bitcast,
+
+    // System & Security
+    Syscall,
+    Halt,
+    CheckIntegrity,
     Trap,
+
+    // Vector / SIMD
+    Vadd,
+    Vsub,
+    Vmul,
+    Vdiv,
+    Vneg,
+    Vand,
+    Vor,
+    Vxor,
+    Vnot,
+    Vandn,
+    Vmin,
+    Vmax,
+    Vhadd,
+    Vhsub,
+    Vload,
+    Vstore,
+    Vshuffle,
+    Vextract,
+    Vinsert,
+    Vbroadcast,
+
     Count
 };
 

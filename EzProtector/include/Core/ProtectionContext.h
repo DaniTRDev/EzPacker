@@ -7,6 +7,7 @@
 #include "EzProtectorCommon.h"
 #include "Target/IPlatformBackend.h"
 #include "Target/TargetPlatformSpec.h"
+#include "Virtualizer/VmBytecodeEngine.h"
 
 enum class SectionType : uint8_t;
 
@@ -89,6 +90,12 @@ class EZPROTECTOR_API ProtectionContext
         return m_virtualizationPlans;
     }
 
+    std::vector<VmBytecodeModule> &getVirtualizedModules() noexcept { return m_virtualizedModules; }
+    const std::vector<VmBytecodeModule> &getVirtualizedModules() const noexcept { return m_virtualizedModules; }
+
+    void setVmOpcodeTable(VmOpcodeTable table) noexcept { m_vmOpcodeTable = std::move(table); }
+    const std::optional<VmOpcodeTable> &getVmOpcodeTable() const noexcept { return m_vmOpcodeTable; }
+
     DiagnosticCollector *getDiagCollector() const noexcept { return m_diagCollector; }
     std::pmr::memory_resource *getArena() const noexcept { return m_arena; }
 
@@ -101,6 +108,8 @@ class EZPROTECTOR_API ProtectionContext
     std::vector<IntegrityRegionRecord> m_integrityManifest;
     std::vector<EncryptedSectionRecord> m_encryptedSections;
     std::vector<VirtualizedFunctionPlan> m_virtualizationPlans;
+    std::vector<VmBytecodeModule> m_virtualizedModules;
+    std::optional<VmOpcodeTable> m_vmOpcodeTable;
     DiagnosticCollector *m_diagCollector{ nullptr };
     std::pmr::memory_resource *m_arena{ nullptr };
 };
