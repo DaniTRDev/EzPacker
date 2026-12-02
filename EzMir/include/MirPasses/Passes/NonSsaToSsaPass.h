@@ -14,6 +14,7 @@ struct NonSsaToSsaPassResult
 
     // Virtual Register ID, Set of blocks that write to it (DEFs).
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirId>> m_defSites; // Register ID -> blocks defining it.
+    std::pmr::unordered_set<MirId> m_nonLocalRegs;                             // Registers with upward-exposed uses (semi-pruned SSA).
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirId>>
             m_domFrontier;                    // Block ID -> dominance frontier blocks.
     std::pmr::vector<MirId> m_postOrderNodes; // Blocks in computed post-order.
@@ -22,18 +23,38 @@ struct NonSsaToSsaPassResult
      * Allocates all analysis maps/vectors from the given arena.
      */
     NonSsaToSsaPassResult(std::pmr::memory_resource *alloc) :
-        m_immDomTree(alloc), m_postOrderIndexes(alloc), m_defSites(alloc), m_domFrontier(alloc), m_postOrderNodes(alloc)
+        m_immDomTree(alloc),
+        m_postOrderIndexes(alloc),
+        m_defSites(alloc),
+        m_nonLocalRegs(alloc),
+        m_domFrontier(alloc),
+        m_postOrderNodes(alloc)
     {
+    }
+
+    /**
+     * Clears all per-function intermediate state before processing a new function.
+     */
+    void clear()
+    {
+        m_immDomTree.clear();
+        m_postOrderIndexes.clear();
+        m_defSites.clear();
+        m_nonLocalRegs.clear();
+        m_domFrontier.clear();
+        m_postOrderNodes.clear();
     }
 };
 
 /**
  * Transformation pass converting non-SSA intermediate representation into Static Single Assignment (SSA) form.
- * Implements the classic Cytron et al. algorithm:
- * 1. Computes reverse post-order and immediate dominator tree (Cooper-Harvey-Kennedy).
- * 2. Computes dominance frontiers for all basic blocks.
- * 3. Places iterated phi-nodes at dominance frontiers for variables with multiple definition sites.
- * 4. Renames variable definitions and uses via recursive dominator tree traversal.
+ * Implements Semi-Pruned SSA (Briggs-Cooper-Harvey-Simpson) over Cytron et al.:
+ * 1. Collects definition sites and upward-exposed (non-local) virtual registers per basic block.
+ * 2. Computes reverse post-order and immediate dominator tree (Cooper-Harvey-Kennedy).
+ * 3. Computes dominance frontiers for all basic blocks.
+ * 4. Places iterated phi-nodes at dominance frontiers only for non-local registers.
+ * 5. Renames variable definitions and uses via recursive dominator tree traversal.
+ * 6. Iteratively prunes dead PHI chains whose destinations have zero remaining uses.
  */
 class NonSsaToSsaPass : public IMirTransformPass
 {

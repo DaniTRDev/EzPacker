@@ -246,19 +246,17 @@ bool MirVerifierPass::verifyOperandCount(MirInstruction *inst, const MirInstruct
         return true;
     }
 
-    // Special case: CALL can be void (at least 1 operand: target) or value-returning (at least 2 operands: dst, target).
+    // Special case: CALL can be void (at least 1 operand: direct or indirect target)
+    // or value-returning (at least 2 operands: dst, target).
     if (inst->hasOpcode(MirInstructionOpCode::CALL))
     {
-        bool hasDst = actualCount > 0 && inst->getOperand(0) && inst->getOperand(0)->isOfType<MirRegister>();
-        size_t minRequired = hasDst ? 2 : 1;
-        if (actualCount < minRequired)
+        if (actualCount < 1)
         {
             if (m_ctx && m_ctx->getDiagCollector())
             {
                 m_ctx->getDiagCollector()->error(
                         "MirVerifierPass",
-                        "Instruction 'CALL' requires at least {} operands, but found {}",
-                        minRequired,
+                        "Instruction 'CALL' requires at least 1 operand, but found {}",
                         actualCount)
                         << inst->getSourceRef();
             }

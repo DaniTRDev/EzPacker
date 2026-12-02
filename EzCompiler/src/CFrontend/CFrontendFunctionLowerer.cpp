@@ -344,17 +344,32 @@ bool CFrontendFunctionLowerer::lower()
         }
 
         else
-
         {
-
             MirType *retType = m_func->getReturnType();
-
             uint16_t retBits = static_cast<uint16_t>(retType->getTotalSizeInBits());
-
-            MirOperand *zero = m_opBuilder.buildInt(retType, FlexInt(0, retBits));
-
-            inst.RET(zero);
-
+            if (retType->getKind() == MirTypeKind::Integer)
+            {
+                MirOperand *zero = m_opBuilder.buildInt(retType, FlexInt(0, retBits));
+                inst.RET(zero);
+            }
+            else if (retType->getKind() == MirTypeKind::FloatingPoint)
+            {
+                MirOperand *fzero = (retBits <= 32)
+                    ? m_opBuilder.buildFloat(retType, FlexFloat(0.0f))
+                    : m_opBuilder.buildFloat(retType, FlexFloat(0.0));
+                inst.RET(fzero);
+            }
+            else if (retType->getKind() == MirTypeKind::Pointer)
+            {
+                MirRegister *nullPtr = m_opBuilder.buildVReg(retType, "ret_null");
+                MirOperand *zeroInt = m_opBuilder.buildInt(m_tt->i64(), FlexInt(0, 64));
+                inst.MOV(nullPtr, zeroInt);
+                inst.RET(nullPtr);
+            }
+            else
+            {
+                inst.RET();
+            }
         }
 
     }
@@ -728,6 +743,17 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
             if (node->lhs)
             {
                 MirOperand *val = lowerExpression(node->lhs);
+                if (val && val->isOfType<MirReference>())
+                {
+                    MirType *refTy = val->getMirType();
+                    MirType *ptrType = (refTy && refTy->getKind() == MirTypeKind::Pointer)
+                        ? refTy
+                        : m_tt->getPtr(refTy ? refTy : m_tt->_void());
+                    MirRegister *refReg = m_opBuilder.buildVReg(ptrType, "ret_ref");
+                    MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                            .MOV_ADDR(refReg, val);
+                    val = refReg;
+                }
                 MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append).RET(val);
             }
             else
@@ -892,12 +918,17 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
 
 
             MirBlock *oldBreak = m_breakBlock;
-
             MirBlock *oldCont = m_continueBlock;
-
             m_breakBlock = exitB;
-
             m_continueBlock = stepB;
+            if (node->brk_label)
+            {
+                m_labeledBlocks[node->brk_label] = exitB;
+            }
+            if (node->cont_label)
+            {
+                m_labeledBlocks[node->cont_label] = stepB;
+            }
 
 
 
@@ -974,12 +1005,17 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
 
 
             MirBlock *oldBreak = m_breakBlock;
-
             MirBlock *oldCont = m_continueBlock;
-
             m_breakBlock = exitB;
-
             m_continueBlock = condB;
+            if (node->brk_label)
+            {
+                m_labeledBlocks[node->brk_label] = exitB;
+            }
+            if (node->cont_label)
+            {
+                m_labeledBlocks[node->cont_label] = condB;
+            }
 
 
 
@@ -1828,6 +1864,18 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
             MirOperand *rhs = lowerExpression(node->rhs);
 
+            if (rhs && rhs->isOfType<MirReference>())
+            {
+                MirType *refTy = rhs->getMirType();
+                MirType *ptrType = (refTy && refTy->getKind() == MirTypeKind::Pointer)
+                    ? refTy
+                    : m_tt->getPtr(refTy ? refTy : m_tt->_void());
+                MirRegister *refReg = m_opBuilder.buildVReg(ptrType, "ref_addr");
+                MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                        .MOV_ADDR(refReg, rhs);
+                rhs = refReg;
+            }
+
             if (node->ty && (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) &&
                 rhs && rhs->getMirType() && rhs->getMirType()->getKind() == MirTypeKind::Pointer)
             {
@@ -2162,19 +2210,19 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
 
             auto ensureReg = [&](MirOperand *op, const std::string &hint = "reg") -> MirRegister * {
-
                 if (op && op->isOfType<MirRegister>())
-
                     return static_cast<MirRegister *>(op);
-
                 MirType *ty = (op && op->getMirType()) ? op->getMirType() : resType;
-
+                if (op && op->isOfType<MirReference>())
+                {
+                    MirType *ptrType = (ty && ty->getKind() == MirTypeKind::Pointer) ? ty : m_tt->getPtr(ty ? ty : m_tt->_void());
+                    MirRegister *vreg = m_opBuilder.buildVReg(ptrType, hint);
+                    inst.MOV_ADDR(vreg, op);
+                    return vreg;
+                }
                 MirRegister *vreg = m_opBuilder.buildVReg(ty, hint);
-
                 inst.MOV(vreg, op);
-
                 return vreg;
-
             };
 
 
@@ -2206,7 +2254,7 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
 
             bool rhsMustBeReg = rhsIsLargeImm ||
-
+                                (rhs && rhs->isOfType<MirReference>()) ||
                                 is_flonum(node->ty) ||
 
                                 node->kind == ND_MUL ||
@@ -2382,41 +2430,43 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
         }
 
         case ND_NEG:
-
         {
-
             MirOperand *val = lowerExpression(node->lhs);
-
             MirType *resType = mapType(m_tt, node->ty);
-
             MirRegister *dest = m_opBuilder.buildVReg(resType, "neg");
-
-            uint16_t resBits = static_cast<uint16_t>(resType->getTotalSizeInBits());
-
-            MirOperand *zero = m_opBuilder.buildInt(resType, FlexInt(0, resBits));
-
             MirInstructionBuilder inst(&m_bCtx, m_currentBlock, InsertionType::Append);
-
             MirRegister *zeroReg = m_opBuilder.buildVReg(resType, "zero");
 
-            inst.MOV(zeroReg, zero);
-
-            if (!val->isOfType<MirRegister>())
-
+            if (is_flonum(node->ty))
             {
-
-                MirRegister *valReg = m_opBuilder.buildVReg(resType, "val");
-
-                inst.MOV(valReg, val);
-
-                val = valReg;
-
+                MirOperand *fzero = (resType->getTotalSizeInBits() <= 32)
+                    ? m_opBuilder.buildFloat(resType, FlexFloat(-0.0f))
+                    : m_opBuilder.buildFloat(resType, FlexFloat(-0.0));
+                inst.MOV(zeroReg, fzero);
+                if (!val->isOfType<MirRegister>())
+                {
+                    MirRegister *valReg = m_opBuilder.buildVReg(resType, "val");
+                    inst.MOV(valReg, val);
+                    val = valReg;
+                }
+                inst.FSUB(dest, zeroReg, val);
+                return dest;
             }
 
+            uint16_t resBits = static_cast<uint16_t>(resType->getTotalSizeInBits());
+            MirType *intType = (resType->getKind() == MirTypeKind::Integer)
+                ? resType
+                : m_tt->getIntegerTypeBySize(resBits);
+            MirOperand *zero = m_opBuilder.buildInt(intType, FlexInt(0, resBits));
+            inst.MOV(zeroReg, zero);
+            if (!val->isOfType<MirRegister>())
+            {
+                MirRegister *valReg = m_opBuilder.buildVReg(resType, "val");
+                inst.MOV(valReg, val);
+                val = valReg;
+            }
             inst.SUB(dest, zeroReg, val);
-
             return dest;
-
         }
 
         case ND_NOT:
@@ -2805,25 +2855,17 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
 
                 MirType *retType = mapType(m_tt, node->ty);
-
                 bool isVoid = (retType && retType->getKind() == MirTypeKind::Void) ||
-
                               (node->ty && node->ty->kind == TY_VOID);
-
-                MirRegister *dest = isVoid ? nullptr : m_opBuilder.buildVReg(retType, "call_ret");
-
-
+                // Indirect calls always provide an explicit operand-0 destination register so
+                // LegalizeCall unambiguously distinguishes calleeReg (operand 1) from args (2..N).
+                MirRegister *callDst = isVoid
+                    ? m_opBuilder.buildVReg(m_tt->i64(), "void_icall_ret")
+                    : m_opBuilder.buildVReg(retType, "call_ret");
+                MirRegister *dest = isVoid ? nullptr : callDst;
 
                 std::vector<MirOperand *> operands;
-
-                if (dest)
-
-                {
-
-                    operands.push_back(dest);
-
-                }
-
+                operands.push_back(callDst);
                 operands.push_back(calleeReg);
 
 
@@ -2859,7 +2901,10 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
                 return nullptr;
             }
             MirType *srcType = (src && src->getMirType()) ? src->getMirType() : mapType(m_tt, node->lhs->ty);
-            if (srcType == destType || (srcType && destType && srcType->getKind() == MirTypeKind::Pointer && destType->getKind() == MirTypeKind::Pointer))
+            if (srcType == destType ||
+                (srcType && destType && srcType->getKind() == MirTypeKind::Pointer && destType->getKind() == MirTypeKind::Pointer) ||
+                (srcType && destType && srcType->getKind() == MirTypeKind::Pointer &&
+                 (destType->getKind() == MirTypeKind::Struct || destType->getKind() == MirTypeKind::Array)))
             {
                 return src;
             }
@@ -3180,15 +3225,16 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
             {
 
                 if (isUnsignedType(node->lhs->ty) && srcType->getTotalSizeInBits() < 64)
-
                 {
-
                     MirRegister *zextReg = m_opBuilder.buildVReg(m_tt->i64(), "zext_fp");
-
                     inst.ZEXT(zextReg, src);
-
                     src = zextReg;
-
+                }
+                else if (!isUnsignedType(node->lhs->ty) && srcType->getTotalSizeInBits() < 32)
+                {
+                    MirRegister *sextReg = m_opBuilder.buildVReg(m_tt->i32(), "sext_fp");
+                    inst.SEXT(sextReg, src);
+                    src = sextReg;
                 }
 
                 inst.SITOFP(dest, src);
@@ -3258,11 +3304,13 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
             MirRegister *condReg = ensureRegister(cond, m_tt->i1(), "tern_cond");
 
             MirType *resType = mapType(m_tt, node->ty);
-
             bool isVoid = (node->ty && node->ty->kind == TY_VOID) ||
-
                           (resType && resType->getKind() == MirTypeKind::Void);
-
+            if (!isVoid && resType &&
+                (resType->getKind() == MirTypeKind::Struct || resType->getKind() == MirTypeKind::Array))
+            {
+                resType = m_tt->getPtr(resType);
+            }
             MirRegister *dest = isVoid ? nullptr : m_opBuilder.buildVReg(resType, "cond_val");
 
 
@@ -3290,13 +3338,17 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
             MirOperand *thenVal = lowerExpression(node->then);
 
             if (dest && thenVal)
-
             {
-
-                MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
-
-                        .MOV(dest, thenVal);
-
+                if (thenVal->isOfType<MirReference>())
+                {
+                    MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                            .MOV_ADDR(dest, thenVal);
+                }
+                else
+                {
+                    MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                            .MOV(dest, thenVal);
+                }
             }
 
             MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
@@ -3310,13 +3362,17 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
             MirOperand *elseVal = lowerExpression(node->els);
 
             if (dest && elseVal)
-
             {
-
-                MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
-
-                        .MOV(dest, elseVal);
-
+                if (elseVal->isOfType<MirReference>())
+                {
+                    MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                            .MOV_ADDR(dest, elseVal);
+                }
+                else
+                {
+                    MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                            .MOV(dest, elseVal);
+                }
             }
 
             MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)

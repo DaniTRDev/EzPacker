@@ -12,6 +12,7 @@
 #include "FlexNumber/FlexInt.h"
 #include "Block/MirBlock.h"
 #include "Function/MirFunction.h"
+#include "Function/MirFunctionStackFrame.h"
 #include "Function/MirFunctionBuilder.h"
 #include "Function/MirFunctionRegisterInfo.h"
 #include "Function/CallingConvDesc.h"
@@ -880,20 +881,49 @@ bool X86_64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInstr
         bool is64 = (lhs->getMirType()->getTotalSizeInBits() == 64);
         std::string_view fprClass = is64 ? "FPR64" : "FPR32";
 
-        if (auto *r = lhs->get<MirRegister>())
+        auto ensureFprReg = [&](MirOperand *op) -> MirOperand *
         {
-            if (!r->getRegClass())
+            if (op->isOfType<MirFloat>() || op->isOfType<MirInteger>())
             {
-                r->setClass(findClass(fprClass));
+                MirFunction *func = inst->getOwner() ? inst->getOwner()->getOwner() : nullptr;
+                if (func)
+                {
+                    uint64_t rawU64 = op->isOfType<MirFloat>()
+                        ? op->get<MirFloat>()->getValue().bitcastToFlexInt().getU64()
+                        : op->get<MirInteger>()->getValue().getU64();
+                    MirType *intTy = is64 ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32();
+                    MirType *fpTy = is64 ? ctx->getTypeTable()->f64() : ctx->getTypeTable()->f32();
+                    std::string_view gprCls = is64 ? "GPR64" : "GPR32";
+                    MirRegister *gprTmp = ob.buildVReg(intTy, "fcmp_bits", inst->getSourceRef(), findClass(gprCls));
+                    MirOperand *immOp = ob.buildInt(intTy, is64
+                        ? FlexInt(rawU64, 64)
+                        : FlexInt(static_cast<uint64_t>(static_cast<uint32_t>(rawU64)), 32));
+                    ib.buildTarget(x86_64TargetInst::getTargetDesc(is64 ? x86_64TargetInst::MOV64ri : x86_64TargetInst::MOV32ri),
+                                   inst->getSourceRef(),
+                                   { gprTmp, immOp });
+                    StackFrameObject *slot = func->getStackFrame()->createStaticStackObj(intTy);
+                    ib.buildTarget(x86_64TargetInst::getTargetDesc(is64 ? x86_64TargetInst::STORE64 : x86_64TargetInst::STORE32),
+                                   inst->getSourceRef(),
+                                   { ob.buildRef(slot), gprTmp });
+                    MirRegister *fprTmp = ob.buildVReg(fpTy, "fcmp_imm", inst->getSourceRef(), findClass(fprClass));
+                    ib.buildTarget(x86_64TargetInst::getTargetDesc(is64 ? x86_64TargetInst::LOAD64 : x86_64TargetInst::LOAD32),
+                                   inst->getSourceRef(),
+                                   { fprTmp, ob.buildRef(slot) });
+                    return fprTmp;
+                }
             }
-        }
-        if (auto *r = rhs->get<MirRegister>())
-        {
-            if (!r->getRegClass())
+            if (auto *r = op->get<MirRegister>())
             {
-                r->setClass(findClass(fprClass));
+                if (!r->getRegClass() || (r->getRegClass()->getName() != fprClass && r->getRegClass()->getName() != "VR128"))
+                {
+                    r->setClass(findClass(fprClass));
+                }
             }
-        }
+            return op;
+        };
+
+        lhs = ensureFprReg(lhs);
+        rhs = ensureFprReg(rhs);
         if (auto *r = dst->get<MirRegister>())
         {
             if (!r->getRegClass())
@@ -1345,12 +1375,15 @@ bool X86_64TargetInstructionSelector::selectPHI(MirBuilderContext *ctx, MirInstr
         return true;
     }
 
-    // Set register class for dst
+    // Set register class for dst (GPR for integers/pointers, FPR for floats)
     size_t sizeInBits = dst->getMirType() ? dst->getMirType()->getTotalSizeInBits() : 64;
-    std::string_view gprClass = (sizeInBits == 64) ? "GPR64" : "GPR32";
+    const bool isFloatPhi = dst->getMirType() && dst->getMirType()->getKind() == MirTypeKind::FloatingPoint;
+    std::string_view phiRegClass = isFloatPhi
+        ? ((sizeInBits == 64) ? "FPR64" : "FPR32")
+        : ((sizeInBits == 64) ? "GPR64" : "GPR32");
     if (!dst->getRegClass())
     {
-        dst->setClass(findClass(gprClass));
+        dst->setClass(findClass(phiRegClass));
     }
 
     // Use the CFG's explicit predecessor metadata. Operand 1 + i corresponds to the i-th
@@ -1398,27 +1431,36 @@ bool X86_64TargetInstructionSelector::selectPHI(MirBuilderContext *ctx, MirInstr
 
         if (!inReg->getRegClass())
         {
-            inReg->setClass(findClass(gprClass));
+            inReg->setClass(findClass(phiRegClass));
         }
 
-        // Insert MOV %dst, %inReg before the first branch / jump instruction in predBlock
-        auto it = predBlock->getInstructions().end();
-        for (auto bit = predBlock->getInstructions().begin(); bit != predBlock->getInstructions().end(); ++bit)
+        if (dst->getRegId() == inReg->getRegId())
         {
-            MirInstructionFlags flags = (*bit)->getFlags();
-            if ((*bit)->getTargetDesc())
+            continue;
+        }
+
+        // Insert MOV %dst, %inReg before the trailing branch / terminator sequence in predBlock.
+        // Scanning backwards from end() is O(1) instead of O(block_size) per PHI.
+        auto &predInsts = predBlock->getInstructions();
+        auto it = predInsts.end();
+        while (it != predInsts.begin())
+        {
+            auto prevIt = std::prev(it);
+            MirInstruction *cand = *prevIt;
+            MirInstructionFlags flags = cand->getFlags();
+            if (cand->getTargetDesc())
             {
-                flags = (*bit)->getTargetDesc()->getTargetFlags();
+                flags = cand->getTargetDesc()->getTargetFlags();
             }
             bool isBr = bool(flags & MirInstructionFlags::IsBranch) ||
                     bool(flags & MirInstructionFlags::IsTerminator) ||
-                    ((*bit)->getOpCode() == MirInstructionOpCode::JMP) ||
-                    ((*bit)->getOpCode() == MirInstructionOpCode::BR_COND);
-            if (isBr)
+                    (cand->getOpCode() == MirInstructionOpCode::JMP) ||
+                    (cand->getOpCode() == MirInstructionOpCode::BR_COND);
+            if (!isBr)
             {
-                it = bit;
                 break;
             }
+            it = prevIt;
         }
         MirInstructionBuilder pib(ctx, predBlock, InsertionType::InsertBefore, it);
         pib.MOV(dst, inReg);
@@ -1509,6 +1551,39 @@ bool X86_64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInstr
             if (!r->getRegClass() || (r->getRegClass()->getName() != fprClass && r->getRegClass()->getName() != "VR128"))
                 r->setClass(findClass(fprClass));
         }
+
+        // Materialize floating-point (or integer bit-pattern) immediates via GPR -> stack slot -> FPR load,
+        // since x86-64 MOVSSrr/MOVSDrr only encode register-to-register operands.
+        if (src->isOfType<MirFloat>() || src->isOfType<MirInteger>())
+        {
+            MirFunction *func = inst->getOwner() ? inst->getOwner()->getOwner() : nullptr;
+            if (func)
+            {
+                MirOperandBuilder ob(ctx);
+                uint64_t rawU64 = src->isOfType<MirFloat>()
+                    ? src->get<MirFloat>()->getValue().bitcastToFlexInt().getU64()
+                    : src->get<MirInteger>()->getValue().getU64();
+                MirType *intTy = isDouble ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32();
+                std::string_view gprCls = isDouble ? "GPR64" : "GPR32";
+                MirRegister *gprTmp = ob.buildVReg(intTy, "fimm_bits", inst->getSourceRef(), findClass(gprCls));
+                MirOperand *immOp = ob.buildInt(intTy, isDouble
+                    ? FlexInt(rawU64, 64)
+                    : FlexInt(static_cast<uint64_t>(static_cast<uint32_t>(rawU64)), 32));
+                ib.buildTarget(x86_64TargetInst::getTargetDesc(isDouble ? x86_64TargetInst::MOV64ri : x86_64TargetInst::MOV32ri),
+                               inst->getSourceRef(),
+                               { gprTmp, immOp });
+                StackFrameObject *slot = func->getStackFrame()->createStaticStackObj(intTy);
+                ib.buildTarget(x86_64TargetInst::getTargetDesc(isDouble ? x86_64TargetInst::STORE64 : x86_64TargetInst::STORE32),
+                               inst->getSourceRef(),
+                               { ob.buildRef(slot), gprTmp });
+                ib.buildTarget(x86_64TargetInst::getTargetDesc(isDouble ? x86_64TargetInst::LOAD64 : x86_64TargetInst::LOAD32),
+                               inst->getSourceRef(),
+                               { dst, ob.buildRef(slot) });
+                inst->eraseFromOwner();
+                return true;
+            }
+        }
+
         if (auto *r = src->get<MirRegister>())
         {
             if (!r->getRegClass() || (r->getRegClass()->getName() != fprClass && r->getRegClass()->getName() != "VR128"))
