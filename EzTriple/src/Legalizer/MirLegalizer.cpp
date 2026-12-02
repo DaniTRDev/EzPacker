@@ -116,6 +116,18 @@ bool MirLegalizer::legalizeBlock(MirBlock *block)
         LegalizationResult result = executeAction(response, ctx, inst);
         if (result == LegalizationResult::Failed)
         {
+            if (m_ctx && m_ctx->getDiagCollector())
+            {
+                m_ctx->getDiagCollector()->error(
+                        "MirLegalizer",
+                        "Legalization action {} failed for opcode '{}' (slot {}, op0 typeKind={}, op0 bits={})",
+                        static_cast<int>(response.m_action),
+                        inst->getOpCodeName(),
+                        response.m_slot,
+                        query.m_types[0] ? static_cast<int>(query.m_types[0]->getKind()) : -1,
+                        query.m_types[0] ? query.m_types[0]->getTotalSizeInBits() : 0)
+                        << inst->getSourceRef();
+            }
             return false;
         }
 
