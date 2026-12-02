@@ -74,6 +74,8 @@ ez-protect --plan --profile maximum --seed 123456
 
 ---
 
+- **Freestanding C11 Runtime (`EzProtectorRuntime`)**: Portable, zero-libc runtime ([EzProtectorRuntime.h](file:///E:/Repos/EzPacker/EzProtector/runtime/EzProtectorRuntime.h), [EzProtectorRuntime.c](file:///E:/Repos/EzPacker/EzProtector/runtime/EzProtectorRuntime.c)) providing `__ezprot_vm_execute`, `__ezprot_crc32c`, `__ezprot_fnv1a64`, `__ezprot_verify_region`, `__ezprot_apply_keystream`, `__ezprot_decrypt_string`, `__ezprot_wipe_buffer`, and `__ezprot_tamper_trap`. Can be self-protected by `ezc -ffreestanding --ezprot-profile light` (`EzProtectorRuntimeProtected`) and attached via `ez-ld --ezprot`.
+
 ## 4. Building & Testing
 
 ```bash

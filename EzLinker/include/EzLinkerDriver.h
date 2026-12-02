@@ -21,6 +21,7 @@ struct EZLINKER_API LinkerOptions
     std::string entryPoint;                              ///< Custom entry point symbol name.
     std::string subsystem;                               ///< Subsystem (console, windows, etc.).
     std::filesystem::path exceptionRuntimePath;          ///< Optional override for EzExceptionRuntime path.
+    std::filesystem::path protectorRuntimePath;          ///< Optional override for EzProtectorRuntime path.
     std::filesystem::path muslPath;                      ///< Optional override for EzMusl library path.
     std::vector<std::string> rawLinkerArgs;              ///< Raw arguments passed verbatim to the linker.
 
@@ -32,6 +33,7 @@ struct EZLINKER_API LinkerOptions
     bool noDefaultLibs{ false };                         ///< Do not automatically inject C standard libraries.
     bool noCompilerRt{ false };                          ///< Do not automatically inject compiler-rt / builtins.
     bool noExceptionRuntime{ false };                    ///< Do not automatically inject EzExceptionRuntime.
+    bool linkProtectorRuntime{ false };                  ///< Attach and link EzProtectorRuntime alongside objects.
     bool emitDebugInfo{ false };                         ///< Emit debug information / PDB (/DEBUG on MSVC).
 };
 
@@ -74,6 +76,11 @@ public:
      * Discovers the built EzExceptionRuntime library file in the build tree or install prefix.
      */
     static std::filesystem::path findEzExceptionRuntimeLibrary(const std::string &targetTriple = "");
+
+    /**
+     * Discovers the built EzProtectorRuntime object or static library in the build tree or install prefix.
+     */
+    static std::filesystem::path findEzProtectorRuntimeLibrary(const std::string &targetTriple = "");
 
     /**
      * Discovers the built EzMusl static library file in the build tree or install prefix.

@@ -284,38 +284,56 @@ bool CompilationPipeline::runPipeline()
         const auto &opts = m_ctx.getOptions();
         if (opts.ezprotDebug || !opts.ezprotProfile.empty())
         {
-            const auto level = EzProtector::ProtectionPolicy::parseLevel(
-                    opts.ezprotProfile.empty() ? "balanced" : opts.ezprotProfile);
-            EzProtector::ProtectionPolicy policy =
-                    EzProtector::ProtectionPolicy::fromPreset(level.value_or(EzProtector::ProtectionLevel::Balanced));
-            policy.enableDebugInfo = opts.ezprotDebug;
-            EzProtector::ProtectionContext pCtx(
-                    EzProtector::TargetPlatformSpec::fromTriple(opts.target.toString()),
-                    policy,
-                    m_ctx.getDiagCollector(),
-                    std::pmr::get_default_resource());
-            EzProtector::ProtectionPassRegistry reg;
-            reg.registerBuiltinPasses();
-            EzProtector::ProtectionPipeline protPipeline;
-            for (auto &p : reg.createAllPasses())
+            static std::mutex s_protMutex;
+            std::lock_guard<std::mutex> protLock(s_protMutex);
+            // Run EzProtector once per module (not per function) by checking the first non-declaration function.
+            MirFunction *firstFunc = nullptr;
+            for (MirFunction *f : bCtx->getFunctions())
             {
-                protPipeline.addPass(std::move(p));
-            }
-            std::string schedErr;
-            if (!protPipeline.buildSchedule(schedErr) || !protPipeline.executeOnMir(*bCtx, pCtx))
-            {
-                return reportPassFailure(schedErr.empty() ? "EzProtector pipeline failed" : schedErr.c_str());
-            }
-            if (opts.ezprotDebug)
-            {
-                MirPassManager verifyMgr(m_ctx.getDiagCollector(), std::pmr::get_default_resource());
-                MirVerifierPass postProtVerifier(bCtx);
-                if (!verifyMgr.runOnFunction(&postProtVerifier, func, bCtx).m_succeeded)
+                if (f && !f->isDeclaration())
                 {
-                    return reportPassFailure("MirVerifierPass failed after EzProtector (--ezprot_debug)");
+                    firstFunc = f;
+                    break;
                 }
-                std::lock_guard<std::mutex> lock(m_ioMutex);
-                std::cerr << pCtx.getDebugInfo().formatReport();
+            }
+            if (func == firstFunc)
+            {
+                const auto level = EzProtector::ProtectionPolicy::parseLevel(
+                        opts.ezprotProfile.empty() ? "balanced" : opts.ezprotProfile);
+                EzProtector::ProtectionPolicy policy =
+                        EzProtector::ProtectionPolicy::fromPreset(level.value_or(EzProtector::ProtectionLevel::Balanced));
+                policy.enableDebugInfo = opts.ezprotDebug;
+                EzProtector::ProtectionContext pCtx(
+                        EzProtector::TargetPlatformSpec::fromTriple(opts.target.toString()),
+                        policy,
+                        m_ctx.getDiagCollector(),
+                        std::pmr::get_default_resource());
+                EzProtector::ProtectionPassRegistry reg;
+                reg.registerBuiltinPasses();
+                EzProtector::ProtectionPipeline protPipeline;
+                for (auto &p : reg.createAllPasses())
+                {
+                    protPipeline.addPass(std::move(p));
+                }
+                std::string schedErr;
+                if (!protPipeline.buildSchedule(schedErr) || !protPipeline.executeOnMir(*bCtx, pCtx))
+                {
+                    return reportPassFailure(schedErr.empty() ? "EzProtector pipeline failed" : schedErr.c_str());
+                }
+                if (opts.ezprotDebug)
+                {
+                    MirPassManager verifyMgr(m_ctx.getDiagCollector(), std::pmr::get_default_resource());
+                    MirVerifierPass postProtVerifier(bCtx);
+                    for (MirFunction *f : bCtx->getFunctions())
+                    {
+                        if (f && !f->isDeclaration() && !verifyMgr.runOnFunction(&postProtVerifier, f, bCtx).m_succeeded)
+                        {
+                            return reportPassFailure("MirVerifierPass failed after EzProtector (--ezprot_debug)");
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(m_ioMutex);
+                    std::cerr << pCtx.getDebugInfo().formatReport();
+                }
             }
         }
 

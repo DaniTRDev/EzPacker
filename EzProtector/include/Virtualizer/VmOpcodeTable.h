@@ -161,6 +161,12 @@ class EZPROTECTOR_API VmOpcodeTable
      */
     uint64_t getRollingKeySeed() const noexcept { return m_rollingKeySeed; }
 
+    /**
+     * Exports a 256-entry decode table mapping randomized byte opcodes to
+     * canonical uint8_t opcode IDs (or 0xFF for unmapped slots) for EzProtectorRuntime.
+     */
+    void exportDecodeTable(std::array<uint8_t, 256> &out) const noexcept;
+
   private:
     std::array<uint8_t, kOpCount> m_encodeMap{};
     std::array<std::optional<VmCanonicalOp>, 256> m_decodeMap{};

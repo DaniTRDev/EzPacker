@@ -279,6 +279,35 @@ std::filesystem::path EzLinkerDriver::findEzExceptionRuntimeLibrary(const std::s
     return {};
 }
 
+std::filesystem::path EzLinkerDriver::findEzProtectorRuntimeLibrary(const std::string &targetTriple)
+{
+    (void)targetTriple;
+    auto searchRoots = buildLibrarySearchRoots();
+
+    std::vector<std::string> libNames = {
+        "EzProtectorRuntime_protected.o",
+        "EzProtectorRuntime_protected.obj",
+        "EzProtectorRuntime.lib",
+        "libEzProtectorRuntime.a",
+        "EzProtectorRuntime.a"
+    };
+
+    for (const auto &root : searchRoots)
+    {
+        for (const auto &name : libNames)
+        {
+            std::filesystem::path candidate = root / name;
+            std::error_code ec;
+            if (std::filesystem::exists(candidate, ec))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    return {};
+}
+
 std::string EzLinkerDriver::buildCommandLineString(const std::filesystem::path &linkerPath,
                                                    const std::vector<std::string> &args) const
 {
@@ -395,6 +424,23 @@ void EzLinkerDriver::appendMsvcArgs(const LinkerOptions &opts, std::vector<std::
         }
     }
 
+    if (opts.linkProtectorRuntime || !opts.protectorRuntimePath.empty())
+    {
+        std::filesystem::path protRtPath = opts.protectorRuntimePath;
+        if (protRtPath.empty())
+        {
+            protRtPath = findEzProtectorRuntimeLibrary(opts.targetTriple);
+        }
+        if (!protRtPath.empty())
+        {
+            args.push_back(protRtPath.string());
+        }
+        else
+        {
+            args.push_back("EzProtectorRuntime.lib");
+        }
+    }
+
     if (!opts.entryPoint.empty())
     {
         args.push_back("/entry:" + opts.entryPoint);
@@ -488,6 +534,16 @@ void EzLinkerDriver::appendElfArgs(const LinkerOptions &opts,
             exRtPath = findEzExceptionRuntimeLibrary(opts.targetTriple);
         }
         appendUnixLibraryArgs(exRtPath, "EzExceptionRuntime", args);
+    }
+
+    if (opts.linkProtectorRuntime || !opts.protectorRuntimePath.empty())
+    {
+        std::filesystem::path protRtPath = opts.protectorRuntimePath;
+        if (protRtPath.empty())
+        {
+            protRtPath = findEzProtectorRuntimeLibrary(opts.targetTriple);
+        }
+        appendUnixLibraryArgs(protRtPath, "EzProtectorRuntime", args);
     }
 
     if (opts.isShared)
@@ -586,6 +642,16 @@ void EzLinkerDriver::appendDriverArgs(const LinkerOptions &opts, std::vector<std
             exRtPath = findEzExceptionRuntimeLibrary(opts.targetTriple);
         }
         appendUnixLibraryArgs(exRtPath, "EzExceptionRuntime", args);
+    }
+
+    if (opts.linkProtectorRuntime || !opts.protectorRuntimePath.empty())
+    {
+        std::filesystem::path protRtPath = opts.protectorRuntimePath;
+        if (protRtPath.empty())
+        {
+            protRtPath = findEzProtectorRuntimeLibrary(opts.targetTriple);
+        }
+        appendUnixLibraryArgs(protRtPath, "EzProtectorRuntime", args);
     }
 
     if (!opts.entryPoint.empty())

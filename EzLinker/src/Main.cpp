@@ -84,6 +84,14 @@ int runLinker(int argc, char **argv)
         .help("Do not automatically link compiler-rt / legalizer helpers")
         .flag();
 
+    program.add_argument("--ezprot")
+        .help("Attach and link EzProtectorRuntime alongside compiled objects")
+        .flag();
+
+    program.add_argument("--protector-runtime")
+        .help("Explicit path to EzProtectorRuntime library or protected object")
+        .default_value(std::string(""));
+
     program.add_argument("--no-exception-rt")
         .help("Do not automatically link EzExceptionRuntime")
         .flag();
@@ -127,6 +135,12 @@ int runLinker(int argc, char **argv)
     opts.noDefaultLibs = program.get<bool>("--nodefaultlibs");
     opts.noCompilerRt = program.get<bool>("--no-compiler-rt");
     opts.noExceptionRuntime = program.get<bool>("--no-exception-rt");
+    opts.linkProtectorRuntime = program.get<bool>("--ezprot");
+    if (program.is_used("--protector-runtime"))
+    {
+        opts.protectorRuntimePath = program.get<std::string>("--protector-runtime");
+        opts.linkProtectorRuntime = true;
+    }
 
     try
     {

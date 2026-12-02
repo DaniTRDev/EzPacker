@@ -46,4 +46,12 @@ std::optional<VmCanonicalOp> VmOpcodeTable::decode(uint8_t byteOpcode) const noe
     return m_decodeMap[byteOpcode];
 }
 
+void VmOpcodeTable::exportDecodeTable(std::array<uint8_t, 256> &out) const noexcept
+{
+    for (size_t i = 0; i < 256; ++i)
+    {
+        out[i] = m_decodeMap[i] ? static_cast<uint8_t>(*m_decodeMap[i]) : 0xFFU;
+    }
+}
+
 } // namespace EzProtector

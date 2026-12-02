@@ -6,8 +6,8 @@ set(EZPROTECTORTESTSUITE_FILES_LIST
 EzCMK_ConfigureLib(NAME "EzProtectorTestSuite"
         FILE_LIST ${EZPROTECTORTESTSUITE_FILES_LIST}
         PRECOMPILED_HEADER ""
-        LINKED_LIBRARIES "EzProtectorLib;EzCodeEmitter;EzMir;EzCore;gtest;GTest::gtest_main"
-        INCLUDED_DIRS "include;../../EzProtector/include;../../EzCodeEmitter/include;../../EzMir/include;../../EzCore/include"
+        LINKED_LIBRARIES "EzProtectorLib;EzProtectorRuntime;EzCodeEmitter;EzMir;EzCore;gtest;GTest::gtest_main"
+        INCLUDED_DIRS "include;../../EzProtector/include;../../EzProtector/runtime;../../EzCodeEmitter/include;../../EzMir/include;../../EzCore/include"
 )
 
 EzPacker_AddTest(
@@ -50,4 +50,11 @@ EzPacker_AddTest(
         "EzProtectorTestSuite"
         ""
         "tests/T_VmBytecodeEngine.cpp"
+)
+
+EzPacker_AddTest(
+        "T_ProtectorRuntime"
+        "EzProtectorTestSuite"
+        ""
+        "tests/T_ProtectorRuntime.cpp"
 )

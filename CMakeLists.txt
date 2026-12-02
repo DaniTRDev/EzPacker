@@ -51,6 +51,16 @@ add_subdirectory(EzProtector)
 add_subdirectory(EzTriple)
 add_subdirectory(EzCompiler)
 add_subdirectory(EzTargets)
+
+add_custom_target(EzProtectorRuntimeProtected
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
+    COMMAND $<TARGET_FILE:ezc> -ffreestanding -O1 --ezprot-profile light
+            "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+            -o "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected${CMAKE_C_OUTPUT_EXTENSION}"
+    DEPENDS ezc "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+    COMMENT "[EzProtector] Compiling self-protected EzProtectorRuntime with ezc"
+    VERBATIM
+)
 add_subdirectory(EzLinker)
 add_subdirectory(EzMusl)
 

@@ -63,4 +63,10 @@ EzCMK_AddExecutable(NAME "ez-protect"
         INCLUDED_DIRS "include;../EzCodeEmitter/include;../EzMir/include;../EzCore/include"
 )
 
-add_custom_target(EzProtector DEPENDS ez-protect)
+add_library(EzProtectorRuntime STATIC
+        "runtime/EzProtectorRuntime.h"
+        "runtime/EzProtectorRuntime.c"
+)
+target_include_directories(EzProtectorRuntime PUBLIC "runtime")
+
+add_custom_target(EzProtector DEPENDS ez-protect EzProtectorRuntime)
