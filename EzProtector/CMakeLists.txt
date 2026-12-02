@@ -11,6 +11,13 @@ set(EZPROTECTOR_LIB_FILES_LIST
         "include/Target/LinuxPlatformBackend.h"
         "include/Target/PlatformBackendFactory.h"
         "include/Pipeline/ProtectionPhase.h"
+        "include/Pipeline/IProtectionPass.h"
+        "include/Pipeline/ProtectionPassRegistry.h"
+        "include/Pipeline/ProtectionPipeline.h"
+        "include/Integrity/IntegrityEngine.h"
+        "include/Virtualizer/VmOpcodeTable.h"
+        "include/Virtualizer/VirtualizationPlannerPass.h"
+        "include/Mir/ObfuscationPlannerPass.h"
 
         "src/Core/Version.cpp"
         "src/Core/DeterministicRng.cpp"
@@ -22,6 +29,12 @@ set(EZPROTECTOR_LIB_FILES_LIST
         "src/Target/LinuxPlatformBackend.cpp"
         "src/Target/PlatformBackendFactory.cpp"
         "src/Pipeline/ProtectionPhase.cpp"
+        "src/Pipeline/ProtectionPassRegistry.cpp"
+        "src/Pipeline/ProtectionPipeline.cpp"
+        "src/Integrity/IntegrityEngine.cpp"
+        "src/Virtualizer/VmOpcodeTable.cpp"
+        "src/Virtualizer/VirtualizationPlannerPass.cpp"
+        "src/Mir/ObfuscationPlannerPass.cpp"
 )
 
 EzCMK_ConfigureLib(NAME "EzProtectorLib"
