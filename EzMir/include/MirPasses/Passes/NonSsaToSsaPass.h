@@ -48,11 +48,13 @@ struct NonSsaToSsaPassResult
 
 /**
  * Transformation pass converting non-SSA intermediate representation into Static Single Assignment (SSA) form.
- * Implements the classic Cytron et al. algorithm:
- * 1. Computes reverse post-order and immediate dominator tree (Cooper-Harvey-Kennedy).
- * 2. Computes dominance frontiers for all basic blocks.
- * 3. Places iterated phi-nodes at dominance frontiers for variables with multiple definition sites.
- * 4. Renames variable definitions and uses via recursive dominator tree traversal.
+ * Implements Semi-Pruned SSA (Briggs-Cooper-Harvey-Simpson) over Cytron et al.:
+ * 1. Collects definition sites and upward-exposed (non-local) virtual registers per basic block.
+ * 2. Computes reverse post-order and immediate dominator tree (Cooper-Harvey-Kennedy).
+ * 3. Computes dominance frontiers for all basic blocks.
+ * 4. Places iterated phi-nodes at dominance frontiers only for non-local registers.
+ * 5. Renames variable definitions and uses via recursive dominator tree traversal.
+ * 6. Iteratively prunes dead PHI chains whose destinations have zero remaining uses.
  */
 class NonSsaToSsaPass : public IMirTransformPass
 {
