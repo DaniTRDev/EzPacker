@@ -58,3 +58,24 @@ EzPacker_AddTest(
         ""
         "tests/T_ProtectorRuntime.cpp"
 )
+
+EzPacker_AddTest(
+        "T_TieredVmAndCia"
+        "EzProtectorTestSuite"
+        ""
+        "tests/T_TieredVmAndCia.cpp"
+)
+
+EzPacker_AddTest(
+        "T_NonLinearMbaAndObf"
+        "EzProtectorTestSuite"
+        ""
+        "tests/T_NonLinearMbaAndObf.cpp"
+)
+
+EzPacker_AddTest(
+        "T_MemoryAndAntiHook"
+        "EzProtectorTestSuite"
+        ""
+        "tests/T_MemoryAndAntiHook.cpp"
+)
