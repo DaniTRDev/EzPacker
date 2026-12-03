@@ -15,7 +15,7 @@ TEST_F(EzProtectorTestSuite, PermutationPolynomialHenselInverseRoundTrips)
     {
         const PermutationPolynomial poly = PermutationPolynomial::generate(rng, width);
         const uint64_t mask = NonLinearMbaEngine::maskForWidth(width);
-        for (uint64_t x : { 0ULL, 1ULL, 42ULL, 0xDEADBEEFULL, mask })
+        for (uint64_t x : std::array<uint64_t, 5>{ 0ULL, 1ULL, 42ULL, 0xDEADBEEFULL, mask })
         {
             const uint64_t xm = x & mask;
             const uint64_t y = poly.eval(xm);
