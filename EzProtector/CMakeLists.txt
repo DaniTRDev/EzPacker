@@ -84,6 +84,10 @@ set(EZPROTECTOR_RUNTIME_SOURCES
         "runtime/EzProtectorRuntime.c"
         "runtime/EzProtectorPlatform.h"
         "runtime/EzProtectorSdk.h"
+        "runtime/EzProtGuardNetwork.c"
+        "runtime/EzProtTamperResponse.c"
+        "runtime/EzProtTelemetry.c"
+        "runtime/EzProtEnvAttest.c"
 )
 
 if(WIN32)
@@ -91,6 +95,7 @@ if(WIN32)
             "runtime/win/EzProtWinSyscall.c"
             "runtime/win/EzProtWinImports.c"
             "runtime/win/EzProtWinMemory.c"
+            "runtime/win/EzProtWinIntegrity.c"
     )
     if(MSVC)
         enable_language(ASM_MASM)
@@ -104,6 +109,7 @@ elseif(UNIX AND NOT APPLE)
     list(APPEND EZPROTECTOR_RUNTIME_SOURCES
             "runtime/linux/EzProtLinuxImports.c"
             "runtime/linux/EzProtLinuxMemory.c"
+            "runtime/linux/EzProtLinuxIntegrity.c"
             "runtime/linux/EzProtLinuxThunks.S"
     )
 endif()
