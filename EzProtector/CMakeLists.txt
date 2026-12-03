@@ -79,10 +79,39 @@ EzCMK_AddExecutable(NAME "ez-protect"
         INCLUDED_DIRS "include;../EzCodeEmitter/include;../EzMir/include;../EzCore/include"
 )
 
-add_library(EzProtectorRuntime STATIC
+set(EZPROTECTOR_RUNTIME_SOURCES
         "runtime/EzProtectorRuntime.h"
         "runtime/EzProtectorRuntime.c"
+        "runtime/EzProtectorPlatform.h"
+        "runtime/EzProtectorSdk.h"
 )
+
+if(WIN32)
+    list(APPEND EZPROTECTOR_RUNTIME_SOURCES
+            "runtime/win/EzProtWinSyscall.c"
+            "runtime/win/EzProtWinImports.c"
+            "runtime/win/EzProtWinMemory.c"
+    )
+    if(MSVC)
+        enable_language(ASM_MASM)
+        list(APPEND EZPROTECTOR_RUNTIME_SOURCES "runtime/win/EzProtWinThunks.asm")
+    else()
+        enable_language(ASM)
+        list(APPEND EZPROTECTOR_RUNTIME_SOURCES "runtime/win/EzProtWinThunks.S")
+    endif()
+elseif(UNIX AND NOT APPLE)
+    enable_language(ASM)
+    list(APPEND EZPROTECTOR_RUNTIME_SOURCES
+            "runtime/linux/EzProtLinuxImports.c"
+            "runtime/linux/EzProtLinuxMemory.c"
+            "runtime/linux/EzProtLinuxThunks.S"
+    )
+endif()
+
+add_library(EzProtectorRuntime STATIC ${EZPROTECTOR_RUNTIME_SOURCES})
 target_include_directories(EzProtectorRuntime PUBLIC "runtime")
+if(WIN32)
+    target_link_libraries(EzProtectorRuntime PUBLIC psapi)
+endif()
 
 add_custom_target(EzProtector DEPENDS ez-protect EzProtectorRuntime)
