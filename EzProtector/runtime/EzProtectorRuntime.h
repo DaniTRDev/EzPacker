@@ -111,11 +111,12 @@ extern "C" {
 #define EZPROT_OP_HALT 72U
 #define EZPROT_OP_CHECK_INTEGRITY 73U
 #define EZPROT_OP_TRAP 74U
+#define EZPROT_OP_VM_NESTED_CALL 75U
 
 #define EZPROT_OP_UNMAPPED 0xFFU
 
 /**
- * Self-contained descriptor for an embedded virtualized function.
+ * Self-contained descriptor for an embedded virtualized function (Hardened / Ultra profile).
  */
 typedef struct EzProtVmModule
 {
@@ -126,7 +127,24 @@ typedef struct EzProtVmModule
     uint32_t param_count;
     uint32_t local_slot_count;
     const uint8_t *decode_table; /* 256-entry table: byte opcode -> EZPROT_OP_* (or 0xFF). */
+    const void *const *native_targets; /* Optional table of native function pointers for EZPROT_OP_CALL_NATIVE. */
+    size_t native_target_count;
+    const struct EzProtVmModule *const *nested_modules; /* Optional nested VM modules for EZPROT_OP_VM_NESTED_CALL. */
+    size_t nested_module_count;
 } EzProtVmModule;
+
+/**
+ * Fixed-width 32-bit register-based bytecode descriptor for the Fast VM profile (REQ-VM-01).
+ * Each instruction word is: [op:8][dst:8][src1:8][src2:8].
+ */
+typedef struct EzProtVmFastModule
+{
+    const uint32_t *insns;
+    size_t insn_count;
+    uint32_t param_count;
+    uint32_t reg_count;
+    const uint8_t *decode_table; /* 256-entry table: byte opcode -> EZPROT_OP_* (or 0xFF). */
+} EzProtVmFastModule;
 
 /**
  * Result returned by __ezprot_vm_execute.
@@ -144,10 +162,14 @@ int __ezprot_verify_region(const uint8_t *data, size_t len, uint64_t expected_di
 
 void __ezprot_apply_keystream(uint8_t *data, size_t len, uint64_t key_seed);
 void __ezprot_decrypt_string(char *dst, const uint8_t *enc, size_t len, uint64_t key_seed);
+void __ezprot_decrypt_string_poly(char *dst, const uint8_t *enc, size_t len, uint64_t key_seed, uint8_t cipher_id);
 void __ezprot_wipe_buffer(volatile uint8_t *buf, size_t len);
 void __ezprot_tamper_trap(uint32_t reason_code);
+void __ezprot_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32]);
 
 EzProtVmExecResult __ezprot_vm_execute(const EzProtVmModule *mod, const uint64_t *args, size_t arg_count);
+EzProtVmExecResult __ezprot_vm_execute_fast(const EzProtVmFastModule *mod, const uint64_t *args, size_t arg_count);
+EzProtVmExecResult __ezprot_vm_execute_hardened(const EzProtVmModule *mod, const uint64_t *args, size_t arg_count);
 
 #ifdef __cplusplus
 }

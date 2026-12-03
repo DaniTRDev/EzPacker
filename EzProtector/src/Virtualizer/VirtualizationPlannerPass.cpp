@@ -38,6 +38,13 @@ ProtectionPassResult VirtualizationPlannerPass::runOnMir(MirBuilderContext &mir,
             continue;
         }
         const std::string_view fnName = fn->getName();
+        if (const auto *tag = ctx.findFunctionTag(fnName))
+        {
+            if (tag->excludeVirtualize)
+            {
+                continue;
+            }
+        }
         if (const auto rule = policy.resolveRuleForSymbol(fnName))
         {
             if (rule->exclude)

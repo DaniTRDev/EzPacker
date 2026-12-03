@@ -115,7 +115,9 @@ struct VmExecutionEnv
 struct VmBytecodeModule
 {
     std::string functionName;
+    VmProfile vmProfile{ VmProfile::Fast };
     VmArchitectureKind vmKind{ VmArchitectureKind::StackBased };
+    std::optional<VmOpcodeTable> opcodeTable;
     uint32_t paramCount{ 0 };
     uint32_t localSlotCount{ 0 };
     uint64_t rollingKeySeed{ 0 };
