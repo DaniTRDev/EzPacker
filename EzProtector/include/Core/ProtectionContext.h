@@ -53,6 +53,77 @@ struct VirtualizedFunctionPlan
     size_t blockCount{ 0 };
     size_t estimatedBytecodeBytes{ 0 };
     VmArchitectureKind vmKind{ VmArchitectureKind::RegisterBased };
+    VmProfile vmProfile{ VmProfile::Fast };
+};
+
+/**
+ * Per-function protection analysis tag populated by HotLoopExclusionPass and ObfuscationPlannerPass.
+ */
+struct FunctionProtectionTag
+{
+    std::string functionName;
+    bool isHotLoop{ false };
+    uint32_t maxLoopDepth{ 0 };
+    bool forceVirtualize{ false };
+    bool excludeVirtualize{ false };
+    VmProfile preferredVmProfile{ VmProfile::Fast };
+};
+
+/**
+ * Interlocking guard network node record emitted by GuardNetworkPass (REQ-INT-01).
+ */
+struct GuardNodeRecord
+{
+    uint32_t guardId{ 0 };
+    std::string sectionName;
+    uint64_t offset{ 0 };
+    uint64_t size{ 0 };
+    uint64_t maskedDigest{ 0 };
+    uint64_t maskSeed{ 0 };
+    std::vector<uint32_t> peerGuardIds;
+    std::vector<uint8_t> encryptedRepairPatch;
+};
+
+/**
+ * Polymorphic encrypted string literal metadata (REQ-OBF-06).
+ */
+struct EncryptedStringRecord
+{
+    std::string symbolName;
+    uint64_t keySeed{ 0 };
+    uint8_t cipherId{ 0 };
+    size_t length{ 0 };
+};
+
+/**
+ * Zero-resident or dead-function trap region metadata (REQ-MEM-03).
+ */
+struct TrapRegionRecord
+{
+    std::string name;
+    uint64_t size{ 0 };
+    bool isDeadFunctionTrap{ false };
+};
+
+/**
+ * Hashed import descriptor for in-VM API dispatch (REQ-IMP-01).
+ */
+struct ImportHashRecord
+{
+    std::string moduleName;
+    std::string symbolName;
+    uint64_t fnv64Hash{ 0 };
+};
+
+/**
+ * Registered C++ vtable CRC auditing descriptor (REQ-INT-01).
+ */
+struct VtableAuditRecord
+{
+    std::string className;
+    uint32_t slotCount{ 0 };
+    uint32_t maskedCrc32c{ 0 };
+    uint32_t mask{ 0 };
 };
 
 /**
@@ -97,6 +168,25 @@ class EZPROTECTOR_API ProtectionContext
     std::vector<VmBytecodeModule> &getVirtualizedModules() noexcept { return m_virtualizedModules; }
     const std::vector<VmBytecodeModule> &getVirtualizedModules() const noexcept { return m_virtualizedModules; }
 
+    std::vector<FunctionProtectionTag> &getFunctionTags() noexcept { return m_functionTags; }
+    const std::vector<FunctionProtectionTag> &getFunctionTags() const noexcept { return m_functionTags; }
+    const FunctionProtectionTag *findFunctionTag(std::string_view name) const noexcept;
+
+    std::vector<GuardNodeRecord> &getGuardNodes() noexcept { return m_guardNodes; }
+    const std::vector<GuardNodeRecord> &getGuardNodes() const noexcept { return m_guardNodes; }
+
+    std::vector<EncryptedStringRecord> &getEncryptedStrings() noexcept { return m_encryptedStrings; }
+    const std::vector<EncryptedStringRecord> &getEncryptedStrings() const noexcept { return m_encryptedStrings; }
+
+    std::vector<TrapRegionRecord> &getTrapRegions() noexcept { return m_trapRegions; }
+    const std::vector<TrapRegionRecord> &getTrapRegions() const noexcept { return m_trapRegions; }
+
+    std::vector<ImportHashRecord> &getImportHashes() noexcept { return m_importHashes; }
+    const std::vector<ImportHashRecord> &getImportHashes() const noexcept { return m_importHashes; }
+
+    std::vector<VtableAuditRecord> &getVtableAudits() noexcept { return m_vtableAudits; }
+    const std::vector<VtableAuditRecord> &getVtableAudits() const noexcept { return m_vtableAudits; }
+
     void setVmOpcodeTable(VmOpcodeTable table) noexcept { m_vmOpcodeTable = std::move(table); }
     const std::optional<VmOpcodeTable> &getVmOpcodeTable() const noexcept { return m_vmOpcodeTable; }
 
@@ -114,6 +204,12 @@ class EZPROTECTOR_API ProtectionContext
     std::vector<EncryptedSectionRecord> m_encryptedSections;
     std::vector<VirtualizedFunctionPlan> m_virtualizationPlans;
     std::vector<VmBytecodeModule> m_virtualizedModules;
+    std::vector<FunctionProtectionTag> m_functionTags;
+    std::vector<GuardNodeRecord> m_guardNodes;
+    std::vector<EncryptedStringRecord> m_encryptedStrings;
+    std::vector<TrapRegionRecord> m_trapRegions;
+    std::vector<ImportHashRecord> m_importHashes;
+    std::vector<VtableAuditRecord> m_vtableAudits;
     std::optional<VmOpcodeTable> m_vmOpcodeTable;
     DiagnosticCollector *m_diagCollector{ nullptr };
     std::pmr::memory_resource *m_arena{ nullptr };

@@ -281,62 +281,6 @@ bool CompilationPipeline::runPipeline()
             return true;
         }
 
-        const auto &opts = m_ctx.getOptions();
-        if (opts.ezprotDebug || !opts.ezprotProfile.empty())
-        {
-            static std::mutex s_protMutex;
-            std::lock_guard<std::mutex> protLock(s_protMutex);
-            // Run EzProtector once per module (not per function) by checking the first non-declaration function.
-            MirFunction *firstFunc = nullptr;
-            for (MirFunction *f : bCtx->getFunctions())
-            {
-                if (f && !f->isDeclaration())
-                {
-                    firstFunc = f;
-                    break;
-                }
-            }
-            if (func == firstFunc)
-            {
-                const auto level = EzProtector::ProtectionPolicy::parseLevel(
-                        opts.ezprotProfile.empty() ? "balanced" : opts.ezprotProfile);
-                EzProtector::ProtectionPolicy policy =
-                        EzProtector::ProtectionPolicy::fromPreset(level.value_or(EzProtector::ProtectionLevel::Balanced));
-                policy.enableDebugInfo = opts.ezprotDebug;
-                EzProtector::ProtectionContext pCtx(
-                        EzProtector::TargetPlatformSpec::fromTriple(opts.target.toString()),
-                        policy,
-                        m_ctx.getDiagCollector(),
-                        std::pmr::get_default_resource());
-                EzProtector::ProtectionPassRegistry reg;
-                reg.registerBuiltinPasses();
-                EzProtector::ProtectionPipeline protPipeline;
-                for (auto &p : reg.createAllPasses())
-                {
-                    protPipeline.addPass(std::move(p));
-                }
-                std::string schedErr;
-                if (!protPipeline.buildSchedule(schedErr) || !protPipeline.executeOnMir(*bCtx, pCtx))
-                {
-                    return reportPassFailure(schedErr.empty() ? "EzProtector pipeline failed" : schedErr.c_str());
-                }
-                if (opts.ezprotDebug)
-                {
-                    MirPassManager verifyMgr(m_ctx.getDiagCollector(), std::pmr::get_default_resource());
-                    MirVerifierPass postProtVerifier(bCtx);
-                    for (MirFunction *f : bCtx->getFunctions())
-                    {
-                        if (f && !f->isDeclaration() && !verifyMgr.runOnFunction(&postProtVerifier, f, bCtx).m_succeeded)
-                        {
-                            return reportPassFailure("MirVerifierPass failed after EzProtector (--ezprot_debug)");
-                        }
-                    }
-                    std::lock_guard<std::mutex> lock(m_ioMutex);
-                    std::cerr << pCtx.getDebugInfo().formatReport();
-                }
-            }
-        }
-
         // 2. Legalization Passes (Signatures, Ops, Types)
         if (!runLegalizationPasses(func, legalizationManager))
         {
@@ -357,7 +301,107 @@ bool CompilationPipeline::runPipeline()
         return true;
     };
 
-    // Serial fast-path when jobs <= 1 or fewer than 2 defined functions.
+    // Serial fast-path when jobs <= 1 or fewer than 2 defined functions, or when EzProtector is active
+    // (EzProtector requires a module-level barrier between middle-end SSA and legalization).
+    const auto &ezprotOpts = m_ctx.getOptions();
+    const bool ezprotActive = ezprotOpts.ezprotDebug || !ezprotOpts.ezprotProfile.empty();
+    if (ezprotActive)
+    {
+        MirPassManager middleEndManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
+        middleEndManager.setTestMode();
+        middleEndManager.addPass<CodeFlowAnalysisPass>(bCtx);
+        middleEndManager.addPass<MirAliasAnalysisPass>(bCtx);
+
+        for (MirFunction *func : worklist)
+        {
+            MirWorkerScope workerScope(func, nullptr);
+            if (!runMiddleEndPasses(func, middleEndManager))
+            {
+                writeTelemetryIfRequested();
+                return false;
+            }
+        }
+
+        if (ezprotOpts.emissionStage == EmissionStage::GenericMir)
+        {
+            writeTelemetryIfRequested();
+            return true;
+        }
+
+        const auto level = EzProtector::ProtectionPolicy::parseLevel(
+                ezprotOpts.ezprotProfile.empty() ? "balanced" : ezprotOpts.ezprotProfile);
+        EzProtector::ProtectionPolicy policy =
+                EzProtector::ProtectionPolicy::fromPreset(level.value_or(EzProtector::ProtectionLevel::Balanced));
+        policy.enableDebugInfo = ezprotOpts.ezprotDebug;
+        EzProtector::ProtectionContext pCtx(
+                EzProtector::TargetPlatformSpec::fromTriple(ezprotOpts.target.toString()),
+                policy,
+                m_ctx.getDiagCollector(),
+                std::pmr::get_default_resource());
+        EzProtector::ProtectionPassRegistry reg;
+        reg.registerBuiltinPasses();
+        EzProtector::ProtectionPipeline protPipeline;
+        for (auto &p : reg.createAllPasses())
+        {
+            protPipeline.addPass(std::move(p));
+        }
+        std::string schedErr;
+        if (!protPipeline.buildSchedule(schedErr) || !protPipeline.executeOnMir(*bCtx, pCtx))
+        {
+            std::lock_guard<std::mutex> lock(m_ioMutex);
+            std::cerr << (schedErr.empty() ? "EzProtector pipeline failed" : schedErr) << '\n';
+            writeTelemetryIfRequested();
+            return false;
+        }
+        if (ezprotOpts.ezprotDebug)
+        {
+            MirPassManager verifyMgr(m_ctx.getDiagCollector(), std::pmr::get_default_resource());
+            MirVerifierPass postProtVerifier(bCtx);
+            for (MirFunction *f : bCtx->getFunctions())
+            {
+                if (f && !f->isDeclaration() && !verifyMgr.runOnFunction(&postProtVerifier, f, bCtx).m_succeeded)
+                {
+                    std::lock_guard<std::mutex> lock(m_ioMutex);
+                    std::cerr << "MirVerifierPass failed after EzProtector (--ezprot_debug)\n";
+                    writeTelemetryIfRequested();
+                    return false;
+                }
+            }
+            std::lock_guard<std::mutex> lock(m_ioMutex);
+            std::cerr << pCtx.getDebugInfo().formatReport();
+        }
+
+        MirPassManager legalizationManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
+        legalizationManager.setTestMode();
+
+        MirPassManager targetLoweringManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());
+        targetLoweringManager.setTestMode();
+        targetLoweringManager.addPass<CodeFlowAnalysisPass>(bCtx);
+        targetLoweringManager.addPass<LivenessAnalysisPass>(bCtx);
+
+        for (MirFunction *func : worklist)
+        {
+            MirWorkerScope workerScope(func, nullptr);
+            if (!runLegalizationPasses(func, legalizationManager))
+            {
+                writeTelemetryIfRequested();
+                return false;
+            }
+            if (ezprotOpts.emissionStage == EmissionStage::LegalizedMir)
+            {
+                continue;
+            }
+            if (!runTargetLoweringPasses(func, targetLoweringManager))
+            {
+                writeTelemetryIfRequested();
+                return false;
+            }
+        }
+
+        writeTelemetryIfRequested();
+        return true;
+    }
+
     if (effectiveJobs <= 1 || worklist.size() < 2)
     {
         MirPassManager middleEndManager(m_ctx.getDiagCollector(), m_ctx.getSessionAllocator());

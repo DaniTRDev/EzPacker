@@ -1,4 +1,6 @@
 #include "Core/DeterministicRng.h"
+#include <chrono>
+#include <random>
 #include <bit>
 #include <cstring>
 
@@ -111,6 +113,27 @@ DeterministicRng DeterministicRng::deriveSubRng(std::string_view domain) const n
         hash *= 0x100000001b3ULL;
     }
     return DeterministicRng(hash);
+}
+
+uint64_t DeterministicRng::generateOsEntropySeed() noexcept
+{
+    uint64_t seed = 0x9E3779B97F4A7C15ULL;
+    try
+    {
+        std::random_device rd;
+        const uint64_t hi = static_cast<uint64_t>(rd());
+        const uint64_t lo = static_cast<uint64_t>(rd());
+        seed ^= (hi << 32) | lo;
+    }
+    catch (...)
+    {
+        // Fallback to high-resolution clock if random_device is unavailable.
+    }
+    const auto now = static_cast<uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    seed ^= now;
+    seed = splitMix64(seed);
+    return seed == 0 ? 0xE2707EC7ULL : seed;
 }
 
 } // namespace EzProtector

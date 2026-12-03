@@ -7,6 +7,37 @@
 namespace EzProtector
 {
 
+struct ProtectionPolicy;
+
+/**
+ * OS-specific memory hardening plan derived from ProtectionPolicy (REQ-MEM-01..05).
+ */
+struct MemoryHardeningPlan
+{
+    bool useVehOrSignalPageCrypto{ false };
+    bool useImageSelfRemap{ false };
+    bool useZeroResidentTraps{ false };
+    bool useDeadFunctionTraps{ false };
+    bool stripHeadersAndSymbols{ false };
+    bool cetShadowStackCompatible{ true };
+    bool acgWxCompliant{ true };
+    std::string_view trapSectionName;
+};
+
+/**
+ * OS-specific import protection and syscall provenance plan (REQ-IMP-01..03).
+ */
+struct ImportHardeningPlan
+{
+    bool eliminateIatOrPlt{ false };
+    bool useInVmApiDispatch{ false };
+    bool scanApiPrologues{ false };
+    bool crossCheckNtdllText{ false };
+    bool enableSyscallProvenance{ false };
+    bool useIndirectSyscalls{ false };
+    bool preferStaticMuslLink{ false };
+};
+
 /**
  * Describes OS/loader capabilities and binary section conventions for a target platform.
  */
@@ -75,6 +106,21 @@ class EZPROTECTOR_API IPlatformBackend
      * Returns a formatted summary of the platform protection strategy.
      */
     virtual std::string describeStrategy() const = 0;
+
+    /**
+     * Derives the OS-specific memory hardening plan for the given policy.
+     */
+    virtual MemoryHardeningPlan getMemoryHardeningPlan(const ProtectionPolicy &policy) const noexcept = 0;
+
+    /**
+     * Derives the OS-specific import protection & syscall provenance plan.
+     */
+    virtual ImportHardeningPlan getImportHardeningPlan(const ProtectionPolicy &policy) const noexcept = 0;
+
+    /**
+     * Returns linker hardening flags (e.g., /CETCOMPAT, -static, -Wl,-z,relro,-z,now).
+     */
+    virtual std::vector<std::string> getLinkerHardeningFlags(const ProtectionPolicy &policy) const = 0;
 };
 
 } // namespace EzProtector

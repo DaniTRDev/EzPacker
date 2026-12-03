@@ -24,7 +24,8 @@ enum class ProtectionLevel : uint8_t
 enum class ChecksumAlgorithm : uint8_t
 {
     Crc32c,
-    Fnv1a64
+    Fnv1a64,
+    SHA256
 };
 
 /**
@@ -49,15 +50,45 @@ enum class VmArchitectureKind : uint8_t
 };
 
 /**
+ * Tiered VM profile controlling performance vs. semantic hardness (REQ-VM-01).
+ */
+enum class VmProfile : uint8_t
+{
+    Fast,
+    Hardened,
+    Ultra
+};
+
+/**
+ * Memory protection profile separating W^X/ACG-compliant defaults from opt-in VEH page crypto.
+ */
+enum class MemoryProtectionProfile : uint8_t
+{
+    StaticWxAcg,
+    OptInVehPageCrypto
+};
+
+/**
  * Configuration for MIR-level code obfuscation passes.
  */
 struct ObfuscationConfig
 {
     bool enableMba{ false };
     uint32_t mbaDepth{ 1 };
+    bool enableNonLinearMba{ true };
+    uint32_t mbaPolyDegree{ 2 };
+    bool enablePermutationPoly{ true };
+    bool enableMixedWidthMba{ true };
     bool enableControlFlowFlattening{ false };
     double cffProbability{ 0.5 };
     bool enableOpaquePredicates{ false };
+    bool enableBiOpaquePredicates{ false };
+    bool enableSvpAntiDse{ false };
+    uint32_t svpLoopCount{ 3 };
+    bool enableInstructionMutation{ false };
+    double mutationRate{ 0.35 };
+    bool enableAntiDisassembly{ false };
+    bool enforceCetCompatibility{ true };
     bool enableConstantEncryption{ false };
     bool enableStringEncryption{ false };
 };
@@ -68,10 +99,45 @@ struct ObfuscationConfig
 struct VirtualizationConfig
 {
     bool enabled{ false };
+    VmProfile vmProfile{ VmProfile::Fast };
     VmArchitectureKind vmKind{ VmArchitectureKind::RegisterBased };
     bool randomizeOpcodes{ true };
     bool enableHandlerMutation{ false };
+    bool enablePerFunctionOpcodeTables{ true };
+    bool enableSuperinstructions{ true };
+    uint32_t nestingDepth{ 1 };
+    bool preVirtualizationObfuscation{ false };
+    uint32_t maxLoopDepthForVirtualization{ 0 };
+    bool useHardwareCsprngSeed{ false };
     uint32_t maxVirtualizedFunctions{ 16 };
+};
+
+/**
+ * Configuration for memory hardening, anti-dumping, and polymorphic state SDK (REQ-MEM-01..05).
+ */
+struct MemoryHardeningConfig
+{
+    MemoryProtectionProfile profile{ MemoryProtectionProfile::StaticWxAcg };
+    bool strictAcg{ true };
+    bool enableImageRemap{ false };
+    bool enableZeroResidentTraps{ false };
+    bool enableDeadFunctionTraps{ false };
+    bool enableAntiDumpHygiene{ false };
+    bool enablePolymorphicStateSdk{ false };
+    uint32_t vehReencryptIntervalMs{ 250 };
+};
+
+/**
+ * Configuration for import protection, prologue scanning, and syscall provenance (REQ-IMP-01..03).
+ */
+struct ImportHardeningConfig
+{
+    bool enableIatElimination{ false };
+    bool enableInVmApiDispatch{ false };
+    bool enablePrologueScan{ false };
+    bool enableNtdllTextCrossCheck{ false };
+    bool enableSyscallProvenance{ false };
+    bool enableIndirectSyscalls{ false };
 };
 
 /**
@@ -86,10 +152,20 @@ struct IntegrityConfig
     bool protectRodataSection{ false };
     bool enableSectionEncryption{ false };
     double guardDensity{ 0.25 };
+    bool enableGuardNetwork{ false };
+    bool enableRepairingGuards{ false };
+    bool enablePeNormalization{ false };
+    bool enableVtableAuditing{ false };
+    bool enableCodeEntangledIntegrity{ false };
+    bool enableStackAuditing{ false };
+    bool enableVehCallerAudit{ false };
+    bool enableSingleStepProbe{ false };
+    bool enableDelayedTamperResponse{ false };
+    bool enableExternalTelemetry{ false };
 };
 
 /**
- * Configuration for OS-specific anti-debug, anti-dump, and import-hiding probes.
+ * Configuration for OS-specific anti-debug, anti-DBI, and environment attestation (REQ-ENV-01..02).
  */
 struct AntiDebugConfig
 {
@@ -98,6 +174,9 @@ struct AntiDebugConfig
     bool enableTimingCheck{ false };
     bool enableAntiDump{ false };
     bool enableImportHiding{ false };
+    bool enableDbiDetection{ false };
+    bool enterpriseToleranceMode{ true };
+    uint32_t tamperScoreThreshold{ 70 };
 };
 
 /**
@@ -122,6 +201,8 @@ struct EZPROTECTOR_API ProtectionPolicy
     bool enableDebugInfo{ false };
     ObfuscationConfig obfuscation{};
     VirtualizationConfig virtualization{};
+    MemoryHardeningConfig memory{};
+    ImportHardeningConfig imports{};
     IntegrityConfig integrity{};
     AntiDebugConfig antiDebug{};
     std::vector<SymbolProtectionRule> rules{};

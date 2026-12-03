@@ -56,6 +56,12 @@ class EZPROTECTOR_API DeterministicRng
     void fillBytes(std::span<uint8_t> out) noexcept;
 
     /**
+     * Generates a 64-bit seed from OS CSPRNG entropy (BCryptGenRandom on Windows,
+     * /dev/urandom / getrandom on Linux), falling back to std::random_device.
+     */
+    static uint64_t generateOsEntropySeed() noexcept;
+
+    /**
      * Derives an independent, deterministic child RNG for a named domain (e.g. function name or pass ID)
      * using FNV-1a 64-bit mixing with the current seed.
      */

@@ -19,6 +19,9 @@ class EZPROTECTOR_API WindowsPlatformBackend final : public IPlatformBackend
     PlatformCapabilities getCapabilities() const noexcept override;
     std::vector<AntiDebugCheckDesc> getAvailableAntiDebugChecks() const override;
     std::string describeStrategy() const override;
+    MemoryHardeningPlan getMemoryHardeningPlan(const ProtectionPolicy &policy) const noexcept override;
+    ImportHardeningPlan getImportHardeningPlan(const ProtectionPolicy &policy) const noexcept override;
+    std::vector<std::string> getLinkerHardeningFlags(const ProtectionPolicy &policy) const override;
 };
 
 } // namespace EzProtector

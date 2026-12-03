@@ -1,4 +1,5 @@
 #include "Target/LinuxPlatformBackend.h"
+#include "Core/ProtectionPolicy.h"
 #include <sstream>
 
 namespace EzProtector
@@ -60,6 +61,48 @@ std::string LinuxPlatformBackend::describeStrategy() const
         << ", memProtect=" << caps.memoryProtectApiName << ", initHook=" << caps.initHookSectionName
         << ", vault=" << caps.protectedVaultSectionName << ")";
     return oss.str();
+}
+
+MemoryHardeningPlan LinuxPlatformBackend::getMemoryHardeningPlan(const ProtectionPolicy &policy) const noexcept
+{
+    MemoryHardeningPlan plan{};
+    plan.useVehOrSignalPageCrypto =
+        !policy.memory.strictAcg && policy.memory.profile == MemoryProtectionProfile::OptInVehPageCrypto;
+    plan.useImageSelfRemap = false;
+    plan.useZeroResidentTraps = policy.memory.enableZeroResidentTraps;
+    plan.useDeadFunctionTraps = policy.memory.enableDeadFunctionTraps;
+    plan.stripHeadersAndSymbols = policy.memory.enableAntiDumpHygiene || policy.antiDebug.enableAntiDump;
+    plan.cetShadowStackCompatible = policy.obfuscation.enforceCetCompatibility;
+    plan.acgWxCompliant = policy.memory.strictAcg && !plan.useVehOrSignalPageCrypto;
+    plan.trapSectionName = ".eztrap";
+    return plan;
+}
+
+ImportHardeningPlan LinuxPlatformBackend::getImportHardeningPlan(const ProtectionPolicy &policy) const noexcept
+{
+    ImportHardeningPlan plan{};
+    plan.eliminateIatOrPlt = policy.imports.enableIatElimination || policy.antiDebug.enableImportHiding;
+    plan.useInVmApiDispatch = policy.imports.enableInVmApiDispatch;
+    plan.scanApiPrologues = policy.imports.enablePrologueScan;
+    plan.crossCheckNtdllText = false;
+    plan.enableSyscallProvenance = false;
+    plan.useIndirectSyscalls = policy.imports.enableIndirectSyscalls;
+    plan.preferStaticMuslLink = plan.eliminateIatOrPlt;
+    return plan;
+}
+
+std::vector<std::string> LinuxPlatformBackend::getLinkerHardeningFlags(const ProtectionPolicy &policy) const
+{
+    std::vector<std::string> flags{ "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack" };
+    if (policy.imports.enableIatElimination || policy.antiDebug.enableImportHiding)
+    {
+        flags.emplace_back("-static");
+    }
+    if (policy.memory.enableAntiDumpHygiene || policy.antiDebug.enableAntiDump)
+    {
+        flags.emplace_back("-s");
+    }
+    return flags;
 }
 
 } // namespace EzProtector
