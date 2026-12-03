@@ -315,7 +315,8 @@ bool CompilationPipeline::runPipeline()
         for (MirFunction *func : worklist)
         {
             MirWorkerScope workerScope(func, nullptr);
-            if (!runMiddleEndPasses(func, middleEndManager))
+            middleEndManager.setActiveFunction(func);
+            if (!runInputVerification(func, middleEndManager) || !runMiddleEndPasses(func, middleEndManager))
             {
                 writeTelemetryIfRequested();
                 return false;
@@ -382,6 +383,8 @@ bool CompilationPipeline::runPipeline()
         for (MirFunction *func : worklist)
         {
             MirWorkerScope workerScope(func, nullptr);
+            legalizationManager.setActiveFunction(func);
+            targetLoweringManager.setActiveFunction(func);
             if (!runLegalizationPasses(func, legalizationManager))
             {
                 writeTelemetryIfRequested();

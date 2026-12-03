@@ -96,7 +96,7 @@ ProtectionPassResult ControlFlowFlatteningPass::runOnMir(MirBuilderContext &mir,
         auto *scaled = opBuilder.buildVReg(i32Ty);
         auto *nextState = opBuilder.buildVReg(i32Ty);
         builder.build(MirInstructionOpCode::LOAD, srcRef, { curState, stateSlot });
-        builder.build(MirInstructionOpCode::MUL, srcRef, { scaled, curState, opBuilder.buildInt(i32Ty, FlexInt(uint64_t{ mulA }, 32)) });
+        builder.build(MirInstructionOpCode::IMUL, srcRef, { scaled, curState, opBuilder.buildInt(i32Ty, FlexInt(uint64_t{ mulA }, 32)) });
         builder.build(MirInstructionOpCode::ADD, srcRef, { nextState, scaled, opBuilder.buildInt(i32Ty, FlexInt(uint64_t{ addB }, 32)) });
         builder.build(MirInstructionOpCode::STORE, srcRef, { stateSlot, nextState });
 

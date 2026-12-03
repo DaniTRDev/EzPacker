@@ -85,6 +85,24 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
             }
         }
 
+        size_t fnInstCount = 0;
+        for (const auto *b : fn->getBlocks())
+        {
+            if (b)
+            {
+                fnInstCount += b->getInstrCount();
+            }
+        }
+        const auto ruleOpt = policy.resolveRuleForSymbol(fn->getName());
+        const bool forceVirt = ruleOpt && ruleOpt->virtualize;
+        if (fnInstCount > 512 && !forceVirt)
+        {
+            continue;
+        }
+        const size_t maxRewritesForFn = (fnInstCount > 64) ? 32 : std::numeric_limits<size_t>::max();
+        size_t fnRewrites = 0;
+
+        MirBuilderContext::setActiveFunction(fn);
         DeterministicRng fnRng = ctx.getRng().deriveSubRng(std::string(getId()) + ":" + std::string(fn->getName()));
 
         for (uint32_t round = 0; round < rounds; ++round)
@@ -108,6 +126,14 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
 
                 for (MirInstruction *inst : snapshot)
                 {
+                    if (fnRewrites >= maxRewritesForFn)
+                    {
+                        break;
+                    }
+                    if (fnInstCount > 64 && !fnRng.nextBool(0.25))
+                    {
+                        continue;
+                    }
                     auto *dst = inst->getOperand(0)->get<MirRegister>();
                     auto *a = inst->getOperand(1)->get<MirRegister>();
                     auto *b = inst->getOperand(2)->get<MirRegister>();
@@ -127,6 +153,10 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
                                                          "MBA round " + std::to_string(round + 1) });
                     }
 
+                    if (ty->getKind() != MirTypeKind::Integer || (bits != 32 && bits != 64))
+                    {
+                        continue;
+                    }
                     if (policy.obfuscation.enableNonLinearMba)
                     {
                         NonLinearMbaEngine::synthesizeBinary(
@@ -145,6 +175,7 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
                             rounds);
                         inst->eraseFromOwner();
                         ++rewrittenCount;
+                        ++fnRewrites;
                         continue;
                     }
 
@@ -248,6 +279,7 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
             }
         }
     }
+    MirBuilderContext::setActiveFunction(nullptr);
 
     result.modified = (rewrittenCount > 0);
     std::ostringstream oss;

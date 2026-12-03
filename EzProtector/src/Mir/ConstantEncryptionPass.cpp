@@ -37,6 +37,7 @@ ProtectionPassResult ConstantEncryptionPass::runOnMir(MirBuilderContext &mir, Pr
             }
         }
 
+        MirBuilderContext::setActiveFunction(fn);
         DeterministicRng fnRng = ctx.getRng().deriveSubRng(std::string(getId()) + ":" + std::string(fn->getName()));
 
         for (auto blkIt = fn->getBlocks().begin(); blkIt != fn->getBlocks().end(); ++blkIt)
@@ -82,7 +83,7 @@ ProtectionPassResult ConstantEncryptionPass::runOnMir(MirBuilderContext &mir, Pr
 
                 const uint64_t maskBits = (bits == 64) ? ~0ULL : 0xFFFFFFFFULL;
                 const uint64_t c = imm->getValue().getU64() & maskBits;
-                uint64_t k = fnRng.nextU64() & maskBits;
+                uint64_t k = fnRng.nextU64() & 0x7FFFFFFFULL & maskBits;
                 if (k == 0)
                 {
                     k = 0x5A5A5A5AULL & maskBits;
@@ -118,6 +119,7 @@ ProtectionPassResult ConstantEncryptionPass::runOnMir(MirBuilderContext &mir, Pr
             }
         }
     }
+    MirBuilderContext::setActiveFunction(nullptr);
 
     result.modified = (encryptedCount > 0);
     std::ostringstream oss;

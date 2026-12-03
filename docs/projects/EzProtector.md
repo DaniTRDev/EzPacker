@@ -19,7 +19,8 @@ flowchart TD
         Pipeline["Pipeline/\nProtectionPhase, IProtectionPass,\nProtectionPassRegistry, ProtectionPipeline"]
         Integrity["Integrity/\nIntegrityEngine (CRC32C, FNV-1a-64),\nIntegrityManifestPass, SectionEncryptionPass"]
         Virt["Virtualizer/\nVmOpcodeTable, VmBytecodeEngine,\nVirtualizationPlannerPass"]
-        MirPass["Mir/\nObfuscationPlannerPass, MbaSubstitutionPass,\nConstantEncryptionPass"]
+        MirPass["Mir/\nHotLoopExclusionPass, ObfuscationPlannerPass,\nNonLinearMbaEngine, MbaSubstitutionPass,\nConstantEncryptionPass, StringEncryptionPass,\nBiOpaquePredicatePass, SvpAntiDsePass,\nControlFlowFlatteningPass, InstructionMutationPass"]
+        TargetPass["Target/\nAntiDisassemblyPass (CET-safe)"]
     end
 
     EzProtector --> CLI["ez-protect (CLI Driver)"]
@@ -74,14 +75,25 @@ ez-protect --plan --profile maximum --seed 123456
 
 ---
 
-- **Freestanding C11 Static Runtime (`EzProtectorRuntime`)**: Portable, zero-libc static library (`libEzProtectorRuntime.a` / `EzProtectorRuntime.lib`, and self-protected `libEzProtectorRuntime_protected.a` / `EzProtectorRuntime_protected.lib`) ([EzProtectorRuntime.h](file:///E:/Repos/EzPacker/EzProtector/runtime/EzProtectorRuntime.h), [EzProtectorRuntime.c](file:///E:/Repos/EzPacker/EzProtector/runtime/EzProtectorRuntime.c)) providing `__ezprot_vm_execute`, `__ezprot_crc32c`, `__ezprot_fnv1a64`, `__ezprot_verify_region`, `__ezprot_apply_keystream`, `__ezprot_decrypt_string`, `__ezprot_wipe_buffer`, and `__ezprot_tamper_trap`. Embedded as a static library via `ez-ld --ezprot`.
+- **Cross-Platform Static & OS Runtime (`EzProtectorRuntime`)**:
+  - **Freestanding Core (`EzProtectorRuntime.h/.c`)**: Portable C11 library (`libEzProtectorRuntime.a` / `EzProtectorRuntime.lib` and self-protected `libEzProtectorRuntime_protected.a`) providing `__ezprot_vm_execute_fast` (32-bit register bytecode), `__ezprot_vm_execute_hardened` (with `EZPROT_OP_CHECK_INTEGRITY` code-entangled folding, `EZPROT_OP_CALL_NATIVE`, `EZPROT_OP_VM_NESTED_CALL`), `__ezprot_crc32c`, `__ezprot_fnv1a64`, `__ezprot_sha256`, `__ezprot_decrypt_string_poly`, `__ezprot_wipe_buffer`, and `__ezprot_tamper_trap`.
+  - **SDK & Platform Abstraction (`EzProtectorSdk.h`, `EzProtectorPlatform.h`)**: 16-variant polymorphic pointer/state encryption (`__ezprot_obf_store` / `__ezprot_obf_load`), `EZPROT_DECRYPT_ON_EXECUTE_BEGIN/END`, `EzProtAttestationReport` telemetry hooks, and injectable `EzProtPlatformOps` vtable for deterministic CI testing.
+  - **Windows OS Runtime (`runtime/win/`)**: `EzProtWinThunks.S` (GAS) / `EzProtWinThunks.asm` (MASM) CET-safe indirect syscall trampoline (`jmp r11` to `ntdll` `syscall; ret` gadget), `ProcessInstrumentationCallback` thunk (`jmp r10`), and register-wipe hard abort; `EzProtWinSyscall.c` (`ntdll`/`win32u` catalog & 4-verdict classifier); `EzProtWinImports.c` (`PEB.Ldr` FNV-64 resolver & 7-pattern prologue scanner); `EzProtWinMemory.c` (opt-in VEH SSE2 `_mm_sub_epi8` page crypto, `QueryWorkingSetEx` zero-resident traps, `PEB` entropy key); `EzProtWinIntegrity.c` (`RtlVirtualUnwind` stack audit & `0x23FF` spoofing gadget detection).
+  - **Linux OS Runtime (`runtime/linux/`)**: `EzProtLinuxThunks.S` (register-wipe hard abort), `EzProtLinuxImports.c` (7-pattern prologue scanner & `LD_PRELOAD` audit), `EzProtLinuxMemory.c` (`prctl(PR_SET_DUMPABLE, 0)`, `RLIMIT_CORE=0`, `mincore()` zero-resident traps, `getauxval(AT_RANDOM)` entropy key), `EzProtLinuxIntegrity.c` (`/proc/self/status` `TracerPid` & spoofing gadget detection).
+  - **Cross-Platform Integrity & Attestation**: `EzProtGuardNetwork.c` (interlocking guards, opt-in repairing guards, C++ vtable CRC, 4 KB sliding-window PE/ELF normalizer), `EzProtTamperResponse.c` (covert split-encoded taint state), `EzProtTelemetry.c`, and `EzProtEnvAttest.c` (enterprise-tolerant weighted risk scoring).
 
-## 4. Building & Testing
+## 4. Protected SQLite 3.54.1 Amalgamation Verification
+
+`ezc --hosted -O1 --ezprot-profile light` was verified against the full **SQLite 3.54.1** amalgamation (`sqlite3.c`, ~250k lines), linked against `EzProtectorRuntime` (`libEzProtectorRuntime.a`), and executed via both `tests/SqliteTestHarness/sqlite_harness_driver.c` and `build/sqlite/sqlite_rt_bench.c`:
+- **`sqlite_harness_prot_light`:** `[PASS] SQLite 3.54.1 (3054001, kw=147) | iters=100000 | sink=200000 | time=69.20 ms` (exit code 0)
+- **`rt_bench_ezc_prot_light`:** `SQLite 3.54.1 (3054001, kw=147) | iters=200000 | sink=400000 | time=116.26 ms` (`sqlite3_ezc_prot_light.o` = 2.2 MB, executable = 1.9 MB)
+
+## 5. Building & Testing
 
 ```bash
-# Build EzProtectorLib and ez-protect
-cmake --build <build-dir> --target EzProtector -j8
+# Build EzProtectorLib, ez-protect, and EzProtectorRuntime
+cmake --build <build-dir> --target EzProtector EzProtectorRuntime -j8
 
-# Run EzProtector GTest suite
-ctest --test-dir <build-dir> -R "T_ProtectionCore|T_PlatformBackends|T_ProtectionPipeline|T_IntegrityAndVirtualizer|T_MirObfuscation|T_VmBytecodeEngine" --output-on-failure
+# Run all 10 EzProtector GTest suites
+ctest --test-dir <build-dir> -R "T_Prot|T_Platform|T_Integrity|T_MirObf|T_VmBytecode|T_TieredVm|T_NonLinearMba|T_MemoryAndAntiHook" --output-on-failure
 ```

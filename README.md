@@ -34,6 +34,7 @@ All comprehensive documentation resides in the [`docs/`](docs/) directory:
 - **[EzTargets](docs/projects/EzTargets.md)** - Architecture backends, featuring the x86-64 target (with vector extensions) and native RISC-V 64-bit target (`riscv64` with float, Bitmanip `Zba`/`Zbb`/`Zbc`/`Zbs`, and 128/256-bit RVV 1.0 vector lowering).
 - **[EzLinker](docs/projects/EzLinker.md)** - System linker driver (`ez-ld`), automated toolchain detection, `EzMusl` hosted runtime linking, and SjLj exception runtime.
 - **[EzMusl](docs/projects/EzMusl.md)** - Vendored `musl` 1.2.5 C standard library integrated via `EzCMK` with Linux ELF64 and Windows Win32 abstractions.
+- **[EzProtector](docs/projects/EzProtector.md)** - Cross-platform MIR & binary protection engine (non-linear MBA, hardened CFF, bi-opaque predicates, SVP anti-DSE, tiered Fast/Hardened/Ultra VM, Windows/Linux memory hardening, indirect syscalls, and runtime integrity/anti-DBI).
 - **[web](web/)** - Full-stack Web Compiler Explorer and IDE powered by React, Vite, Monaco Editor, and Express.
 
 ---

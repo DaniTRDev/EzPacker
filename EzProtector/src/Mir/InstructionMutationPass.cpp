@@ -20,6 +20,20 @@ ProtectionPassResult InstructionMutationPass::runOnMir(MirBuilderContext &mir, P
         {
             continue;
         }
+        size_t fnInstCount = 0;
+        for (const auto *b : fn->getBlocks())
+        {
+            if (b)
+            {
+                fnInstCount += b->getInstrCount();
+            }
+        }
+        if (fnInstCount > 1024)
+        {
+            continue;
+        }
+        size_t fnMutated = 0;
+        MirBuilderContext::setActiveFunction(fn);
         DeterministicRng fnRng = ctx.getRng().deriveSubRng(std::string(getId()) + ":" + std::string(fn->getName()));
 
         for (MirBlock *blk : fn->getBlocks())
@@ -52,6 +66,10 @@ ProtectionPassResult InstructionMutationPass::runOnMir(MirBuilderContext &mir, P
             }
             for (MirInstruction *inst : snapshot)
             {
+                if (fnMutated >= 64)
+                {
+                    break;
+                }
                 const auto op = inst->getOpCode();
                 MirInstructionBuilder builder(&mir, inst, InsertionType::InsertBefore);
                 MirOperand *dst = inst->getOperand(0);
@@ -60,9 +78,11 @@ ProtectionPassResult InstructionMutationPass::runOnMir(MirBuilderContext &mir, P
                 builder.build(op, inst->getSourceRef(), { dst, rhs, lhs });
                 inst->eraseFromOwner();
                 ++mutatedCount;
+                ++fnMutated;
             }
         }
     }
+    MirBuilderContext::setActiveFunction(nullptr);
 
     return ProtectionPassResult::ok("Mutated " + std::to_string(mutatedCount) + " MIR instructions");
 }

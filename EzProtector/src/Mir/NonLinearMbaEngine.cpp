@@ -66,7 +66,9 @@ MirRegister *NonLinearMbaEngine::emitNonLinearZeroTerm(MirInstructionBuilder &bu
 {
     // (x & y) * (x | y) + (x & ~y) * (~x & y) - (x * y) == 0 (mod 2^w)
     const size_t bits = type->getTotalSizeInBits();
-    auto *allOnes = opBuilder.buildInt(type, FlexInt(maskForWidth(static_cast<uint32_t>(bits)), bits));
+    auto *allOnesImm = opBuilder.buildInt(type, FlexInt(maskForWidth(static_cast<uint32_t>(bits)), bits));
+    auto *allOnes = opBuilder.buildVReg(type);
+    builder.build(MirInstructionOpCode::MOV, srcRef, { allOnes, allOnesImm });
 
     auto *notX = opBuilder.buildVReg(type);
     auto *notY = opBuilder.buildVReg(type);
@@ -78,20 +80,20 @@ MirRegister *NonLinearMbaEngine::emitNonLinearZeroTerm(MirInstructionBuilder &bu
     auto *p1 = opBuilder.buildVReg(type);
     builder.build(MirInstructionOpCode::AND, srcRef, { xAndY, x, y });
     builder.build(MirInstructionOpCode::OR, srcRef, { xOrY, x, y });
-    builder.build(MirInstructionOpCode::MUL, srcRef, { p1, xAndY, xOrY });
+    builder.build(MirInstructionOpCode::IMUL, srcRef, { p1, xAndY, xOrY });
 
     auto *xAndNotY = opBuilder.buildVReg(type);
     auto *notXAndY = opBuilder.buildVReg(type);
     auto *p2 = opBuilder.buildVReg(type);
     builder.build(MirInstructionOpCode::AND, srcRef, { xAndNotY, x, notY });
     builder.build(MirInstructionOpCode::AND, srcRef, { notXAndY, notX, y });
-    builder.build(MirInstructionOpCode::MUL, srcRef, { p2, xAndNotY, notXAndY });
+    builder.build(MirInstructionOpCode::IMUL, srcRef, { p2, xAndNotY, notXAndY });
 
     auto *sum = opBuilder.buildVReg(type);
     auto *xy = opBuilder.buildVReg(type);
     auto *zero = opBuilder.buildVReg(type);
     builder.build(MirInstructionOpCode::ADD, srcRef, { sum, p1, p2 });
-    builder.build(MirInstructionOpCode::MUL, srcRef, { xy, x, y });
+    builder.build(MirInstructionOpCode::IMUL, srcRef, { xy, x, y });
     builder.build(MirInstructionOpCode::SUB, srcRef, { zero, sum, xy });
     return zero;
 }
@@ -119,15 +121,17 @@ void NonLinearMbaEngine::synthesizeBinary(MirInstructionBuilder &builder,
         auto *xr = opBuilder.buildVReg(type);
         auto *an = opBuilder.buildVReg(type);
         auto *mul2 = opBuilder.buildVReg(type);
-        auto *two = opBuilder.buildInt(type, FlexInt(uint64_t{ 2 }, bits));
+        auto *one = opBuilder.buildInt(type, FlexInt(uint64_t{ 1 }, bits));
         builder.build(MirInstructionOpCode::XOR, srcRef, { xr, lhs, rhs });
         builder.build(MirInstructionOpCode::AND, srcRef, { an, lhs, rhs });
-        builder.build(MirInstructionOpCode::MUL, srcRef, { mul2, an, two });
+        builder.build(MirInstructionOpCode::SHL, srcRef, { mul2, an, one });
         builder.build(MirInstructionOpCode::ADD, srcRef, { core, xr, mul2 });
     }
     else if (op == MirInstructionOpCode::SUB)
     {
-        auto *allOnes = opBuilder.buildInt(type, FlexInt(maskForWidth(static_cast<uint32_t>(bits)), bits));
+        auto *allOnesImm = opBuilder.buildInt(type, FlexInt(maskForWidth(static_cast<uint32_t>(bits)), bits));
+        auto *allOnes = opBuilder.buildVReg(type);
+        builder.build(MirInstructionOpCode::MOV, srcRef, { allOnes, allOnesImm });
         auto *notX = opBuilder.buildVReg(type);
         auto *notY = opBuilder.buildVReg(type);
         auto *t1 = opBuilder.buildVReg(type);
@@ -186,8 +190,10 @@ void NonLinearMbaEngine::synthesizeBinary(MirInstructionBuilder &builder,
         cur = next;
     }
 
-    const uint64_t cVal = rng.nextU64() & maskForWidth(static_cast<uint32_t>(bits));
-    auto *c = opBuilder.buildInt(type, FlexInt(cVal, bits));
+    const uint64_t cVal = rng.nextU64() & 0x7FFFFFFFULL & maskForWidth(static_cast<uint32_t>(bits));
+    auto *cImm = opBuilder.buildInt(type, FlexInt(cVal, bits));
+    auto *c = opBuilder.buildVReg(type);
+    builder.build(MirInstructionOpCode::MOV, srcRef, { c, cImm });
     auto *biased = opBuilder.buildVReg(type);
     builder.build(MirInstructionOpCode::ADD, srcRef, { biased, cur, c });
     builder.build(MirInstructionOpCode::SUB, srcRef, { dst, biased, c });

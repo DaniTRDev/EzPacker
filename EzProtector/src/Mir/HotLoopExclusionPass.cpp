@@ -57,6 +57,7 @@ ProtectionPassResult HotLoopExclusionPass::runOnMir(MirBuilderContext &mir, Prot
         }
 
         tags.push_back(std::move(tag));
+        cfaPass.reset();
     }
 
     return ProtectionPassResult::ok(
