@@ -43,13 +43,20 @@ TEST_F(EzProtectorTestSuite, BuiltinRegistrySchedulesTopologicalOrder)
     std::string err;
     ASSERT_TRUE(pipeline.buildSchedule(err)) << err;
     const auto &sched = pipeline.getScheduledPasses();
-    ASSERT_EQ(sched.size(), 6U);
-    EXPECT_EQ(sched[0]->getId(), "mir.obfuscation.planner");
-    EXPECT_EQ(sched[1]->getId(), "mir.mba");
-    EXPECT_EQ(sched[2]->getId(), "mir.const_encrypt");
-    EXPECT_EQ(sched[3]->getId(), "virtualizer.planner");
-    EXPECT_EQ(sched[4]->getId(), "integrity.manifest");
-    EXPECT_EQ(sched[5]->getId(), "section.encrypt");
+    ASSERT_EQ(sched.size(), 13U);
+    EXPECT_EQ(sched[0]->getId(), "mir.hot_loop_analyzer");
+    EXPECT_EQ(sched[1]->getId(), "mir.obfuscation.planner");
+    EXPECT_EQ(sched[2]->getId(), "mir.string_encrypt");
+    EXPECT_EQ(sched[3]->getId(), "mir.const_encrypt");
+    EXPECT_EQ(sched[4]->getId(), "mir.mba");
+    EXPECT_EQ(sched[5]->getId(), "mir.opaque");
+    EXPECT_EQ(sched[6]->getId(), "mir.svp");
+    EXPECT_EQ(sched[7]->getId(), "mir.cff");
+    EXPECT_EQ(sched[8]->getId(), "mir.inst_mutate");
+    EXPECT_EQ(sched[9]->getId(), "virtualizer.planner");
+    EXPECT_EQ(sched[10]->getId(), "section.anti_disasm");
+    EXPECT_EQ(sched[11]->getId(), "integrity.manifest");
+    EXPECT_EQ(sched[12]->getId(), "section.encrypt");
 }
 
 TEST_F(EzProtectorTestSuite, DetectsMissingDependencyAndCycles)

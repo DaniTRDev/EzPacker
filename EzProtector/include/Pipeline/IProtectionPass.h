@@ -20,6 +20,15 @@ struct ProtectionPassResult
     bool modified{ false };
     bool succeeded{ true };
     std::string summary;
+
+    static ProtectionPassResult ok(std::string msg, bool mod = false)
+    {
+        return ProtectionPassResult{ true, mod, true, std::move(msg) };
+    }
+    static ProtectionPassResult fail(std::string msg)
+    {
+        return ProtectionPassResult{ true, false, false, std::move(msg) };
+    }
 };
 
 /**

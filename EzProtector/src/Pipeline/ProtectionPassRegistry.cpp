@@ -1,9 +1,16 @@
 #include "Pipeline/ProtectionPassRegistry.h"
 #include "Integrity/IntegrityEngine.h"
 #include "Integrity/SectionEncryptionPass.h"
+#include "Mir/BiOpaquePredicatePass.h"
 #include "Mir/ConstantEncryptionPass.h"
+#include "Mir/ControlFlowFlatteningPass.h"
+#include "Mir/HotLoopExclusionPass.h"
+#include "Mir/InstructionMutationPass.h"
 #include "Mir/MbaSubstitutionPass.h"
 #include "Mir/ObfuscationPlannerPass.h"
+#include "Mir/StringEncryptionPass.h"
+#include "Mir/SvpAntiDsePass.h"
+#include "Target/AntiDisassemblyPass.h"
 #include "Virtualizer/VirtualizationPlannerPass.h"
 #include <algorithm>
 
@@ -21,10 +28,17 @@ void ProtectionPassRegistry::registerPass(std::string id, PassFactory factory)
 
 void ProtectionPassRegistry::registerBuiltinPasses()
 {
+    registerPass("mir.hot_loop_analyzer", []() { return std::make_unique<HotLoopExclusionPass>(); });
     registerPass("mir.obfuscation.planner", []() { return std::make_unique<ObfuscationPlannerPass>(); });
-    registerPass("mir.mba", []() { return std::make_unique<MbaSubstitutionPass>(); });
+    registerPass("mir.string_encrypt", []() { return std::make_unique<StringEncryptionPass>(); });
     registerPass("mir.const_encrypt", []() { return std::make_unique<ConstantEncryptionPass>(); });
+    registerPass("mir.mba", []() { return std::make_unique<MbaSubstitutionPass>(); });
+    registerPass("mir.opaque", []() { return std::make_unique<BiOpaquePredicatePass>(); });
+    registerPass("mir.svp", []() { return std::make_unique<SvpAntiDsePass>(); });
+    registerPass("mir.cff", []() { return std::make_unique<ControlFlowFlatteningPass>(); });
+    registerPass("mir.inst_mutate", []() { return std::make_unique<InstructionMutationPass>(); });
     registerPass("virtualizer.planner", []() { return std::make_unique<VirtualizationPlannerPass>(); });
+    registerPass("section.anti_disasm", []() { return std::make_unique<AntiDisassemblyPass>(); });
     registerPass("integrity.manifest", []() { return std::make_unique<IntegrityManifestPass>(); });
     registerPass("section.encrypt", []() { return std::make_unique<SectionEncryptionPass>(); });
 }

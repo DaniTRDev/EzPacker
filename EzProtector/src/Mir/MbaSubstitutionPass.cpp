@@ -1,4 +1,5 @@
 #include "Mir/MbaSubstitutionPass.h"
+#include "Mir/NonLinearMbaEngine.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Function/MirFunction.h"
@@ -124,6 +125,27 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
                                                          std::string(blk->getName()),
                                                          inst->getOpCodeName(),
                                                          "MBA round " + std::to_string(round + 1) });
+                    }
+
+                    if (policy.obfuscation.enableNonLinearMba)
+                    {
+                        NonLinearMbaEngine::synthesizeBinary(
+                            builder,
+                            opBuilder,
+                            static_cast<uint32_t>(op),
+                            dst,
+                            a,
+                            b,
+                            ty,
+                            mir.getTypeTable(),
+                            srcRef,
+                            fnRng,
+                            policy.obfuscation.mbaPolyDegree >= 2,
+                            policy.obfuscation.enableMixedWidthMba,
+                            rounds);
+                        inst->eraseFromOwner();
+                        ++rewrittenCount;
+                        continue;
                     }
 
                     if (op == MirInstructionOpCode::ADD)
