@@ -7,7 +7,7 @@
 /**
  * This class is not thread-safe, each instance of DiagnosticBuilder must be used by 1 single thread.
  */
-class DiagnosticBuilder
+class EZ_CORE_API DiagnosticBuilder
 {
   public:
     // Delete copy operations to avoid duplicate error emissions

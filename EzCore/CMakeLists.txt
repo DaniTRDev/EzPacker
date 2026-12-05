@@ -43,6 +43,9 @@ EzCMK_ConfigureLib(NAME "EzCore"
 )
 
 target_compile_definitions(EzCore PRIVATE EZCORE_EXPORTS)
+if (MINGW)
+    target_link_options(EzCore PRIVATE -Wl,--export-all-symbols)
+endif ()
 
 if (EZPACKER_BUILD_TESTS)
     message(STATUS "Building tests for EzCore")
