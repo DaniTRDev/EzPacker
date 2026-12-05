@@ -1,4 +1,5 @@
 #include "EzProtectorRuntime.h"
+#include <stdlib.h>
 
 /* =========================================================================
  * Deterministic PRNG (SplitMix64 + Xoshiro256**) matching DeterministicRng
@@ -218,8 +219,7 @@ EzProtVmExecResult __ezprot_vm_execute(const EzProtVmModule *mod, const uint64_t
     res.status = EZPROT_OK;
     res.fault_pc = 0;
 
-    if (!mod || !mod->bytecode || !mod->decode_table || mod->bytecode_len == 0 || mod->bytecode_len > 4096U ||
-        mod->local_slot_count > 64U || arg_count < mod->param_count)
+    if (!mod || !mod->bytecode || !mod->decode_table || mod->bytecode_len == 0 || arg_count < mod->param_count)
     {
         res.status = EZPROT_ERR_INVALID_ARG;
         return res;
@@ -231,15 +231,37 @@ EzProtVmExecResult __ezprot_vm_execute(const EzProtVmModule *mod, const uint64_t
         return res;
     }
 
-    uint8_t code[4096];
+    uint8_t stack_code[4096];
+    uint8_t *code = stack_code;
+    if (mod->bytecode_len > sizeof(stack_code))
+    {
+        code = (uint8_t *)malloc(mod->bytecode_len);
+        if (!code)
+        {
+            res.status = EZPROT_ERR_INVALID_ARG;
+            return res;
+        }
+    }
     for (size_t i = 0; i < mod->bytecode_len; ++i)
     {
         code[i] = mod->bytecode[i];
     }
     __ezprot_apply_keystream(code, mod->bytecode_len, mod->rolling_key_seed);
 
-    uint64_t locals[64];
-    for (size_t i = 0; i < 64; ++i)
+    uint64_t stack_locals[64];
+    size_t local_cap = mod->local_slot_count > 64U ? mod->local_slot_count : 64U;
+    uint64_t *locals = stack_locals;
+    if (local_cap > 64U)
+    {
+        locals = (uint64_t *)calloc(local_cap, sizeof(uint64_t));
+        if (!locals)
+        {
+            if (code != stack_code) free(code);
+            res.status = EZPROT_ERR_INVALID_ARG;
+            return res;
+        }
+    }
+    for (size_t i = 0; i < local_cap; ++i)
     {
         locals[i] = (i < mod->param_count && args) ? args[i] : 0ULL;
     }
@@ -939,4 +961,67 @@ void __ezprot_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32])
         out_digest[i * 4 + 2] = (uint8_t)((h[i] >> 8) & 0xFFU);
         out_digest[i * 4 + 3] = (uint8_t)(h[i] & 0xFFU);
     }
+}
+
+void __ezprot_decrypt_string_inplace(uint8_t *buf, size_t len, uint64_t seed, uint8_t cipher_id, uint8_t *decrypted_flag)
+{
+    if (!buf || !decrypted_flag || *decrypted_flag != 0 || len == 0)
+    {
+        return;
+    }
+
+    uint64_t state = seed;
+    for (size_t i = 0; i < len; ++i)
+    {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        const uint8_t k = (uint8_t)((state >> ((i & 7U) * 8U)) & 0xFFU);
+        switch (cipher_id & 3U)
+        {
+        case 0:
+            buf[i] = (uint8_t)(buf[i] ^ k);
+            break;
+        case 1:
+            buf[i] = (uint8_t)(buf[i] - k);
+            break;
+        case 2:
+            buf[i] = (uint8_t)(((uint8_t)(buf[i] - (uint8_t)(i * 13U))) ^ k);
+            break;
+        default:
+        {
+            const uint8_t t = (uint8_t)(buf[i] ^ k);
+            buf[i] = (uint8_t)((t >> 3) | (t << 5));
+            break;
+        }
+        }
+    }
+    *decrypted_flag = 1;
+}
+
+uint64_t __ezprot_vm_invoke(const uint8_t *bytecode,
+                            size_t bytecode_len,
+                            uint64_t rolling_key_seed,
+                            uint32_t expected_crc32c,
+                            uint32_t param_count,
+                            uint32_t local_slot_count,
+                            const uint8_t *decode_table,
+                            const uint64_t *args,
+                            size_t arg_count)
+{
+    EzProtVmModule mod;
+    mod.bytecode = bytecode;
+    mod.bytecode_len = bytecode_len;
+    mod.rolling_key_seed = rolling_key_seed;
+    mod.expected_crc32c = expected_crc32c;
+    mod.param_count = param_count;
+    mod.local_slot_count = local_slot_count;
+    mod.decode_table = decode_table;
+    mod.native_targets = NULL;
+    mod.native_target_count = 0;
+    mod.nested_modules = NULL;
+    mod.nested_module_count = 0;
+
+    const EzProtVmExecResult res = __ezprot_vm_execute(&mod, args, arg_count);
+    return res.value;
 }

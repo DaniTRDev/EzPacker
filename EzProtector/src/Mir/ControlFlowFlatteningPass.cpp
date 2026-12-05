@@ -82,7 +82,7 @@ ProtectionPassResult ControlFlowFlatteningPass::runOnMir(MirBuilderContext &mir,
         SourceReference *srcRef = first->getSourceRef();
         MirTypeTable *tt = mir.getTypeTable();
         MirType *i32Ty = tt->i32();
-        MirType *ptrTy = tt->i64();
+        MirType *ptrTy = tt->getPtr(i32Ty);
 
         const uint32_t initState = fnRng.nextU32() | 1U;
         const uint32_t mulA = fnRng.nextU32() | 1U;
@@ -96,7 +96,9 @@ ProtectionPassResult ControlFlowFlatteningPass::runOnMir(MirBuilderContext &mir,
         auto *scaled = opBuilder.buildVReg(i32Ty);
         auto *nextState = opBuilder.buildVReg(i32Ty);
         builder.build(MirInstructionOpCode::LOAD, srcRef, { curState, stateSlot });
-        builder.build(MirInstructionOpCode::IMUL, srcRef, { scaled, curState, opBuilder.buildInt(i32Ty, FlexInt(uint64_t{ mulA }, 32)) });
+        auto *mulReg = opBuilder.buildVReg(i32Ty);
+        builder.build(MirInstructionOpCode::MOV, srcRef, { mulReg, opBuilder.buildInt(i32Ty, FlexInt(uint64_t{ mulA }, 32)) });
+        builder.build(MirInstructionOpCode::IMUL, srcRef, { scaled, curState, mulReg });
         builder.build(MirInstructionOpCode::ADD, srcRef, { nextState, scaled, opBuilder.buildInt(i32Ty, FlexInt(uint64_t{ addB }, 32)) });
         builder.build(MirInstructionOpCode::STORE, srcRef, { stateSlot, nextState });
 

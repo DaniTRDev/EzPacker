@@ -46,7 +46,7 @@ ProtectionPassResult SvpAntiDsePass::runOnMir(MirBuilderContext &mir, Protection
         SourceReference *srcRef = first->getSourceRef();
         MirTypeTable *tt = mir.getTypeTable();
         MirType *i64Ty = tt->i64();
-        MirType *ptrTy = tt->i64();
+        MirType *ptrTy = tt->getPtr(i64Ty);
 
         auto *param64 = opBuilder.buildVReg(i64Ty);
         builder.build(MirInstructionOpCode::MOV, srcRef, { param64, opBuilder.buildInt(i64Ty, FlexInt(uint64_t{ 0x123456789ABCDEF0ULL }, 64)) });

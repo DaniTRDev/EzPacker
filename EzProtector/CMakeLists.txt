@@ -90,8 +90,9 @@ set(EZPROTECTOR_RUNTIME_SOURCES
         "runtime/EzProtEnvAttest.c"
 )
 
+set(EZPROTECTOR_PLATFORM_SOURCES)
 if(WIN32)
-    list(APPEND EZPROTECTOR_RUNTIME_SOURCES
+    list(APPEND EZPROTECTOR_PLATFORM_SOURCES
             "runtime/win/EzProtWinSyscall.c"
             "runtime/win/EzProtWinImports.c"
             "runtime/win/EzProtWinMemory.c"
@@ -99,14 +100,14 @@ if(WIN32)
     )
     if(MSVC)
         enable_language(ASM_MASM)
-        list(APPEND EZPROTECTOR_RUNTIME_SOURCES "runtime/win/EzProtWinThunks.asm")
+        list(APPEND EZPROTECTOR_PLATFORM_SOURCES "runtime/win/EzProtWinThunks.asm")
     else()
         enable_language(ASM)
-        list(APPEND EZPROTECTOR_RUNTIME_SOURCES "runtime/win/EzProtWinThunks.S")
+        list(APPEND EZPROTECTOR_PLATFORM_SOURCES "runtime/win/EzProtWinThunks.S")
     endif()
 elseif(UNIX AND NOT APPLE)
     enable_language(ASM)
-    list(APPEND EZPROTECTOR_RUNTIME_SOURCES
+    list(APPEND EZPROTECTOR_PLATFORM_SOURCES
             "runtime/linux/EzProtLinuxImports.c"
             "runtime/linux/EzProtLinuxMemory.c"
             "runtime/linux/EzProtLinuxIntegrity.c"
@@ -114,10 +115,36 @@ elseif(UNIX AND NOT APPLE)
     )
 endif()
 
+list(APPEND EZPROTECTOR_RUNTIME_SOURCES ${EZPROTECTOR_PLATFORM_SOURCES})
+
 add_library(EzProtectorRuntime STATIC ${EZPROTECTOR_RUNTIME_SOURCES})
 target_include_directories(EzProtectorRuntime PUBLIC "runtime")
 if(WIN32)
     target_link_libraries(EzProtectorRuntime PUBLIC psapi)
 endif()
 
-add_custom_target(EzProtector DEPENDS ez-protect EzProtectorRuntime)
+add_library(EzProtectorPlatformSupport STATIC ${EZPROTECTOR_PLATFORM_SOURCES})
+target_include_directories(EzProtectorPlatformSupport PUBLIC "runtime")
+set_target_properties(EzProtectorPlatformSupport PROPERTIES
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/runtime/ezprotector"
+)
+if(WIN32)
+    target_link_libraries(EzProtectorPlatformSupport PUBLIC psapi)
+endif()
+
+add_custom_target(EzProtectorRuntimeStage ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/runtime/ezprotector"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtectorRuntime.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtectorRuntime.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtectorPlatform.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtectorSdk.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtGuardNetwork.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtTamperResponse.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtTelemetry.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/EzProtEnvAttest.c"
+                "${CMAKE_BINARY_DIR}/bin/runtime/ezprotector/"
+        COMMENT "Staging EzProtector runtime C sources to ${CMAKE_BINARY_DIR}/bin/runtime/ezprotector"
+)
+
+add_custom_target(EzProtector DEPENDS ez-protect EzProtectorRuntime EzProtectorPlatformSupport EzProtectorRuntimeStage)
