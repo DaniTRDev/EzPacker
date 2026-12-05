@@ -4,17 +4,21 @@
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionStackFrame.h"
 #include "Operand/MirRegisterClass.h"
+#include "Type/MirType.h"
+#include <algorithm>
 
 /**
  * Initializes the lowering state and seeds the usable register pool with the calling convention's
  * caller-saved registers, grouped by register class. Falls back to the default resource when no
  * builder context is supplied.
  */
-CallLoweringState::CallLoweringState(CallingConvDesc *cc, MirBuilderContext *ctx, MirFunction *func) :
+CallLoweringState::CallLoweringState(CallingConvDesc *cc, MirBuilderContext *ctx, MirFunction *func, bool isOutgoingCall) :
     m_callingConv(cc), m_func(func), m_ctx(ctx),
     m_bankCursors(ctx ? ctx->getGlobalAllocator() : std::pmr::get_default_resource()),
     m_allocatedRegs(ctx ? ctx->getGlobalAllocator() : std::pmr::get_default_resource()),
-    m_usableRegs(ctx ? ctx->getGlobalAllocator() : std::pmr::get_default_resource())
+    m_usableRegs(ctx ? ctx->getGlobalAllocator() : std::pmr::get_default_resource()),
+    m_isOutgoingCall(isOutgoingCall),
+    m_outgoingStackOffset(cc ? cc->getShadowSpaceSize() : 0)
 {
     if (cc)
     {
@@ -60,7 +64,26 @@ bool CallLoweringState::allocate(MirRegisterClass *_class, MirRegisterRef &outRe
  */
 StackFrameObject *CallLoweringState::allocateStack(MirType *type) const
 {
-    return m_func->getStackFrame()->createStackParam(type);
+    if (!m_isOutgoingCall)
+    {
+        return m_func->getStackFrame()->createStackParam(type);
+    }
+
+    size_t objSize = std::max<size_t>(8, (type->getTotalSizeInBits() + 7) / 8);
+    size_t objAlign = std::max<size_t>(8, (type->getMaxAlignmentInBits() + 7) / 8);
+    m_outgoingStackOffset = (m_outgoingStackOffset + objAlign - 1) & ~(objAlign - 1);
+    StackFrameObject *obj = m_func->getStackFrame()->create(
+            static_cast<int64_t>(m_outgoingStackOffset), type, StackFrameObjectSource::OutgoingArg);
+    m_outgoingStackOffset += (objSize + 7) & ~size_t(7);
+
+    if (MirFunctionAnalysisData *ad = m_func->getAnalysisData())
+    {
+        if (m_outgoingStackOffset > ad->m_maxOutgoingArgBytes)
+        {
+            ad->m_maxOutgoingArgBytes = m_outgoingStackOffset;
+        }
+    }
+    return obj;
 }
 
 /**

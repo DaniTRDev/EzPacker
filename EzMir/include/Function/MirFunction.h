@@ -25,6 +25,12 @@ struct MirFunctionAnalysisData
 {
     bool m_hasCalls{ false };         ///< Set by AbiLowererPass when the function contains call instructions.
     bool m_hasDynamicAllocs{ false }; ///< Set by RegisterAllocator or FrameLowererPass for dynamic stack allocations.
+    bool m_isVariadic{ false };       ///< True if function accepts variadic arguments.
+    size_t m_vaAreaStackObjId{ static_cast<size_t>(-1) }; ///< StackFrameObject ID for chibicc's 136-byte `__va_area__`.
+    uint32_t m_vaFixedGpCount{ 0 };   ///< Number of fixed GP arg registers consumed before `...`.
+    uint32_t m_vaFixedFpCount{ 0 };   ///< Number of fixed FP arg registers consumed before `...`.
+    size_t m_vaOverflowOffset{ 16 };  ///< Byte offset from FP (`rbp`) to first variadic stack arg.
+    size_t m_maxOutgoingArgBytes{ 0 }; ///< Maximum bytes required for outgoing stack arguments across calls in this function.
 
     size_t m_calleeSavedAreaSize = 0; ///< Total size (in bytes) occupied by pushed callee-saved registers (set by FrameLowererPass).
     size_t m_totalFrameSize = 0;      ///< Total aligned stack payload size allocated during the prologue (set by FrameLowererPass).
