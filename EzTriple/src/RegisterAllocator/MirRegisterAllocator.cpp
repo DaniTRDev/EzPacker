@@ -248,6 +248,42 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                                 });
                     }
                 }
+                if (cc && !uses.empty())
+                {
+                    std::string_view ccName(cc->getName());
+                    if (ccName == "SysV_AMD64" || ccName == "Win64")
+                    {
+                        const auto &callerSaved = cc->getAllCallerSavedRegs();
+                        for (const MirRegisterRef &useRegRef : uses)
+                        {
+                            if (!useRegRef.isVirtual())
+                            {
+                                continue;
+                            }
+                            auto *useBank = useRegRef.getClass() ? useRegRef.getClass()->getBank() : nullptr;
+                            uint32_t useId = addNode(useRegRef, ctx);
+                            for (const auto &csReg : callerSaved)
+                            {
+                                const size_t hwId = csReg.getId();
+                                // Exclude x86-64 ABI argument/return registers (rax=0, rcx=1, rdx=2, rsi=6, rdi=7, r8=8, r9=9)
+                                // so indirect calls (CALL *%reg) and their spill reloads use r10/r11 or callee-saved regs.
+                                if (hwId != 0 && hwId != 1 && hwId != 2 && hwId != 6 && hwId != 7 && hwId != 8 && hwId != 9)
+                                {
+                                    continue;
+                                }
+                                auto *csBank = csReg.getClass() ? csReg.getClass()->getBank() : nullptr;
+                                if (!useBank || !csBank || useBank == csBank)
+                                {
+                                    uint32_t csId = addNode(csReg, ctx);
+                                    if (csId != useId)
+                                    {
+                                        ctx->addEdge(csId, useId);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Add nodes and interference edges for DEFs
@@ -285,6 +321,20 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                         uint32_t srcId = addNode(srcReg, ctx);
                         ctx->addEdge(defId, srcId);
                     }
+                    else if (inst->getOperand(i) && inst->getOperand(i)->isOfType<MirMemory>())
+                    {
+                        MirMemory *mem = inst->getOperand(i)->get<MirMemory>();
+                        if (mem->hasBaseReg() && mem->getBase())
+                        {
+                            uint32_t baseId = addNode(mem->getBase()->getRef(), ctx);
+                            ctx->addEdge(defId, baseId);
+                        }
+                        if (mem->hasIndexReg() && mem->getIndex())
+                        {
+                            uint32_t idxId = addNode(mem->getIndex()->getRef(), ctx);
+                            ctx->addEdge(defId, idxId);
+                        }
+                    }
                 }
             }
 
@@ -304,6 +354,40 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                 uint32_t useId = addNode(useRegRef, ctx);
                 live.resize(s.m_adjCapacity);
                 live.set(useId);
+            }
+
+            if (isCall && cc)
+            {
+                std::string_view ccName(cc->getName());
+                if (ccName == "Win64" || ccName == "SysV_AMD64")
+                {
+                    const auto &callerSaved = cc->getAllCallerSavedRegs();
+                    for (const auto &csReg : callerSaved)
+                    {
+                        const size_t hwId = csReg.getId();
+                        const bool isGpr = csReg.getClass() &&
+                                           std::string_view(csReg.getClass()->getName()).starts_with("GPR");
+                        bool isArgReg = false;
+                        if (ccName == "Win64")
+                        {
+                            isArgReg = isGpr ? (hwId == 1 || hwId == 2 || hwId == 8 || hwId == 9)
+                                             : (hwId <= 3);
+                        }
+                        else // SysV_AMD64
+                        {
+                            isArgReg = isGpr ? (hwId == 0 || hwId == 1 || hwId == 2 ||
+                                                hwId == 6 || hwId == 7 || hwId == 8 || hwId == 9)
+                                             : (hwId <= 7);
+                        }
+                        if (!isArgReg)
+                        {
+                            continue;
+                        }
+                        uint32_t argId = addNode(csReg, ctx);
+                        live.resize(s.m_adjCapacity);
+                        live.set(argId);
+                    }
+                }
             }
         }
     }
@@ -456,6 +540,23 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
             if (ctx->hasEdgeNodes(u, v))
             {
                 continue;
+            }
+
+            if (uRef.isPhysical())
+            {
+                bool aliasesInterferingPhys = false;
+                for (uint32_t t : s.m_adjList[v])
+                {
+                    if (isSamePhysReg(s.m_idToReg[t], uRef))
+                    {
+                        aliasesInterferingPhys = true;
+                        break;
+                    }
+                }
+                if (aliasesInterferingPhys)
+                {
+                    continue;
+                }
             }
 
             bool canCoalesce = false;
