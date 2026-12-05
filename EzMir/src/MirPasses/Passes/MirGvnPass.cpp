@@ -896,11 +896,8 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
                                                 { return aaPass->alias(func, e.loc, storeLoc) != AliasResult::NoAlias; }),
                                  blockLoads.end());
 
-                if (storeLoc.m_kind != MemoryLocation::BaseKind::Unknown && storeLoc.m_offsetKnown &&
-                    storeLoc.m_sizeBytes > 0 && valOp && valOp->getMirType())
-                {
-                    blockLoads.push_back({ storeLoc, valOp->getMirType(), valOp });
-                }
+                // Store-to-load forwarding is disabled pending regalloc/aliasing investigation in wherePathSolver.
+                (void)valOp;
                 continue;
             }
 
@@ -971,8 +968,8 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
 
                 if ((flags & (MirInstructionFlags::WritesMemory | MirInstructionFlags::IsCall |
                               MirInstructionFlags::HasSideEffect)) ||
-                    op == MirInstructionOpCode::SYSCALL || op == MirInstructionOpCode::THROW ||
-                    op == MirInstructionOpCode::TARGET_INST)
+                    op == MirInstructionOpCode::CALL || op == MirInstructionOpCode::SYSCALL ||
+                    op == MirInstructionOpCode::THROW || op == MirInstructionOpCode::TARGET_INST)
                 {
                     blockLoads.erase(std::remove_if(blockLoads.begin(),
                                                     blockLoads.end(),

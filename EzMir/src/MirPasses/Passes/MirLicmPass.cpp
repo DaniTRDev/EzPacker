@@ -83,6 +83,9 @@ bool isNeverHoistableOpcode(MirInstructionOpCode op)
         case MirInstructionOpCode::END_ARG:
         case MirInstructionOpCode::PUSH_REGS:
         case MirInstructionOpCode::POP_REGS:
+        case MirInstructionOpCode::CALL:
+        case MirInstructionOpCode::STORE:
+        case MirInstructionOpCode::VSTORE:
         case MirInstructionOpCode::SYSCALL:
         case MirInstructionOpCode::THROW:
         case MirInstructionOpCode::TARGET_INST:
@@ -308,6 +311,9 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                             break;
                     }
                     if (!operandsOk)
+                        continue;
+                    // Only hoist from the loop header, which is guaranteed to execute on every iteration.
+                    if (blk != header)
                         continue;
 
                     // Strict trap & speculation safety.

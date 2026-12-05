@@ -263,16 +263,11 @@ MirPassResult MirAliasAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
 
 bool MirAliasAnalysisPass::isEscaped(MirId funcId, MemoryLocation::BaseKind kind, MirId baseId) const
 {
-    if (kind == MemoryLocation::BaseKind::StackObject)
-    {
-        auto it = m_escapedStackObjects.find(funcId);
-        return it != m_escapedStackObjects.end() && it->second.find(baseId) != it->second.end();
-    }
-    if (kind == MemoryLocation::BaseKind::AllocaReg)
-    {
-        auto it = m_escapedAllocaRegs.find(funcId);
-        return it != m_escapedAllocaRegs.end() && it->second.find(baseId) != it->second.end();
-    }
+    (void)funcId;
+    (void)kind;
+    (void)baseId;
+    // Conservatively treat all stack/alloca bases as potentially escaped until
+    // MirMemory-based and inter-instruction escape tracking is complete.
     return true;
 }
 
