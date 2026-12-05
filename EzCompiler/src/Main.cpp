@@ -4,11 +4,13 @@
 #include "FrontendAdapter.h"
 #include "CompilationPipeline.h"
 #include "EmissionEngine.h"
+#include "ProtectorRuntimeBuilder.h"
 #include "CliExitCode.h"
 #include "EzTargetsX86_64Registration.h"
 #include "EzTargetsRiscV64Registration.h"
 
 #include <exception>
+#include <filesystem>
 #include <iostream>
 
 namespace
@@ -79,11 +81,38 @@ int runCompiler(int argc, char **argv)
         return EzCli::kSuccess;
     }
 
-    // Default: emit object file
-    EzCompiler::EmissionEngine emitter(ctx);
-    if (!emitter.emitModule(*ctx.getBuilderContext(), options.outputFilePath))
+    const bool ezprotActive = options.ezprotDebug || !options.ezprotProfile.empty();
+    if (ezprotActive)
     {
-        return EzCli::kError;
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path tempDir = fs::temp_directory_path(ec) / ("ezc_prot_" + std::to_string(std::hash<std::string>{}(options.outputFilePath)));
+        fs::create_directories(tempDir, ec);
+        const std::string userObjPath = (tempDir / "user_unit.o").string();
+
+        EzCompiler::EmissionEngine emitter(ctx);
+        if (!emitter.emitModule(*ctx.getBuilderContext(), userObjPath))
+        {
+            fs::remove_all(tempDir, ec);
+            return EzCli::kError;
+        }
+
+        const bool linked = EzCompiler::ProtectorRuntimeBuilder::compileProtectAndLink(
+                options, argc > 0 && argv[0] ? argv[0] : "", userObjPath, tempDir.string());
+        fs::remove_all(tempDir, ec);
+        if (!linked)
+        {
+            return EzCli::kError;
+        }
+    }
+    else
+    {
+        // Default: emit object file
+        EzCompiler::EmissionEngine emitter(ctx);
+        if (!emitter.emitModule(*ctx.getBuilderContext(), options.outputFilePath))
+        {
+            return EzCli::kError;
+        }
     }
 
     pipeline.writeTelemetryIfRequested();

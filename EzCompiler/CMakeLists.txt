@@ -8,6 +8,7 @@ set(EZCOMPILER_LIB_FILES_LIST
         "include/CompilationPipeline.h"
         "include/EmissionEngine.h"
         "include/PipelineTelemetry.h"
+        "include/ProtectorRuntimeBuilder.h"
         "include/CFrontend/ChibiccWrapper.h"
         "include/CFrontend/CFrontendTypeMapper.h"
         "include/CFrontend/CFrontendFunctionLowerer.h"
@@ -21,6 +22,7 @@ set(EZCOMPILER_LIB_FILES_LIST
         "src/CompilationPipeline.cpp"
         "src/EmissionEngine.cpp"
         "src/PipelineTelemetry.cpp"
+        "src/ProtectorRuntimeBuilder.cpp"
         "src/CFrontend/ChibiccWrapper.cpp"
         "src/CFrontend/CFrontendTypeMapper.cpp"
         "src/CFrontend/CFrontendFunctionLowerer.cpp"
@@ -49,6 +51,7 @@ target_compile_definitions(EzCompilerLib PRIVATE
     EZPACKER_FREESTANDING_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/include/freestanding"
     EZPACKER_MUSL_INCLUDE_DIR="${EZPACKER_TARGET_BIN_DIR}/include/musl"
     EZPACKER_MUSL_COMPAT_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/EzMusl/compat_include"
+    EZPROTECTOR_RUNTIME_SOURCE_DIR="${CMAKE_SOURCE_DIR}/EzProtector/runtime"
 )
 
 file(MAKE_DIRECTORY "${EZPACKER_TARGET_BIN_DIR}/include/freestanding")
