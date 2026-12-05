@@ -488,6 +488,15 @@ bool CFrontendAdapter::lowerAstToMir(DriverContext &ctx,
             const Token *gTok = getObjDeclToken(obj);
             SourceReference *gSrcRef = debugCtx.createSourceRefFromToken(ctx, gTok);
             MirGlobalVar *gv = gb.build(linkage, gType, std::pmr::string(obj->name, outMirCtx.getGlobalAllocator()), gSrcRef);
+            for (Relocation *rel = obj->rel; rel; rel = rel->next)
+            {
+                if (rel->label && *rel->label)
+                {
+                    gv->addRelocation(static_cast<size_t>(rel->offset),
+                                      std::string(*rel->label),
+                                      static_cast<int64_t>(rel->addend));
+                }
+            }
             outMirCtx.appendGlobalVar(gv);
             nameToGlobal[obj->name] = gv;
 
@@ -516,7 +525,12 @@ bool CFrontendAdapter::lowerAstToMir(DriverContext &ctx,
             std::vector<MirType *> paramTypes;
             for (Obj *p = obj->params; p; p = p->next)
             {
-                paramTypes.push_back(mapType(typeTable, p->ty));
+                MirType *pt = mapType(typeTable, p->ty);
+                if (p->ty && (p->ty->kind == TY_STRUCT || p->ty->kind == TY_UNION))
+                {
+                    pt = typeTable->getPtr(pt);
+                }
+                paramTypes.push_back(pt);
             }
             MirLinkage linkage = obj->is_static ? MirLinkage::Internal : MirLinkage::External;
             const Token *fTok = getObjDeclToken(obj);

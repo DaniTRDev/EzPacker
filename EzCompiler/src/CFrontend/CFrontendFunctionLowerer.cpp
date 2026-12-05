@@ -206,16 +206,18 @@ bool CFrontendFunctionLowerer::lower()
 
     {
 
+        const bool isByValStruct = (p->ty->kind == TY_STRUCT || p->ty->kind == TY_UNION);
         MirType *pType = mapType(m_tt, p->ty);
+        MirType *pRegType = isByValStruct ? m_tt->getPtr(pType) : pType;
 
-        MirRegister *pReg = m_opBuilder.buildVReg(pType, p->name ? p->name : "param");
+        MirRegister *pReg = m_opBuilder.buildVReg(pRegType, p->name ? p->name : "param");
 
         MirFunctionBuilder(&m_bCtx).addParam(m_func, pReg);
 
         std::optional<size_t> slotId;
         std::optional<MirId> vregId;
 
-        if (addrTaken.contains(p) || p->ty->kind == TY_STRUCT || p->ty->kind == TY_UNION)
+        if (addrTaken.contains(p) || isByValStruct)
 
         {
 
@@ -224,9 +226,43 @@ bool CFrontendFunctionLowerer::lower()
             m_localStackSlots[p] = slot;
             slotId = slot->m_id;
 
-            MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
-
-                    .STORE(m_opBuilder.buildRef(slot), pReg);
+            if (isByValStruct)
+            {
+                MirRegister *dstAddr = m_opBuilder.buildVReg(pRegType, "param_struct_dst");
+                MirInstructionBuilder inst(&m_bCtx, m_currentBlock, InsertionType::Append);
+                inst.MOV_ADDR(dstAddr, m_opBuilder.buildRef(slot));
+                size_t sz = (p->ty->size > 0) ? static_cast<size_t>(p->ty->size) : 0;
+                if (sz > 0 && sz <= 64)
+                {
+                    size_t offset = 0;
+                    auto copyChunk = [&](MirType *chunkType, size_t chunkSize) {
+                        while (sz - offset >= chunkSize)
+                        {
+                            MirMemory *srcMem = m_opBuilder.buildMem(chunkType, pReg, FlexInt(static_cast<int64_t>(offset), 64));
+                            MirRegister *tmpVal = m_opBuilder.buildVReg(chunkType, "param_struct_cp");
+                            inst.LOAD(tmpVal, srcMem);
+                            MirMemory *dstMem = m_opBuilder.buildMem(chunkType, dstAddr, FlexInt(static_cast<int64_t>(offset), 64));
+                            inst.STORE(dstMem, tmpVal);
+                            offset += chunkSize;
+                        }
+                    };
+                    copyChunk(m_tt->i64(), 8);
+                    copyChunk(m_tt->i32(), 4);
+                    copyChunk(m_tt->i16(), 2);
+                    copyChunk(m_tt->i8(), 1);
+                }
+                else if (sz > 64)
+                {
+                    MirOperand *callee = m_opBuilder.buildRtSymbol(std::pmr::string("memcpy", m_bCtx.getGlobalAllocator()));
+                    MirOperand *lenOp = m_opBuilder.buildInt(m_tt->i64(), FlexInt(static_cast<int64_t>(sz), 64));
+                    inst.build(MirInstructionOpCode::CALL, nullptr, { dstAddr, callee, dstAddr, pReg, lenOp });
+                }
+            }
+            else
+            {
+                MirInstructionBuilder(&m_bCtx, m_currentBlock, InsertionType::Append)
+                        .STORE(m_opBuilder.buildRef(slot), pReg);
+            }
 
         }
 
@@ -311,6 +347,19 @@ bool CFrontendFunctionLowerer::lower()
 
         }
 
+    }
+
+    if (m_chibiFunc->va_area)
+    {
+        auto vaIt = m_localStackSlots.find(m_chibiFunc->va_area);
+        if (vaIt != m_localStackSlots.end() && vaIt->second)
+        {
+            if (MirFunctionAnalysisData *ad = m_func->getAnalysisData())
+            {
+                ad->m_isVariadic = true;
+                ad->m_vaAreaStackObjId = vaIt->second->m_id;
+            }
+        }
     }
 
 
@@ -2203,9 +2252,25 @@ MirOperand *CFrontendFunctionLowerer::lowerExpression(Node *node)
 
             MirType *resType = mapType(m_tt, node->ty);
 
-            MirRegister *dest = m_opBuilder.buildVReg(resType, "tmp");
-
             MirInstructionBuilder inst(&m_bCtx, m_currentBlock, InsertionType::Append);
+
+            if ((node->kind == ND_SHL || node->kind == ND_SHR) &&
+                resType && resType->getKind() == MirTypeKind::Integer && resType->getTotalSizeInBytes() < 4)
+            {
+                resType = m_tt->i32();
+                if (lhs && lhs->getMirType() && lhs->getMirType()->getKind() == MirTypeKind::Integer &&
+                    lhs->getMirType()->getTotalSizeInBytes() < 4)
+                {
+                    MirRegister *promoted = m_opBuilder.buildVReg(resType, "shift_prom");
+                    if (isUnsignedType(node->lhs->ty))
+                        inst.ZEXT(promoted, lhs);
+                    else
+                        inst.SEXT(promoted, lhs);
+                    lhs = promoted;
+                }
+            }
+
+            MirRegister *dest = m_opBuilder.buildVReg(resType, "tmp");
 
 
 
