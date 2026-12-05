@@ -214,6 +214,7 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
 
     // 1. Emit Global Variables (.rodata, .data, .bss)
+    std::vector<EzCodeEmitter::ObjectFormat::ObjectRelocEntry> dataRelocs;
 
     for (MirGlobalVar *gvar : mirCtx.getGlobalVars())
 
@@ -269,6 +270,10 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
                 gvSize = initSize;
             }
         }
+        if (gvar->hasRawBytes())
+        {
+            gvSize = gvar->getRawBytes().size();
+        }
         if (gvSize == 0)
         {
             gvSize = 8;
@@ -313,6 +318,15 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
         }
 
 
+
+        if (gvar->hasRelocations() || gvar->hasRawBytes())
+        {
+            isZero = false;
+            if (gvar->hasRawBytes())
+            {
+                hasInit = true;
+            }
+        }
 
         // Constants go to read-only storage; zero/uninitialized objects go to .bss.
 
@@ -368,7 +382,11 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
             // Materialize the initializer bytes: zero-fill, little-endian integer, or float bit pattern.
 
-            if (targetSecType == SectionType::NonInitialized)
+            if (gvar->hasRawBytes())
+            {
+                sec->emitBytes(gvar->getRawBytes().data(), gvar->getRawBytes().size());
+            }
+            else if (targetSecType == SectionType::NonInitialized)
 
             {
 
@@ -414,6 +432,15 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
                 sec->emitBytes(zeros.data(), zeros.size());
 
+            }
+
+            for (const auto &rel : gvar->getRelocations())
+            {
+                dataRelocs.push_back({ .m_section = targetSecType,
+                                       .m_offset = gvOffset + rel.m_offset,
+                                       .m_symbolName = rel.m_symbolName,
+                                       .m_type = TargetCodeRelocationType::Absolute64,
+                                       .m_addend = rel.m_addend });
             }
 
         }
@@ -963,6 +990,22 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
     for (const auto &sym : symbols)
     {
         definedSymbolNames.insert(sym.m_name);
+    }
+
+    for (const auto &drel : dataRelocs)
+    {
+        if (!definedSymbolNames.contains(drel.m_symbolName))
+        {
+            symbols.push_back({ .m_name = drel.m_symbolName,
+                                .m_section = SectionType::Undefined,
+                                .m_offset = 0,
+                                .m_size = 0,
+                                .m_isGlobal = true,
+                                .m_isWeak = false,
+                                .m_isFunction = false });
+            definedSymbolNames.insert(drel.m_symbolName);
+        }
+        objectRelocs.push_back(drel);
     }
 
     std::vector<const CodeRelocation *> textRelocPtrs;

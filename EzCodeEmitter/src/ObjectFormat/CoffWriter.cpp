@@ -308,6 +308,32 @@ std::vector<uint8_t> CoffWriter::write(const std::pmr::unordered_map<SectionType
         }
         r.SymbolTableIndex = itSym->second;
         r.Type = mapCoffRelocType(reloc.m_type);
+
+        if (reloc.m_addend != 0)
+        {
+            auto &secData = secInfos[secIdx].data;
+            if (reloc.m_type == TargetCodeRelocationType::Absolute64)
+            {
+                if (reloc.m_offset <= secData.size() && 8 <= secData.size() - reloc.m_offset)
+                {
+                    int64_t val = 0;
+                    std::memcpy(&val, secData.data() + reloc.m_offset, 8);
+                    val += reloc.m_addend;
+                    std::memcpy(secData.data() + reloc.m_offset, &val, 8);
+                }
+            }
+            else if (reloc.m_type == TargetCodeRelocationType::Absolute32)
+            {
+                if (reloc.m_offset <= secData.size() && 4 <= secData.size() - reloc.m_offset)
+                {
+                    int32_t val = 0;
+                    std::memcpy(&val, secData.data() + reloc.m_offset, 4);
+                    val += static_cast<int32_t>(reloc.m_addend);
+                    std::memcpy(secData.data() + reloc.m_offset, &val, 4);
+                }
+            }
+        }
+
         secInfos[secIdx].relocs.push_back(r);
     }
 

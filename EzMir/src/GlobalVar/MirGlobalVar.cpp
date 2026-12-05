@@ -23,6 +23,8 @@ MirGlobalVar::MirGlobalVar(bool constant,
  */
 bool MirGlobalVar::isConstant() const { return m_constant; }
 
+void MirGlobalVar::setConstant(bool constant) { m_constant = constant; }
+
 /**
  * Returns the unique MIR identifier of the global variable.
  */
@@ -47,6 +49,8 @@ MirType *MirGlobalVar::getType() const { return m_type; }
  * Returns the constant initializer operand attached to the global variable.
  */
 MirOperand *MirGlobalVar::getInitializer() const { return m_initializer; }
+
+void MirGlobalVar::setInitializer(MirOperand *initializer) { m_initializer = initializer; }
 
 /**
  * Returns the source location reference for diagnostics.
