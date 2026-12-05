@@ -1,0 +1,122 @@
+# EzTriple Next Phase: Target-Architecture Abstraction Audit & Proposal
+
+**Scope:** `EzTriple` (target-independent machine lowering engine), with secondary notes on `EzTargets`, `EzMir`, and the target DSL files.
+**Goal:** Eliminate hardcoded target/ABI/architecture logic from generic passes by replacing it with data-driven metadata, existing virtual hooks, or new well-scoped abstractions.
+
+---
+
+## What already works (the design intent, for reference)
+
+The architecture clearly *intends* target neutrality via three mechanisms, all of which exist but are under-used:
+
+- **`TargetDesc` virtual hooks + per-target subclasses** (`EzTargets/{X86_64,RiscV64}`): frame lowerer, register allocator, instruction selector, code emitter.
+- **`CallingConvDesc`** (`EzMir/include/Function/CallingConvDesc.h`) — generated from `.ezcc` DSL files: `getStackAlignment()`, `getShadowSpaceSize()`, `getRedZoneSize()`, `getFramePointerReg()`, `getStackPointerReg()`, `getLinkRegister()`, callee/caller-saved queries. *Note: `getRedZoneSize()` is generated and tested but consumed by zero production code — proof this "hook exists, nobody uses it" pattern recurs.*
+- **`MirTargetInstructionDesc`** (`EzMir/include/Instruction/MirTargetInstructionDesc.h`) exposes `getImplicitDefs()/getImplicitUses()/getTargetFlags()`, the `.idf` DSL supports `FLAGS(...)`, `IMPLICIT_DEFS(...)`, `IMPLICIT_USES(...)` — yet **neither** `x86_64_instructions.idf` nor `riscv64_instructions.idf` declares a single implicit effect. Generic passes are forced to re-encode this knowledge in C++ string tables.
+
+Two structural gaps force the smells below: **(1)** `MirRegisterBank`/`MirRegisterClass` have no typed kind or width (`registerClassWidthBits()` even parses class-name suffixes like `"GPR64"`), and **(2)** instruction metadata is incomplete for RISC-V (no CPU-flag data at all) while x86 has flags but no implicit effects.
+
+---
+
+## Findings — hardcoded target logic that should be abstracted
+
+### Tier A: generic layers doing name-based target/ABI dispatch (the real violations)
+
+| # | Location | Smell |
+|---|----------|-------|
+| A1 | `EzTriple/src/RegisterAllocator/MirRegisterAllocator.cpp:253-286, 361-390` | `ccName == "SysV_AMD64" \|\| "Win64"` string gates **plus** hardcoded argument-register hardware IDs per ABI (`hwId != 0 && hwId != 1 ...` rax/rcx/rdx/rsi/rdi/r8/r9; Win64 variant). This is x86-64 physical encoding baked into the allocator. |
+| A2 | `EzTriple/src/AbiLowerer/MirAbiLowerer.cpp:619-631` | `cc->getName() == "Win64"` for variadic fixed-GP counting; lines 526/630 hardcode `16 + cc->getShadowSpaceSize()` — an x86-64 frame-layout assumption in generic code (the same `{16}` default lives in `EzMir/include/Function/MirFunction.h:32`). |
+| A3 | `EzTriple/src/Passes/MirTargetPeepholePass.cpp:999-1022` | `m_targetDesc->getName().find("riscv") != npos` gate deciding whether RISC-V ALU ops are "pure". Root cause: `riscv64_instructions.idf` declares **no** CPU-flag data, so the pass can't distinguish x86's flag-writing ADD from RISC-V's via the existing `WritesCPUFlags` check it performs 10 lines earlier. |
+| A4 | `MirTargetPeepholePass.cpp:597-607, 459, 1052-1053` | Hardwired-zero detection via `getRegId() == 0 && getName() == "zero"` (RISC-V x0) and reserved-register name list `"rsp","rbp","sp","s0","fp","zero"` — both targets' register names enumerated in generic code. Meanwhile the concept exists properly: virtual `MirRegisterAllocator::collectTargetReservedRegs()` (`EzTargets/RiscV64/.../RiscV64RegisterAllocator.cpp:16`) already reserves x0/gp/tp for RA only. |
+| A5 | `MirTargetPeepholePass.cpp:649-664` | Hardcoded branch-inversion table (`BEQ↔BNE`, `JE↔JNE`, …) with inline `isRiscvBcc`/`isX86Jcc` flags — per-target ISA knowledge in a generic pass. |
+
+### Tier B: instruction-name string matching where descriptor/flags data exists or belongs
+
+| # | Location | Smell |
+|---|----------|-------|
+| B1 | `MirTargetPeepholePass.cpp:534-548` and ~`1073-1090` | Hardcoded implicit-clobber lists (`IDIV*`, `CDQ/CQO`, `CPUID`, `RDTSC`, variable shifts…) despite `getImplicitUses()` existing and the DSL supporting `IMPLICIT_USES`. x86 `.idf` declares none. |
+| B2 | `MirTargetPeepholePass.cpp:717-785` (`tryEliminateZeroIdentity`) | Lowercased substring matching (`name.find("add")…`) for op classification — while a typed `MirInstructionCategory` enum already exists (`MirInstructionMetadata.h:178`, `MirCat_Arithmetic`/`MirCat_Bitwise`) and is never consulted. Also excludes `"addi32ri"` (sext.w) by name. |
+| B3 | `MirTargetPeepholePass.cpp:43-56, 103-123, 1148`; `MirAbiLowerer.cpp:539-541`; `MirRegisterAllocator.cpp:368-369, 1184-1185`; `RegisterAllocationStrategy.cpp:829-830` | Systemic string classification of register banks/classes: `== "FPR"`, `find("FPR")`, `starts_with("GPR")`, width-by-name-suffix. No typed alternative exists anywhere in EzMir. |
+| B4 | `MirTargetPeepholePass.cpp:125-135, 475-481, 508-512` | `"MV"` fallback move detection; x86-specific `MOV32rr` exclusions (zero-extension semantics) — semantic properties that belong as instruction-descriptor annotations/flags. |
+| B5 | `MirTargetPeepholePass.cpp:801-817` | `memWidthBytes()` parses `"STORE8"/"LOAD16"` strings instead of using the operand type width already present in the `MirMemory` operand. |
+
+### Tier C: lower priority (inside target code, but same anti-pattern; fixes cheap once Phase 3 lands)
+
+- `EzTargets/X86_64/src/FrameLowerer/X86_64FrameLowerer.cpp:193-197` — `== "Win64"` then `max(raw, 32)` instead of `cc->getShadowSpaceSize()`; lines 177-189 hardcode 16-byte alignment math instead of `cc->getStackAlignment()`.
+- `X86_64FrameLowerer.cpp:243-308` — entire variadic-arg prologue emission branched on CC-name strings with hardcoded per-ABI register tables (`kSysVGpArgs`, `kWin64GpArgs`). Correct *place* for target code, wrong *kind* of input.
+- `EzTriple/src/Libcall/TargetLibcallRegistry.cpp:13-40` — magic-string OS/arch mapping (`"windows"/"win32"/"msvc"`, `"i386"/"i686"/"x86"`). Data-driven init API, but should be enums.
+
+---
+
+## Proposed solution: "Phase N — Make the generic layer target-neutral"
+
+Five sequential phases; each is independently shippable and testable. The order front-loads the cheap data fixes that unblock everything else.
+
+### Phase 1 — Complete instruction metadata in the DSL (data-only, zero runtime risk)
+
+**1a.** Add flag + implicit-effect declarations to both `.idf` files:
+- `riscv64_instructions.idf`: integer ALU/shifts → no flags (correct by absence), branches are already `FLAGS(IsBranch)`; add `IMPLICIT_DEFS(...)` where the encoder needs link-register awareness.
+- `x86_64_instructions.idf`: `IMPLICIT_DEFS(EFLAGS);` on all flag-writing ALU ops; `IMPLICIT_USES(EAX, EDX);` on DIV/IDIV; implicit CL reads for variable shifts; defs on MUL/IMUL, CDQ/CQO family.
+
+**1b.** In `MirTargetPeepholePass`, replace name tables with descriptor queries:
+- Implicit-clobber barriers (`B1`) → `!inst->getTargetDesc()->getImplicitUses().empty()` (plus existing `IsCall/IsTerminator` flag checks).
+- Zero-identity classification (`B2`) → `MirInstructionCategory` from the opcode metadata table (extend `.idf`/generated metadata so target instructions carry a category; the enum already exists in EzMir).
+- Delete the entire `isRiscV64` name gate (`A3`): with x86 ADD flagged `WritesCPUFlags`, the existing `forbiddenFlags` check handles both targets uniformly. Keep `addi32ri` handling by annotating it in `.idf` (e.g. a `Semantics(SignExtending)` annotation or simply no elimination when the destination width ≠ source width semantics — better: only eliminate when the result is *value-preserving*, derivable from flags like a new `PreservesSignExtension` bit, or keep an explicit exclusion list **on the descriptor**).
+
+### Phase 2 — Typed register classification (removes B3/B4-class smells)
+
+- Add to EzMir:
+  ```cpp
+  enum class MirRegisterBankKind : uint8_t { Unknown, GPR, FPR, VR, CCR };
+  MirRegisterBank(const char *name, MirRegisterBankKind kind, ...);
+  MirRegisterClass(...); // + m_bitWidth set at construction from the .tdesc declaration
+  size_t getWidthBits() const;   // replaces registerClassWidthBits() suffix parsing
+  ```
+- `.tdesc` files already name banks/classes (`GPR`, `FPR64`, …); the generator passes the kind/width through. Keep names for diagnostics only.
+- Rewrite: peephole `classifyRegBank`/`registerClassWidthBits`/`"MV"` move fallback → `IsMove` flag (declare it in RISC-V's `MV` def — the DSL supports it); AbiLowerer `isFpClass` → `bank->getKind() == MirRegisterBankKind::FPR`; allocator/strategy FPR checks likewise.
+- Give `MOV32rr` an explicit descriptor property (e.g. reuse flag data: a new `ZeroesUpperBits` or, more simply, mark it non-`IsMove` in x86's `.idf` since it's semantically an extend-move) so the generic self-move/reciprocal-move elimination stops special-casing names (`B4`).
+
+### Phase 3 — Extend `CallingConvDesc` (removes A1/A2; fixes X86_64FrameLowerer smells)
+
+New virtuals with backward-compatible defaults, plus `.ezcc` DSL properties that `CppCallingConvGenerator.cpp` emits (mirror how `getRedZoneSize()` is already generated):
+
+```cpp
+// All GPR registers usable as argument/return slots for this ABI.
+virtual const std::pmr::vector<MirRegisterRef> &getArgumentRegisters() const;  // default: empty
+
+// Compute variadic bookkeeping (fixed GP count + overflow offset from FP).
+virtual void computeVariadicMetadata(MirFunctionAnalysisData *ad,
+                                     CallLoweringState &callState,
+                                     uint32_t vaFpCount, size_t vaStackArgBytes) const; // default: current SysV logic
+```
+
+- `.ezcc` gains e.g. `argument_registers: [rdi, rsi, rdx, rcx, r8, r9];` and a Win64 override for the fixed-count semantics — data that already exists implicitly in each CC's arg-placement rules.
+- **Call-site rewrites:**
+  - `MirRegisterAllocator.cpp:253-286/361-390` → iterate `cc->getArgumentRegisters()` instead of name checks + hwId sets. *The current code exists to stop indirect calls from grabbing arg registers; that intent survives unchanged via the descriptor query.*
+  - `MirAbiLowerer.cpp:520-530/619-631` → delegate to `computeVariadicMetadata`; delete `"Win64"` string test and both magic `16`s (default `MirFunction.h:32` becomes `{}` or CC-computed).
+  - `X86_64FrameLowerer.cpp:193-197` → `std::max(rawOutgoingBytes, setup.m_cc->getShadowSpaceSize())`; alignment math from `cc->getStackAlignment()`; vaarg emission keeps its target-code status but branches on CC properties rather than names.
+  - Wire the dormant `getRedZoneSize()` into frame lowerer/alloca decisions while here (it's fully generated and tested today — pure dead-hook cleanup).
+
+### Phase 4 — Architectural concept hooks on `TargetDesc` (removes A4/A5)
+
+```cpp
+virtual std::optional<MirRegisterRef> getHardwiredZeroRegister() const { return std::nullopt; } // RISC-V: x0
+virtual const std::pmr::vector<MirRegisterRef> &getArchitecturallyProtectedRegs() const;        // sp, fp, zero, reserved
+```
+
+- Promote/reuse `collectTargetReservedRegs` logic from `RiscV64RegisterAllocator` into the TargetDesc so peephole and RA share one source of truth.
+- `MirTargetPeepholePass.cpp:1052-1053` name list → protected-reg query; line 603 JAL-zero and line 459 zero-write checks → `getHardwiredZeroRegister()`.
+- Branch inversion (`A5`): add an `.idf` annotation `INVERTIBLE_WITH(BNE);` parsed into a new accessor on `MirTargetInstructionDesc` (constructor already takes several initializer lists — one more is consistent). Peephole replaces the 16-entry table + `isRiscvBcc/isX86Jcc` with `prevDesc->getInvertibleWith()`, keeping the existing float-comparison guard.
+
+### Phase 5 — Regression guard + cleanup
+
+- Extend `tests/EzTripleTestSuite/include/EzTripleTestSuite.h` mocks: add a second mock CC/target whose *names differ but behavior matches* (e.g. `"MyWin64Clone"`), then run AbiLowerer/RA/peephole tests against it — any reintroduced name dispatch fails immediately. This directly guards the exact bugs found above.
+- Add a small CTest lint step grepping `EzTriple/src` for comparisons of `getName()` results against target/ABI/instruction literals (allowlist: pass names like `"AbiLowerer"`). Cheap, catches regressions without brittle parsing.
+- Final sweep deletes any remaining Tier-B/C code paths now unreachable; update `docs/projects/EzTriple.md` §2 with the new descriptor/CC properties.
+
+---
+
+## Notes on risk and effort
+
+- **Phases 1–2 are behavior-preserving data changes** — the biggest win is that RISC-V/x86 semantics become correct-by-construction rather than heuristic.
+- **Phase 3 changes variadic overflow computation for Win64/SysV**; cover with the existing `T_MirAbiLowerer.cpp` + add a differential test compiling a variadic printf-style function through both CCs (the YARPGen corpus infrastructure noted in `docs/` can host it).
+- **Phase 4's inversion-table move needs care**: RISC-V currently only inverts when operand count is exactly 3 and the target block falls through — preserve those structural guards, only swap the name lookup for the descriptor query.
