@@ -67,6 +67,34 @@ const std::vector<class MirRegisterRef> &MirTargetInstructionDesc::getImplicitDe
 const std::vector<class MirRegisterRef> &MirTargetInstructionDesc::getImplicitUses() const { return m_implicitUses; }
 
 /**
+ * Appends an implicit hardware register definition to the DEF list, ignoring non-physical references.
+ */
+void MirTargetInstructionDesc::addImplicitDef(const MirRegisterRef &reg)
+{
+    if (reg.isPhysical())
+        m_implicitDefs.push_back(reg);
+}
+
+/**
+ * Appends an implicit hardware register use to the USE list, ignoring non-physical references.
+ */
+void MirTargetInstructionDesc::addImplicitUse(const MirRegisterRef &reg)
+{
+    if (reg.isPhysical())
+        m_implicitUses.push_back(reg);
+}
+
+/**
+ * Clears all accumulated implicit hardware register definitions.
+ */
+void MirTargetInstructionDesc::clearImplicitDefs() { m_implicitDefs.clear(); }
+
+/**
+ * Clears all accumulated implicit hardware register uses.
+ */
+void MirTargetInstructionDesc::clearImplicitUses() { m_implicitUses.clear(); }
+
+/**
  * Returns the target instruction flags.
  */
 MirInstructionFlags MirTargetInstructionDesc::getTargetFlags() const { return m_targetFlags; }

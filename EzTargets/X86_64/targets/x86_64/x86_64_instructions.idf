@@ -200,6 +200,8 @@ target_inst IMUL64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
 
 target_inst IDIV32r(GPR32:src IN) {
     MNEMONIC("idivl");
+    IMPLICIT_DEFS(edx);
+    IMPLICIT_USES(edx);
     ENCODING {
         form: div;
         opcode: [0xF7];
@@ -211,6 +213,8 @@ target_inst IDIV32r(GPR32:src IN) {
 
 target_inst IDIV64r(GPR64:src IN) {
     MNEMONIC("idivq");
+    IMPLICIT_DEFS(rdx);
+    IMPLICIT_USES(rdx);
     ENCODING {
         form: div;
         opcode: [0xF7];
@@ -223,6 +227,8 @@ target_inst IDIV64r(GPR64:src IN) {
 
 target_inst DIV32r(GPR32:src IN) {
     MNEMONIC("divl");
+    IMPLICIT_DEFS(edx);
+    IMPLICIT_USES(edx);
     ENCODING {
         form: div;
         opcode: [0xF7];
@@ -234,6 +240,8 @@ target_inst DIV32r(GPR32:src IN) {
 
 target_inst DIV64r(GPR64:src IN) {
     MNEMONIC("divq");
+    IMPLICIT_DEFS(rdx);
+    IMPLICIT_USES(rdx);
     ENCODING {
         form: div;
         opcode: [0xF7];
