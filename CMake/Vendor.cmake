@@ -47,4 +47,20 @@ EzCMK_AddVendor(https://github.com/rui314/chibicc
 EzCMK_AddVendor(https://github.com/intel/yarpgen
         1adb290f453505838f3aa33dc571f292b0c1810f
         yarpgen
+)
+
+FetchContent_Declare(
+        edg
+        GIT_REPOSITORY https://github.com/edgcpp/compiler
+        GIT_TAG 7d987c9fcd73c5cdb6be6fb972f038dc5d73f2e9
+        GIT_SHALLOW TRUE
+        GIT_CONFIG core.longpaths=true
+        PATCH_COMMAND ${CMAKE_COMMAND} -E copy
+                      "${CMAKE_CURRENT_SOURCE_DIR}/CMake/edg/CMakeLists.txt"
+                      "<SOURCE_DIR>/CMakeLists.txt"
+)
+
+EzCMK_AddVendor(https://github.com/edgcpp/compiler
+        7d987c9fcd73c5cdb6be6fb972f038dc5d73f2e9
+        edg
 )
