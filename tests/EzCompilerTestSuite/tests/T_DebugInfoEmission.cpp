@@ -36,7 +36,13 @@ std::string runShellCapture(const std::string &cmd, int &outExitCode)
         result += buf.data();
     }
     int status = pclose(pipe);
+#if defined(_WIN32)
+    // The Windows CRT does not provide wait-status encoding macros (WIFEXITED/WEXITSTATUS);
+    // popen/pclose surface the child exit code directly, so use the raw status.
+    outExitCode = status;
+#else
     outExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
     return result;
 }
 
