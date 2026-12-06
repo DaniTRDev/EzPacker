@@ -461,13 +461,18 @@ TEST_F(MirTargetPeepholeTest, TestDeadWriteEliminationAndSafetyGuards)
             {},
             MirInstructionFlags::None);
 
-    static const MirTargetInstructionDesc shl32rCLDesc(
+    // CL-form shifts implicitly read the low byte of %rcx. The peephole barrier is data-driven now, so the
+    // synthetic descriptor must declare that implicit use just like the real x86_64 target descriptors do;
+    // this mock has no sub-register modeling, so %cl is represented by its parent %rcx.
+    MirRegisterDescriptor *rcxDesc = gpr->getReg("rcx");
+    ASSERT_NE(rcxDesc, nullptr);
+    MirTargetInstructionDesc shl32rCLDesc(
             "SHL32rCL",
             9003,
             { MirOperandFlag::Write, MirOperandFlag::Read },
             { nullptr, nullptr },
             {},
-            {},
+            { MirRegisterRef::preg(rcxDesc) },
             MirInstructionFlags::None);
 
     auto *storeDesc = getTargetDesc()->getDescSTORE64();
@@ -516,7 +521,8 @@ TEST_F(MirTargetPeepholeTest, TestDeadWriteEliminationAndSafetyGuards)
         EXPECT_EQ(peepPass->getMetrics().m_deadWritesEliminated, 0u);
     }
 
-    // 9c. Negative case: implicit-use barrier (SHL32rCL reads %cl) MUST NOT allow erasing prior MOV
+    // 9c. Negative case: implicit-use barrier (SHL32rCL declares an implicit use of %rcx/%cl)
+    //     MUST stop the liveness walk and prevent erasing the prior MOV
     {
         auto *func = createTestFunction("dead_write_implicit_use_guard", typeTable->i64());
         auto *entry = func->getEntryPoint();
@@ -654,7 +660,7 @@ TEST_F(MirTargetPeepholeTest, TestRiscVSelfMoveAndDeadWrite)
 }
 
 // ============================================================================
-// 12. Non-RISC-V (x86-64) Shared ALU Opcodes Must Never Be Dead-Write Eliminated
+// 12. x86-64 ALU Opcodes That Clobber CPU Flags Must Not Be Dead-Write Eliminated
 // ============================================================================
 
 TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
@@ -674,8 +680,9 @@ TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
     ++regIt;
     auto *p2Desc = regIt->second;
 
-    // SUB32rr without WritesCPUFlags (matching x86_64_instructions.idf) followed by SETE and MOV32ri eax, 0.
-    // Even though eax is overwritten before being read, SUB32rr MUST NOT be erased on non-RISC-V targets.
+    // SUB32rr with WritesCPUFlags (matching x86_64_instructions.idf) followed by SETE and MOV32ri eax, 0.
+    // Even though eax is overwritten before being read, SUB32rr MUST NOT be erased: the flag makes it an
+    // impure instruction under the descriptor-driven eligibility rules used for all targets.
     static const MirTargetInstructionDesc sub32Desc(
             "SUB32rr",
             9201,
@@ -683,7 +690,7 @@ TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
             { nullptr, nullptr, nullptr },
             {},
             {},
-            MirInstructionFlags::None);
+            MirInstructionFlags::WritesCPUFlags);
 
     static const MirTargetInstructionDesc seteDesc(
             "SETE",

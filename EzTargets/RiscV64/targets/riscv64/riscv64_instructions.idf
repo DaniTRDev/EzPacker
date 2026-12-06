@@ -51,6 +51,7 @@ target_inst ADD32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst ADDI32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("addiw");
+    FLAGS(IsSignExtending);
     ENCODING {
         form: i_type;
         opcode: [0x1B];

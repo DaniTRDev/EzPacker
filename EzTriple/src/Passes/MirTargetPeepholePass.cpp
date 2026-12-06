@@ -755,8 +755,12 @@ bool MirTargetPeepholePass::tryEliminateZeroIdentity(MirInstruction *inst, MirBl
     }
     std::transform(name.begin(), name.end(), name.begin(), ::tolower);
 
-    // Never eliminate RISC-V ADDI32ri rd, rd, 0 (addiw / sext.w), which sign-extends bit 31 to 64 bits.
-    if (name == "addi32ri")
+    // Sign-extending forms rewrite the destination's upper bits even when the source equals it and the
+    // immediate is zero (e.g. RISC-V ADDI32ri / addiw / sext.w sign-extends bit 31 to 64 bits), so
+    // identity elimination must leave them alone. The flag marks such instructions in their target
+    // descriptors instead of special-casing names here.
+    if (inst->getTargetDesc() &&
+        (inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::IsSignExtending))
     {
         return false;
     }
@@ -996,8 +1000,6 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
     if (!isPureMoveOrImm && inst->getTargetDesc() && inst->getTargetDesc()->getName())
     {
         std::string_view name(inst->getTargetDesc()->getName());
-        const bool isRiscV64 = (m_targetDesc && m_targetDesc->getName() &&
-                                std::string_view(m_targetDesc->getName()).find("riscv") != std::string_view::npos);
         if (name == "MOV8ri" || name == "MOV16ri" || name == "MOV32ri" || name == "MOV64ri" ||
             name == "MV" || name == "LI" || name == "LUI" ||
             name == "ADDI64ri" || name == "ADDI32ri" ||
@@ -1009,15 +1011,16 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
         {
             isPureMoveOrImm = true;
         }
-        else if (isRiscV64 &&
-                 (name == "ADD64rr" || name == "ADD32rr" ||
-                  name == "SUB64rr" || name == "SUB32rr" ||
-                  name == "AND64rr" || name == "AND32rr" ||
-                  name == "OR64rr" || name == "OR32rr" ||
-                  name == "XOR64rr" || name == "XOR32rr"))
+        else if (name == "ADD64rr" || name == "ADD32rr" ||
+                 name == "SUB64rr" || name == "SUB32rr" ||
+                 name == "AND64rr" || name == "AND32rr" ||
+                 name == "OR64rr" || name == "OR32rr" ||
+                 name == "XOR64rr" || name == "XOR32rr")
         {
-            // RISC-V integer ALU ops never modify CPU flags; x86-64 shares these opcode names
-            // and modifies EFLAGS, so gate strictly on RISC-V 64.
+            // Pure integer ALU ops that write only their destination. No target gating is needed:
+            // instructions that modify CPU flags are already rejected by the forbiddenFlags check
+            // above (x86-64 ALU descriptors carry WritesCPUFlags while RISC-V integer ops carry none),
+            // so reaching this list implies the operation cannot clobber flags or memory.
             isPureMoveOrImm = true;
         }
     }
@@ -1069,26 +1072,11 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
                                                ? cur->getTargetDesc()->getTargetFlags()
                                                : cur->getFlags();
 
-        // Stop at control-flow, call, side-effect, or architectural implicit-use barriers
-        // (e.g. x86-64 variable shifts reading %cl, DIV/IDIV/CQO/CDQ reading %eax/%edx).
-        bool hasImplicitRegUse = false;
-        if (cur->getTargetDesc() && cur->getTargetDesc()->getName())
-        {
-            std::string_view curName(cur->getTargetDesc()->getName());
-            if (curName == "IDIV32r" || curName == "IDIV64r" ||
-                curName == "DIV32r" || curName == "DIV64r" ||
-                curName == "MUL32r" || curName == "MUL64r" ||
-                curName == "IMUL32r" || curName == "IMUL64r" ||
-                curName == "SHL32rCL" || curName == "SHL64rCL" ||
-                curName == "SHR32rCL" || curName == "SHR64rCL" ||
-                curName == "SAR32rCL" || curName == "SAR64rCL" ||
-                curName == "CDQ" || curName == "CQO" || curName == "CWD" ||
-                curName == "CBW" || curName == "CWDE" || curName == "CDQE" ||
-                curName == "SYSCALL" || curName == "CPUID" || curName == "RDTSC")
-            {
-                hasImplicitRegUse = true;
-            }
-        }
+        // Stop at control-flow, call, side-effect, or architectural implicit-use barriers. Implicit uses are
+        // declared in target instruction descriptors (e.g. DIV/IDIV reading EDX/RDX as part of the
+        // dividend/remainder pair, CL-form shifts reading %cl), so no name table is needed here; system
+        // instructions such as SYSCALL/CPUID/RDTSC stop the walk through their HasSideEffect flag below.
+        const bool hasImplicitRegUse = cur->getTargetDesc() && !cur->getTargetDesc()->getImplicitUses().empty();
 
         bool isBarrier = hasImplicitRegUse ||
                          (cur->getOpCode() == MirInstructionOpCode::CALL ||

@@ -6,7 +6,7 @@ target AMD64;
 
 target_inst ADD32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
     MNEMONIC("addl");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x01];
@@ -18,6 +18,7 @@ target_inst ADD32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst ADD32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("addl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -30,7 +31,7 @@ target_inst ADD32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
 
 target_inst ADD32rm(GPR32:dst OUT, GPR32:src1 IN, Mem32:addr IN) {
     MNEMONIC("addl");
-    FLAGS(ReadsMemory);
+    FLAGS(ReadsMemory, WritesCPUFlags);
     ENCODING {
         form: rm;
         opcode: [0x03];
@@ -42,7 +43,7 @@ target_inst ADD32rm(GPR32:dst OUT, GPR32:src1 IN, Mem32:addr IN) {
 
 target_inst ADD64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
     MNEMONIC("addq");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x01];
@@ -55,6 +56,7 @@ target_inst ADD64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
 
 target_inst ADD64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
     MNEMONIC("addq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -68,7 +70,7 @@ target_inst ADD64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
 
 target_inst ADD64rm(GPR64:dst OUT, GPR64:src1 IN, Mem64:addr IN) {
     MNEMONIC("addq");
-    FLAGS(ReadsMemory);
+    FLAGS(ReadsMemory, WritesCPUFlags);
     ENCODING {
         form: rm;
         opcode: [0x03];
@@ -81,6 +83,7 @@ target_inst ADD64rm(GPR64:dst OUT, GPR64:src1 IN, Mem64:addr IN) {
 
 target_inst SUB32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
     MNEMONIC("subl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x29];
@@ -92,6 +95,7 @@ target_inst SUB32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst SUB32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("subl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -104,7 +108,7 @@ target_inst SUB32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
 
 target_inst SUB32rm(GPR32:dst OUT, GPR32:src1 IN, Mem32:addr IN) {
     MNEMONIC("subl");
-    FLAGS(ReadsMemory);
+    FLAGS(ReadsMemory, WritesCPUFlags);
     ENCODING {
         form: rm;
         opcode: [0x2B];
@@ -116,6 +120,7 @@ target_inst SUB32rm(GPR32:dst OUT, GPR32:src1 IN, Mem32:addr IN) {
 
 target_inst SUB64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
     MNEMONIC("subq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x29];
@@ -128,6 +133,7 @@ target_inst SUB64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
 
 target_inst SUB64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
     MNEMONIC("subq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -141,7 +147,7 @@ target_inst SUB64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
 
 target_inst SUB64rm(GPR64:dst OUT, GPR64:src1 IN, Mem64:addr IN) {
     MNEMONIC("subq");
-    FLAGS(ReadsMemory);
+    FLAGS(ReadsMemory, WritesCPUFlags);
     ENCODING {
         form: rm;
         opcode: [0x2B];
@@ -254,6 +260,7 @@ target_inst DIV64r(GPR64:src IN) {
 
 target_inst NEG32r(GPR32:dst OUT, GPR32:src IN) {
     MNEMONIC("negl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: unary;
         opcode: [0xF7];
@@ -266,6 +273,7 @@ target_inst NEG32r(GPR32:dst OUT, GPR32:src IN) {
 
 target_inst NEG64r(GPR64:dst OUT, GPR64:src IN) {
     MNEMONIC("negq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: unary;
         opcode: [0xF7];
@@ -308,7 +316,7 @@ target_inst NOT64r(GPR64:dst OUT, GPR64:src IN) {
 
 target_inst AND32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
     MNEMONIC("andl");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x21];
@@ -320,6 +328,7 @@ target_inst AND32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst AND32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("andl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -332,7 +341,7 @@ target_inst AND32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
 
 target_inst AND64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
     MNEMONIC("andq");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x21];
@@ -345,6 +354,7 @@ target_inst AND64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
 
 target_inst AND64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
     MNEMONIC("andq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -358,7 +368,7 @@ target_inst AND64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
 
 target_inst OR32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
     MNEMONIC("orl");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x09];
@@ -370,6 +380,7 @@ target_inst OR32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst OR32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("orl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -382,7 +393,7 @@ target_inst OR32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
 
 target_inst OR64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
     MNEMONIC("orq");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x09];
@@ -395,6 +406,7 @@ target_inst OR64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
 
 target_inst OR64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
     MNEMONIC("orq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -408,7 +420,7 @@ target_inst OR64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
 
 target_inst XOR32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
     MNEMONIC("xorl");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x31];
@@ -420,6 +432,7 @@ target_inst XOR32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst XOR32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("xorl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -432,7 +445,7 @@ target_inst XOR32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
 
 target_inst XOR64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
     MNEMONIC("xorq");
-    FLAGS(IsCommutative);
+    FLAGS(IsCommutative, WritesCPUFlags);
     ENCODING {
         form: rr;
         opcode: [0x31];
@@ -445,6 +458,7 @@ target_inst XOR64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
 
 target_inst XOR64ri(GPR64:dst OUT, GPR64:src1 IN, i64:imm IN) {
     MNEMONIC("xorq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: ri;
         opcode: [0x83];
@@ -480,6 +494,7 @@ target_inst XOR64zero(GPR64:dst OUT) {
 
 target_inst SHL32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
     MNEMONIC("shll");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: shift;
         opcode: [0xC1];
@@ -492,6 +507,8 @@ target_inst SHL32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
 
 target_inst SHL32rCL(GPR32:dst OUT, GPR32:src IN) {
     MNEMONIC("shll");
+    FLAGS(WritesCPUFlags);
+    IMPLICIT_USES(cl);
     ENCODING {
         form: shift;
         opcode: [0xD3];
@@ -505,6 +522,7 @@ target_inst SHL32rCL(GPR32:dst OUT, GPR32:src IN) {
 
 target_inst SHL64ri(GPR64:dst OUT, GPR64:src IN, i8:amt IN) {
     MNEMONIC("shlq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: shift;
         opcode: [0xC1];
@@ -518,6 +536,8 @@ target_inst SHL64ri(GPR64:dst OUT, GPR64:src IN, i8:amt IN) {
 
 target_inst SHL64rCL(GPR64:dst OUT, GPR64:src IN) {
     MNEMONIC("shlq");
+    FLAGS(WritesCPUFlags);
+    IMPLICIT_USES(cl);
     ENCODING {
         form: shift;
         opcode: [0xD3];
@@ -532,6 +552,7 @@ target_inst SHL64rCL(GPR64:dst OUT, GPR64:src IN) {
 
 target_inst SHR32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
     MNEMONIC("shrl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: shift;
         opcode: [0xC1];
@@ -544,6 +565,8 @@ target_inst SHR32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
 
 target_inst SHR32rCL(GPR32:dst OUT, GPR32:src IN) {
     MNEMONIC("shrl");
+    FLAGS(WritesCPUFlags);
+    IMPLICIT_USES(cl);
     ENCODING {
         form: shift;
         opcode: [0xD3];
@@ -557,6 +580,7 @@ target_inst SHR32rCL(GPR32:dst OUT, GPR32:src IN) {
 
 target_inst SHR64ri(GPR64:dst OUT, GPR64:src IN, i8:amt IN) {
     MNEMONIC("shrq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: shift;
         opcode: [0xC1];
@@ -570,6 +594,8 @@ target_inst SHR64ri(GPR64:dst OUT, GPR64:src IN, i8:amt IN) {
 
 target_inst SHR64rCL(GPR64:dst OUT, GPR64:src IN) {
     MNEMONIC("shrq");
+    FLAGS(WritesCPUFlags);
+    IMPLICIT_USES(cl);
     ENCODING {
         form: shift;
         opcode: [0xD3];
@@ -584,6 +610,7 @@ target_inst SHR64rCL(GPR64:dst OUT, GPR64:src IN) {
 
 target_inst SAR32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
     MNEMONIC("sarl");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: shift;
         opcode: [0xC1];
@@ -596,6 +623,8 @@ target_inst SAR32ri(GPR32:dst OUT, GPR32:src IN, i8:amt IN) {
 
 target_inst SAR32rCL(GPR32:dst OUT, GPR32:src IN) {
     MNEMONIC("sarl");
+    FLAGS(WritesCPUFlags);
+    IMPLICIT_USES(cl);
     ENCODING {
         form: shift;
         opcode: [0xD3];
@@ -609,6 +638,7 @@ target_inst SAR32rCL(GPR32:dst OUT, GPR32:src IN) {
 
 target_inst SAR64ri(GPR64:dst OUT, GPR64:src IN, i8:amt IN) {
     MNEMONIC("sarq");
+    FLAGS(WritesCPUFlags);
     ENCODING {
         form: shift;
         opcode: [0xC1];
@@ -622,6 +652,8 @@ target_inst SAR64ri(GPR64:dst OUT, GPR64:src IN, i8:amt IN) {
 
 target_inst SAR64rCL(GPR64:dst OUT, GPR64:src IN) {
     MNEMONIC("sarq");
+    FLAGS(WritesCPUFlags);
+    IMPLICIT_USES(cl);
     ENCODING {
         form: shift;
         opcode: [0xD3];
