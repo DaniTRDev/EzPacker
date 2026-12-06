@@ -307,7 +307,7 @@ std::vector<uint8_t> CoffWriter::write(const std::pmr::unordered_map<SectionType
                     std::format("CoffWriter: relocation references unknown symbol '{}'", reloc.m_symbolName));
         }
         r.SymbolTableIndex = itSym->second;
-        r.Type = mapCoffRelocType(reloc.m_type);
+        r.Type = m_relocMapper ? m_relocMapper(reloc.m_type) : mapCoffRelocType(reloc.m_type);
 
         if (reloc.m_addend != 0)
         {
@@ -468,7 +468,7 @@ std::vector<uint8_t> CoffWriter::write(const std::pmr::unordered_map<SectionType
             CoffRelocation r{};
             r.VirtualAddress = static_cast<uint32_t>(reloc.m_offset);
             r.SymbolTableIndex = symIdx;
-            r.Type = mapCoffRelocType(reloc.m_type);
+            r.Type = m_relocMapper ? m_relocMapper(reloc.m_type) : mapCoffRelocType(reloc.m_type);
             secInfos[targetSecVecIdx].relocs.push_back(r);
         }
     }
@@ -571,7 +571,7 @@ std::vector<uint8_t> CoffWriter::write(const std::pmr::unordered_map<SectionType
 
     // Write File Header
     CoffFileHeader fileHeader{};
-    fileHeader.Machine = COFF_MACHINE_AMD64;
+    fileHeader.Machine = m_machine;
     fileHeader.NumberOfSections = static_cast<uint16_t>(secInfos.size());
     fileHeader.TimeDateStamp = 0; // Deterministic
     fileHeader.PointerToSymbolTable = symTableOffset;

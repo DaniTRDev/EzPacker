@@ -16,6 +16,7 @@ class DiagnosticCollector;
 
 namespace EzProtector
 {
+class ITargetSecurityHooks;
 
 /**
  * Metadata for a protected binary region registered for runtime integrity verification.
@@ -193,6 +194,9 @@ class EZPROTECTOR_API ProtectionContext
     DiagnosticCollector *getDiagCollector() const noexcept { return m_diagCollector; }
     std::pmr::memory_resource *getArena() const noexcept { return m_arena; }
 
+    void setTargetSecurityHooks(const ITargetSecurityHooks *hooks) noexcept { m_securityHooks = hooks; }
+    const ITargetSecurityHooks *getTargetSecurityHooks() const noexcept { return m_securityHooks; }
+
   private:
     TargetPlatformSpec m_target;
     ProtectionPolicy m_policy;
@@ -213,6 +217,7 @@ class EZPROTECTOR_API ProtectionContext
     std::optional<VmOpcodeTable> m_vmOpcodeTable;
     DiagnosticCollector *m_diagCollector{ nullptr };
     std::pmr::memory_resource *m_arena{ nullptr };
+    const ITargetSecurityHooks *m_securityHooks{ nullptr };
 };
 
 } // namespace EzProtector

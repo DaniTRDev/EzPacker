@@ -4,6 +4,7 @@
 #include "Diagnostics/DiagnosticCollector.h"
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionRegisterInfo.h"
+#include "Function/MirFunctionStackFrame.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
 #include "Instruction/MirInstructionMetadata.h"
@@ -15,6 +16,8 @@
 #include "Operand/MirOperands.h"
 #include "Type/MirType.h"
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,13 +52,50 @@ struct OperandKey
 
 struct ExprKey
 {
+    static constexpr size_t kInlineOps = 4;
+
     MirInstructionOpCode opcode{ MirInstructionOpCode::NOP };
+    uint8_t opCount{ 0 };
     const MirType *dstType{ nullptr };
-    std::vector<OperandKey> ops;
+    std::array<OperandKey, kInlineOps> inlineOps{};
+    std::vector<OperandKey> overflowOps;
+
+    void pushOp(const OperandKey &k)
+    {
+        if (opCount < kInlineOps)
+        {
+            inlineOps[opCount] = k;
+        }
+        else
+        {
+            overflowOps.push_back(k);
+        }
+        ++opCount;
+    }
+
+    size_t size() const noexcept { return opCount; }
+
+    OperandKey &operator[](size_t idx) noexcept
+    {
+        return idx < kInlineOps ? inlineOps[idx] : overflowOps[idx - kInlineOps];
+    }
+
+    const OperandKey &operator[](size_t idx) const noexcept
+    {
+        return idx < kInlineOps ? inlineOps[idx] : overflowOps[idx - kInlineOps];
+    }
 
     bool operator==(const ExprKey &other) const
     {
-        return opcode == other.opcode && dstType == other.dstType && ops == other.ops;
+        if (opcode != other.opcode || dstType != other.dstType || opCount != other.opCount)
+            return false;
+        const size_t inlineN = std::min<size_t>(opCount, kInlineOps);
+        for (size_t i = 0; i < inlineN; ++i)
+        {
+            if (!(inlineOps[i] == other.inlineOps[i]))
+                return false;
+        }
+        return opCount <= kInlineOps || overflowOps == other.overflowOps;
     }
 };
 
@@ -65,8 +105,10 @@ struct ExprKeyHash
     {
         size_t h = static_cast<size_t>(k.opcode) * 0x9e3779b97f4a7c15ULL;
         h ^= reinterpret_cast<uintptr_t>(k.dstType) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        for (const OperandKey &op : k.ops)
+        const size_t n = k.size();
+        for (size_t i = 0; i < n; ++i)
         {
+            const OperandKey &op = k[i];
             size_t oh = static_cast<size_t>(op.kind);
             oh ^= op.val1 + 0x9e3779b97f4a7c15ULL + (oh << 6) + (oh >> 2);
             oh ^= op.val2 + 0x9e3779b97f4a7c15ULL + (oh << 6) + (oh >> 2);
@@ -896,8 +938,42 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
                                                 { return aaPass->alias(func, e.loc, storeLoc) != AliasResult::NoAlias; }),
                                  blockLoads.end());
 
-                // Store-to-load forwarding is disabled pending regalloc/aliasing investigation in wherePathSolver.
-                (void)valOp;
+                bool canForwardStore =
+                        (storeLoc.m_kind == MemoryLocation::BaseKind::StackObject ||
+                         storeLoc.m_kind == MemoryLocation::BaseKind::AllocaReg) &&
+                        !aaPass->isEscaped(func->getId(), storeLoc.m_kind, storeLoc.m_baseId) &&
+                        storeLoc.m_offsetKnown && storeLoc.m_sizeBytes > 0 && valOp && valOp->getMirType();
+                if (canForwardStore && storeLoc.m_kind == MemoryLocation::BaseKind::StackObject)
+                {
+                    canForwardStore = false;
+                    if (storeLoc.m_offset == 0 && func->getStackFrame())
+                    {
+                        for (const StackFrameObject *obj : func->getStackFrame()->getObjects())
+                        {
+                            if (obj && static_cast<MirId>(obj->m_id) == storeLoc.m_baseId && obj->m_type)
+                            {
+                                const MirTypeKind k = obj->m_type->getKind();
+                                canForwardStore = (k == MirTypeKind::Integer || k == MirTypeKind::FloatingPoint ||
+                                                   k == MirTypeKind::Pointer);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (canForwardStore)
+                {
+                    if (valOp->getType() == MirOperandType::Register)
+                    {
+                        if (auto *vr = valOp->get<MirRegister>(); vr && vr->isVirtual())
+                        {
+                            blockLoads.push_back({ storeLoc, valOp->getMirType(), valOp });
+                        }
+                    }
+                    else if (valOp->getType() == MirOperandType::Integer)
+                    {
+                        blockLoads.push_back({ storeLoc, valOp->getMirType(), valOp });
+                    }
+                }
                 continue;
             }
 
@@ -1231,14 +1307,13 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
                 ExprKey key;
                 key.opcode = op;
                 key.dstType = dstType;
-                key.ops.reserve(inst->getOperandCount() > 1 ? inst->getOperandCount() - 1 : 0);
                 for (size_t i = 1; i < inst->getOperandCount(); ++i)
                 {
-                    key.ops.push_back(makeOperandKey(inst->getOperand(i)));
+                    key.pushOp(makeOperandKey(inst->getOperand(i)));
                 }
-                if (isCommutativeCseOp(op) && key.ops.size() == 2 && key.ops[1] < key.ops[0])
+                if (isCommutativeCseOp(op) && key.size() == 2 && key[1] < key[0])
                 {
-                    std::swap(key.ops[0], key.ops[1]);
+                    std::swap(key[0], key[1]);
                 }
 
                 if (auto itE = exprTable.find(key); itE != exprTable.end())

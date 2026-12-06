@@ -2,6 +2,7 @@
 #define EZCORE_DEBUG_INFO_H
 
 #include "Rtti/RttiDescriptor.h"
+#include "Debug/TargetDebugInfo.h"
 
 #include <cstdint>
 #include <string>
@@ -242,6 +243,7 @@ struct DebugCompileUnit
     uint8_t pointerSize{ 8 };                       ///< Target pointer size in bytes (4 or 8).
     bool isLittleEndian{ true };                    ///< Target byte order.
     TargetArch arch{ TargetArch::X86_64 };          ///< Target architecture.
+    TargetDebugInfo debugInfo;                      ///< Target-supplied DWARF/CodeView metadata.
 
     std::vector<DebugSourceFile> files;             ///< Registered source files (1-based IDs).
     std::vector<DebugType> types;                   ///< Type table.

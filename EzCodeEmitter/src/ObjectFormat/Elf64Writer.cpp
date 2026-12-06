@@ -428,7 +428,7 @@ std::vector<uint8_t> Elf64Writer::write(const std::pmr::unordered_map<SectionTyp
             Elf64_Rela r{};
             r.r_offset = reloc.m_offset;
             uint32_t symIdx = itSym->second;
-            uint32_t rType = mapRelocType(reloc.m_type, m_machine);
+            uint32_t rType = m_relocMapper ? m_relocMapper(reloc.m_type) : mapRelocType(reloc.m_type, m_machine);
             // r_info packs the symbol index in the high 32 bits and the type in the low 32.
             r.r_info = (static_cast<uint64_t>(symIdx) << 32) | (rType & 0xFFFFFFFFULL);
             r.r_addend = reloc.m_addend;
@@ -505,7 +505,7 @@ std::vector<uint8_t> Elf64Writer::write(const std::pmr::unordered_map<SectionTyp
 
             Elf64_Rela r{};
             r.r_offset = reloc.m_offset;
-            uint32_t rType = mapRelocType(reloc.m_type, m_machine);
+            uint32_t rType = m_relocMapper ? m_relocMapper(reloc.m_type) : mapRelocType(reloc.m_type, m_machine);
             r.r_info = (static_cast<uint64_t>(symIdx) << 32) | (rType & 0xFFFFFFFFULL);
             r.r_addend = reloc.m_addend;
             relaTable.push_back(r);

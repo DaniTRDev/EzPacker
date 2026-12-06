@@ -1919,8 +1919,6 @@ static int64_t eval2(Node *node, char ***label) {
     *label = &node->unique_label;
     return 0;
   case ND_MEMBER:
-    if (!label)
-      error_tok(node->tok, "not a compile-time constant");
     if (node->ty->kind != TY_ARRAY)
       error_tok(node->tok, "invalid initializer");
     return eval_rval(node->lhs, label) + node->member->offset;
@@ -1941,7 +1939,7 @@ static int64_t eval2(Node *node, char ***label) {
 static int64_t eval_rval(Node *node, char ***label) {
   switch (node->kind) {
   case ND_VAR:
-    if (node->var->is_local)
+    if (!label || node->var->is_local)
       error_tok(node->tok, "not a compile-time constant");
     *label = &node->var->name;
     return 0;
@@ -1952,6 +1950,17 @@ static int64_t eval_rval(Node *node, char ***label) {
   }
 
   error_tok(node->tok, "invalid initializer");
+}
+
+static bool is_const_rval(Node *node) {
+  switch (node->kind) {
+  case ND_DEREF:
+    return is_const_expr(node->lhs);
+  case ND_MEMBER:
+    return is_const_rval(node->lhs);
+  default:
+    return false;
+  }
 }
 
 static bool is_const_expr(Node *node) {
@@ -1985,6 +1994,10 @@ static bool is_const_expr(Node *node) {
   case ND_BITNOT:
   case ND_CAST:
     return is_const_expr(node->lhs);
+  case ND_ADDR:
+    return is_const_rval(node->lhs);
+  case ND_MEMBER:
+    return node->ty->kind == TY_ARRAY && is_const_rval(node->lhs);
   case ND_NUM:
     return true;
   }

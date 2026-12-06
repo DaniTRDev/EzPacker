@@ -1,4 +1,5 @@
 #include "Target/AntiDisassemblyPass.h"
+#include "Target/ITargetSecurityHooks.h"
 #include "CodeSection.h"
 #include "Core/ProtectionContext.h"
 #include "Integrity/IntegrityEngine.h"
@@ -40,10 +41,22 @@ ProtectionPassResult AntiDisassemblyPass::runOnSections(std::span<CodeSection *>
             continue;
         }
         const auto bytes = sec->getMutableData();
-        if (policy.obfuscation.enforceCetCompatibility && !verifyNoRopOrShadowStackViolation(bytes))
+        if (policy.obfuscation.enforceCetCompatibility)
         {
-            return ProtectionPassResult::fail("CET/Shadow Stack violation detected in section " +
-                                              std::string(sec->getName()));
+            bool cetOk = true;
+            if (ctx.getTargetSecurityHooks() != nullptr)
+            {
+                cetOk = ctx.getTargetSecurityHooks()->verifyNoRopOrShadowStackViolation(bytes);
+            }
+            else if (ctx.getTarget().arch == TargetArch::X86_64)
+            {
+                cetOk = verifyNoRopOrShadowStackViolation(bytes);
+            }
+            if (!cetOk)
+            {
+                return ProtectionPassResult::fail("CET/Shadow Stack violation detected in section " +
+                                                  std::string(sec->getName()));
+            }
         }
         ++verified;
     }

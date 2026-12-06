@@ -36,7 +36,6 @@ set(EZTRIPLE_FILES_LIST
         "src/Descriptors/TargetExtensionSet.cpp"
         "src/FrameLowerer/MirFrameLowerer.cpp"
         "src/FrameLowerer/MirFrameLowererPass.cpp"
-        "src/InstructionSelector/MirAddressingModeMatcher.cpp"
         "src/InstructionSelector/MirInstructionSelector.cpp"
         "src/InstructionSelector/MirInstructionSelectorPass.cpp"
         "src/Legalizer/MirLegalizer.cpp"

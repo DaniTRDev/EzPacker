@@ -13,6 +13,7 @@
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Instruction/MirInstructionBuilder.h"
 #include "InstructionSelector/MirInstructionSelector.h"
+#include "InstructionSelector/X86AddressingModeMatcher.h"
 #include "Legalizer/MirLegalizer.h"
 #include "Legalizer/LegalizerInfo.h"
 #include "Legalizer/Actions/LegalizeCallAction.h"

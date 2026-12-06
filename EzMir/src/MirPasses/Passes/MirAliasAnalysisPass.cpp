@@ -229,11 +229,24 @@ MirPassResult MirAliasAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
             for (size_t i = 0; i < inst->getOperandCount(); ++i)
             {
                 const MirOperand *opnd = inst->getOperand(i);
-                if (opnd && opnd->getType() == MirOperandType::Reference)
+                if (!opnd)
+                    continue;
+                if (opnd->getType() == MirOperandType::Reference)
                 {
                     if (const auto *ref = opnd->get<MirReference>(); ref && ref->isStackFrameObject())
                     {
                         processPointerUse(inst, i, MIRID_INVALID, MemoryLocation::BaseKind::StackObject, ref->getRefId());
+                    }
+                }
+                else if (opnd->getType() == MirOperandType::Memory)
+                {
+                    if (const auto *mem = opnd->get<MirMemory>(); mem && mem->getBase() &&
+                        mem->getBase()->getType() == MirOperandType::Reference)
+                    {
+                        if (const auto *ref = mem->getBase()->get<MirReference>(); ref && ref->isStackFrameObject())
+                        {
+                            processPointerUse(inst, i, MIRID_INVALID, MemoryLocation::BaseKind::StackObject, ref->getRefId());
+                        }
                     }
                 }
             }
@@ -263,11 +276,16 @@ MirPassResult MirAliasAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
 
 bool MirAliasAnalysisPass::isEscaped(MirId funcId, MemoryLocation::BaseKind kind, MirId baseId) const
 {
-    (void)funcId;
-    (void)kind;
-    (void)baseId;
-    // Conservatively treat all stack/alloca bases as potentially escaped until
-    // MirMemory-based and inter-instruction escape tracking is complete.
+    if (kind == MemoryLocation::BaseKind::StackObject)
+    {
+        auto it = m_escapedStackObjects.find(funcId);
+        return it != m_escapedStackObjects.end() && it->second.find(baseId) != it->second.end();
+    }
+    if (kind == MemoryLocation::BaseKind::AllocaReg)
+    {
+        auto it = m_escapedAllocaRegs.find(funcId);
+        return it != m_escapedAllocaRegs.end() && it->second.find(baseId) != it->second.end();
+    }
     return true;
 }
 

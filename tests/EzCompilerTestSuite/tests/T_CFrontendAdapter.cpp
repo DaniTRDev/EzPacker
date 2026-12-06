@@ -17,7 +17,7 @@ class CFrontendAdapterTest : public EzCompilerTestSuite
     std::unique_ptr<DriverContext> createDriverContext()
     {
         CommandLineOptions options;
-        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
         options.optLevel = OptimizationLevel::O0;
         options.emissionStage = EmissionStage::GenericMir;
 
@@ -688,7 +688,7 @@ TEST_F(CFrontendAdapterTest, CompilesFullChibiccAstCoverage)
 TEST_F(CFrontendAdapterTest, CompilesHostedStandardLibraryFunctions)
 {
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::GenericMir;
     options.freestanding = false;
@@ -737,7 +737,7 @@ TEST_F(CFrontendAdapterTest, CompilesHostedStandardLibraryFunctions)
 TEST_F(CFrontendAdapterTest, CompilesHostedHeadersCoverage)
 {
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::GenericMir;
     options.freestanding = false;
@@ -778,7 +778,7 @@ TEST_F(CFrontendAdapterTest, CompilesHostedHeadersCoverage)
 TEST_F(CFrontendAdapterTest, CompilesHostedMuslPosixAndStdlibCoverage)
 {
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::GenericMir;
     options.freestanding = false;

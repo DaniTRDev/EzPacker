@@ -41,13 +41,14 @@ struct CommandLineOptions
     std::string inputFilePath;                            ///< Source/IR file to compile.
     std::string outputFilePath;                           ///< Destination file path.
     std::string diagOutFilePath;                          ///< Destination of the diagnostic log file.
-    TargetTriple target{ TargetTriple::getHostTriple() }; ///< Requested target triple.
+    EzCore::TargetTriple target{ EzCore::TargetTriple::getHostTriple() }; ///< Requested target triple.
     EmissionStage emissionStage{ EmissionStage::Object }; ///< Stage at which compilation stops.
     OptimizationLevel optLevel{ OptimizationLevel::O0 };  ///< Requested optimization level.
 
     bool verbose{ false };               ///< Enables verbose diagnostic logging.
     bool printPasses{ false };           ///< Prints pass names as they run.
     bool timePasses{ false };            ///< Reports per-pass execution times.
+    bool instStats{ false };             ///< Prints produced instruction kind counts.
     bool isPositionIndependent{ false }; ///< Generates position-independent code.
     bool enableRtti{ true };             ///< Generates runtime type information (RTTI) and source references.
     EzCore::Debug::DebugLevel debugLevel{ EzCore::Debug::DebugLevel::None };   ///< Debug information granularity.

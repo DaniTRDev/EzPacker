@@ -12,6 +12,16 @@ if(NOT Python3_FOUND)
 endif()
 
 set(SQLITE_AMALGAMATION_DIR "" CACHE PATH "Directory containing sqlite3.c and sqlite3.h")
+if(NOT SQLITE_AMALGAMATION_DIR)
+    file(GLOB _sqlite_candidates LIST_DIRECTORIES true "${CMAKE_BINARY_DIR}/sqlite/sqlite-amalgamation-*")
+    list(SORT _sqlite_candidates ORDER DESCENDING)
+    foreach(_cand IN LISTS _sqlite_candidates)
+        if(EXISTS "${_cand}/sqlite3.c" AND EXISTS "${_cand}/sqlite3.h")
+            set(SQLITE_AMALGAMATION_DIR "${_cand}")
+            break()
+        endif()
+    endforeach()
+endif()
 set(SQLITE_HARNESS_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/sqlite_harness.py")
 
 if(CMAKE_C_COMPILER)
@@ -38,6 +48,7 @@ add_custom_target(sqlite-test-harness
         --opts O0,O1,O2
         --jobs 1,4
         --verify-determinism
+        --protect-profiles light
     DEPENDS ezc
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Running SQLite amalgamation compilation, determinism, and runtime verification harness"
@@ -60,13 +71,28 @@ add_custom_target(sqlite-benchmark
 
 if(SQLITE_AMALGAMATION_DIR AND EXISTS "${SQLITE_AMALGAMATION_DIR}/sqlite3.c")
     add_test(
-        NAME SqliteAmalgamationCompileAndVerify
+        NAME SqliteAmalgamation_EzCompiler
         COMMAND ${Python3_EXECUTABLE} "${SQLITE_HARNESS_SCRIPT}"
             --ezc-bin "$<TARGET_FILE:ezc>"
             --sqlite-dir "${SQLITE_AMALGAMATION_DIR}"
             ${SQLITE_REF_ARGS}
-            --opts O0,O1,O2
+            --opts O2
             --jobs 1,4
             --verify-determinism
+            --iters 10000
+            --trials 1
+    )
+    add_test(
+        NAME SqliteAmalgamation_EzProtector
+        COMMAND ${Python3_EXECUTABLE} "${SQLITE_HARNESS_SCRIPT}"
+            --ezc-bin "$<TARGET_FILE:ezc>"
+            --sqlite-dir "${SQLITE_AMALGAMATION_DIR}"
+            ${SQLITE_REF_ARGS}
+            --opts O2
+            --jobs 1
+            --skip-unprotected
+            --protect-profiles light
+            --iters 10000
+            --trials 1
     )
 endif()

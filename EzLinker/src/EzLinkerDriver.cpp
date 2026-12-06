@@ -1,4 +1,5 @@
 #include "EzLinkerDriver.h"
+#include "TargetTriple.h"
 #include <algorithm>
 #include <cstdlib>
 #include <sstream>
@@ -152,12 +153,15 @@ void appendUnixLibraryArgs(const std::filesystem::path &libPath,
     }
 }
 
-void appendWindowsImportLibPaths(const std::filesystem::path &linkerPath, std::vector<std::string> &args)
+void appendWindowsImportLibPaths(const std::filesystem::path &linkerPath, const std::string &targetTriple,
+                                 std::vector<std::string> &args)
 {
     std::error_code ec;
     std::filesystem::path binDir = linkerPath.parent_path();
+    const EzCore::TargetTriple parsed = EzCore::TargetTriple::parse(targetTriple);
+    const std::string mingwTuple = parsed.getArch() + "-w64-mingw32";
     std::vector<std::filesystem::path> mingwCandidates = {
-        binDir / ".." / "x86_64-w64-mingw32" / "lib",
+        binDir / ".." / mingwTuple / "lib",
         binDir / ".." / "lib"
     };
     for (const auto &cand : mingwCandidates)
@@ -511,7 +515,7 @@ void EzLinkerDriver::appendElfArgs(const LinkerOptions &opts,
         appendUnixLibraryArgs(muslPath, "EzMusl", args);
         if (winTarget)
         {
-            appendWindowsImportLibPaths(linkerPath, args);
+            appendWindowsImportLibPaths(linkerPath, opts.targetTriple, args);
             args.push_back("-lkernel32");
         }
     }

@@ -12,7 +12,9 @@
 #include "Type/MirTypeTable.h"
 #include "FlexNumber/FlexInt.h"
 #include "chibicc.h"
+#include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
@@ -335,14 +337,29 @@ bool CFrontendAdapter::compileSourceToMir(DriverContext &ctx, std::string_view s
 {
     m_wrapper.setTargetTriple(ctx.getOptions().target);
     m_wrapper.setHostedMode(!ctx.getOptions().freestanding);
+    const auto parseStart = std::chrono::steady_clock::now();
     auto parseRes = m_wrapper.parseFile(sourcePath);
+    const auto parseEnd = std::chrono::steady_clock::now();
+    if (ctx.getOptions().timePasses)
+    {
+        const double ms = std::chrono::duration<double, std::milli>(parseEnd - parseStart).count();
+        std::cerr << "Phase: CFrontend::parseFile : " << ms << " ms\n";
+    }
     if (!parseRes.success)
     {
         ctx.getDiagCollector()->error("CFrontend", "{}", parseRes.errorMessage);
         return false;
     }
 
-    return lowerAstToMir(ctx, parseRes.astRoot, outMirCtx, sourcePath);
+    const auto lowerStart = std::chrono::steady_clock::now();
+    const bool ok = lowerAstToMir(ctx, parseRes.astRoot, outMirCtx, sourcePath);
+    const auto lowerEnd = std::chrono::steady_clock::now();
+    if (ctx.getOptions().timePasses)
+    {
+        const double ms = std::chrono::duration<double, std::milli>(lowerEnd - lowerStart).count();
+        std::cerr << "Phase: CFrontend::lowerAstToMir : " << ms << " ms\n";
+    }
+    return ok;
 }
 
 bool CFrontendAdapter::compileStringToMir(DriverContext &ctx, std::string_view sourceCode, MirBuilderContext &outMirCtx, std::string_view virtualFileName)

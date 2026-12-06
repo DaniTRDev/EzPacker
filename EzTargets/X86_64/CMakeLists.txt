@@ -12,6 +12,7 @@ add_subdirectory(Registration)
 set(EZTARGETS_X86_64_FILES_LIST
         "include/EzTargetsX86_64Common.h"
         "include/InstructionSelector/X86_64TargetInstructionSelector.h"
+        "include/InstructionSelector/X86AddressingModeMatcher.h"
         "include/FrameLowerer/X86_64FrameLowerer.h"
         "include/RegisterAllocator/X86_64RegisterAllocator.h"
         "include/Lowering/X86_64Lowering.h"
@@ -24,6 +25,7 @@ set(EZTARGETS_X86_64_FILES_LIST
         "include/BranchRelaxation/BranchRelaxer.h"
 
         "src/InstructionSelector/X86_64TargetInstructionSelector.cpp"
+        "src/InstructionSelector/X86AddressingModeMatcher.cpp"
         "src/FrameLowerer/X86_64FrameLowerer.cpp"
         "src/RegisterAllocator/X86_64RegisterAllocator.cpp"
         "src/Lowering/X86_64Lowering.cpp"

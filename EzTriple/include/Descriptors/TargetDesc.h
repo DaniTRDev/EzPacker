@@ -2,6 +2,10 @@
 #define EZTRIPLE_TARGET_DESC_H
 
 #include "EzTripleCommon.h"
+#include "Debug/TargetDebugInfo.h"
+#include <optional>
+#include <utility>
+#include <vector>
 #include "Operand/MirRegisterReference.h"
 #include "Descriptors/TargetExtensionSet.h"
 
@@ -106,6 +110,30 @@ class TargetDesc
     virtual size_t getStackSlotSize() const = 0;
 
     /**
+     * Returns target-supplied DWARF/CodeView debug metadata.
+     */
+    virtual const EzCore::Debug::TargetDebugInfo &getDebugInfo() const
+    {
+        static const EzCore::Debug::TargetDebugInfo kDefaultDebugInfo{};
+        return kDefaultDebugInfo;
+    }
+
+    /**
+     * Returns the target's hardwired zero register (e.g. RISC-V x0), if any.
+     */
+    virtual std::optional<MirRegisterRef> getHardwiredZeroRegister() const { return std::nullopt; }
+
+    /**
+     * Returns registers that are architecturally protected from dead-write elimination (e.g. sp, fp, zero).
+     */
+    virtual std::vector<MirRegisterRef> getArchitecturallyProtectedRegs() const { return {}; }
+
+    /**
+     * Returns predefined C preprocessor macros (name, value) for this target.
+     */
+    virtual std::vector<std::pair<std::string_view, std::string_view>> getPredefinedCMacros() const { return {}; }
+
+    /**
      * Initializes the target descriptor. This is the function that starts creating everything needed by the descriptor.
      */
     virtual void initialize() = 0;
@@ -167,6 +195,12 @@ class TargetDesc
      * Finds a target instruction descriptor by mnemonic (case-insensitive), or nullptr if not found.
      */
     virtual const class MirTargetInstructionDesc *findInstructionDesc(std::string_view /*mnemonic*/) const { return nullptr; }
+
+    /**
+     * Returns a register-to-register move instruction descriptor for the given register class,
+     * or nullptr if none is available.
+     */
+    virtual const class MirTargetInstructionDesc *getRegMoveInstructionDesc(const class MirRegisterClass *regClass) const;
 
     /**
      * Checks if the specified extension is enabled for this target.

@@ -72,6 +72,11 @@ void CommandLineParser::setupArguments()
             .default_value(false)
             .implicit_value(true);
 
+    m_program->add_argument("--inst-stats")
+            .help("Report produced instruction counts grouped by kind")
+            .default_value(false)
+            .implicit_value(true);
+
     m_program->add_argument("-fPIC")
             .help("Generate position-independent code")
             .default_value(false)
@@ -298,11 +303,11 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
     std::string targetStr = m_program->get<std::string>("--target");
     if (!targetStr.empty())
     {
-        outOptions.target = TargetTriple::parse(targetStr);
+        outOptions.target = EzCore::TargetTriple::parse(targetStr);
     }
     else
     {
-        outOptions.target = TargetTriple::getHostTriple();
+        outOptions.target = EzCore::TargetTriple::getHostTriple();
     }
 
     // Output path
@@ -389,6 +394,7 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
     outOptions.verbose = m_program->get<bool>("-v");
     outOptions.printPasses = m_program->get<bool>("--print-passes");
     outOptions.timePasses = m_program->get<bool>("--time-passes");
+    outOptions.instStats = m_program->get<bool>("--inst-stats");
     outOptions.isPositionIndependent = m_program->get<bool>("-fPIC");
 
     // RTTI settings: default is enabled unless --no-rtti or -fno-rtti is explicitly passed

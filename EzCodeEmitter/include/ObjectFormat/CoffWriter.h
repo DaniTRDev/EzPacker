@@ -5,6 +5,7 @@
 #include "CodeSection.h"
 #include "ObjectFormat/IObjectWriter.h"
 #include "ObjectFormat/ObjectSymbol.h"
+#include <functional>
 #include <vector>
 
 namespace EzCodeEmitter::ObjectFormat
@@ -48,10 +49,29 @@ class CoffWriter : public IObjectWriter
      */
     void clear() override;
 
+    using RelocMapper = std::function<uint16_t(TargetCodeRelocationType)>;
+
+    /**
+     * Sets the COFF machine architecture (e.g. 0x8664 for IMAGE_FILE_MACHINE_AMD64).
+     */
+    void setMachine(uint16_t machine) noexcept { m_machine = machine; }
+
+    /**
+     * Returns the configured COFF machine architecture.
+     */
+    uint16_t getMachine() const noexcept { return m_machine; }
+
+    /**
+     * Sets a target-supplied relocation type mapper.
+     */
+    void setRelocMapper(RelocMapper mapper) { m_relocMapper = std::move(mapper); }
+
   private:
     std::vector<ObjectSymbol> m_symbols;           ///< Symbols to materialize in the COFF symbol table.
     std::vector<ObjectRelocEntry> m_relocs;        ///< Relocations to materialize per section.
     std::vector<ExtraObjectSection> m_extraSections; ///< Extra raw sections (e.g., CodeView debug sections).
+    uint16_t m_machine{ 0x8664 };                  ///< COFF machine architecture (default: IMAGE_FILE_MACHINE_AMD64).
+    RelocMapper m_relocMapper;                     ///< Optional target-supplied relocation mapper.
 };
 
 } // namespace EzCodeEmitter::ObjectFormat

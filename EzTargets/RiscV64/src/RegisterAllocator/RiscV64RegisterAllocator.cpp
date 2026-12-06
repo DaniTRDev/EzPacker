@@ -24,7 +24,7 @@ void RiscV64RegisterAllocator::collectTargetReservedRegs(TargetDesc *targetDesc,
     // RISC-V ABI permanently reserves x0 (zero, hardwired 0), x3 (gp), and x4 (tp).
     for (MirRegisterBank *bank : targetDesc->getAvailableRegisterBanks())
     {
-        if (!bank || bank->getName() != "GPR")
+        if (!bank || bank->getKind() != MirRegisterBankKind::GPR)
         {
             continue;
         }

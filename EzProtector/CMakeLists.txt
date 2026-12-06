@@ -8,6 +8,7 @@ set(EZPROTECTOR_LIB_FILES_LIST
         "include/Core/ProtectionContext.h"
         "include/Target/TargetPlatformSpec.h"
         "include/Target/IPlatformBackend.h"
+        "include/Target/ITargetSecurityHooks.h"
         "include/Target/WindowsPlatformBackend.h"
         "include/Target/LinuxPlatformBackend.h"
         "include/Target/PlatformBackendFactory.h"

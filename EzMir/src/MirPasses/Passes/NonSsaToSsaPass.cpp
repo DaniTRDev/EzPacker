@@ -62,6 +62,11 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
     m_resc = &fnArena;
 
     m_result.clear();
+    const size_t numBlocks = func->getBlockCount();
+    m_result.m_immDomTree.reserve(numBlocks);
+    m_result.m_postOrderIndexes.reserve(numBlocks);
+    m_result.m_domFrontier.reserve(numBlocks);
+    m_result.m_postOrderNodes.reserve(numBlocks);
 
     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass", "--- Starting SSA Construction for function ---");
 

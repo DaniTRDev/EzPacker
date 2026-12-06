@@ -1,12 +1,41 @@
 #include "TargetTriple.h"
-#include <sstream>
 #include <algorithm>
+#include <cctype>
+#include <format>
+#include <vector>
 
-namespace EzCompiler
+namespace EzCore
 {
 
+namespace
+{
+
+std::string toLowerCopy(std::string_view sv)
+{
+    std::string out(sv);
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return out;
+}
+
+std::string_view detectHostArch() noexcept
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    return "x86_64";
+#elif defined(__riscv) && (__riscv_xlen == 64)
+    return "riscv64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "aarch64";
+#else
+    return "unknown";
+#endif
+}
+
+} // namespace
+
 TargetTriple::TargetTriple(std::string_view arch, std::string_view vendor, std::string_view sys, std::string_view abi) :
-    m_arch(arch), m_vendor(vendor), m_sys(sys), m_abi(abi)
+    m_arch(toLowerCopy(arch)), m_vendor(toLowerCopy(vendor)), m_sys(toLowerCopy(sys)), m_abi(toLowerCopy(abi))
 {
 }
 
@@ -25,7 +54,7 @@ TargetTriple TargetTriple::parse(std::string_view tripleStr)
         {
             if (!current.empty())
             {
-                parts.push_back(current);
+                parts.push_back(toLowerCopy(current));
                 current.clear();
             }
         }
@@ -36,19 +65,27 @@ TargetTriple TargetTriple::parse(std::string_view tripleStr)
     }
     if (!current.empty())
     {
-        parts.push_back(current);
+        parts.push_back(toLowerCopy(current));
     }
 
     // Single alias overrides
     if (parts.size() == 1)
     {
-        if (parts[0] == "x86_64" || parts[0] == "amd64")
+        if (parts[0] == "x86_64" || parts[0] == "amd64" || parts[0] == "x64")
         {
             return getHostTriple();
         }
-        if (parts[0] == "riscv64" || parts[0] == "riscv")
+        if (parts[0] == "riscv64" || parts[0] == "riscv" || parts[0] == "rv64")
         {
             return TargetTriple(parts[0], "unknown", "linux", "gnu");
+        }
+        if (parts[0] == "windows" || parts[0] == "win32")
+        {
+            return TargetTriple(detectHostArch(), "pc", "windows", "msvc");
+        }
+        if (parts[0] == "linux")
+        {
+            return TargetTriple(detectHostArch(), "unknown", "linux", "gnu");
         }
         return TargetTriple(parts[0], "unknown", "none", "elf");
     }
@@ -94,12 +131,13 @@ TargetTriple TargetTriple::parse(std::string_view tripleStr)
 
 TargetTriple TargetTriple::getHostTriple()
 {
+    const std::string_view arch = detectHostArch();
 #if defined(_WIN32) || defined(_WIN64)
-    return TargetTriple("x86_64", "pc", "windows", "msvc");
+    return TargetTriple(arch, "pc", "windows", "msvc");
 #elif defined(__APPLE__)
-    return TargetTriple("x86_64", "apple", "darwin", "macho");
+    return TargetTriple(arch, "apple", "darwin", "macho");
 #else
-    return TargetTriple("x86_64", "unknown", "linux", "gnu");
+    return TargetTriple(arch, "unknown", "linux", "gnu");
 #endif
 }
 
@@ -117,9 +155,11 @@ bool TargetTriple::isRiscV64() const noexcept
     return m_arch == "riscv64" || m_arch == "rv64gc" || m_arch == "rv64" || (m_arch == "riscv");
 }
 
+bool TargetTriple::isAArch64() const noexcept { return m_arch == "aarch64" || m_arch == "arm64"; }
+
 bool TargetTriple::isWindows() const noexcept
 {
-    return m_sys == "windows" || m_sys == "win32" || m_abi == "msvc" || m_abi == "coff";
+    return m_sys == "windows" || m_sys == "win32" || m_abi == "msvc" || m_abi == "coff" || m_abi == "mingw";
 }
 
 bool TargetTriple::isLinux() const noexcept { return m_sys == "linux"; }
@@ -139,4 +179,4 @@ bool TargetTriple::operator==(const TargetTriple &other) const noexcept
 
 bool TargetTriple::operator!=(const TargetTriple &other) const noexcept { return !(*this == other); }
 
-} // namespace EzCompiler
+} // namespace EzCore

@@ -190,10 +190,9 @@ void X86_64FrameLowerer::insertPrologue(FrameLowererCtx &ctx)
 
     // 4b. Reserve 16-byte aligned outgoing call argument area at [%rsp + 0 .. outgoingArea - 1].
     size_t rawOutgoingBytes = setup.m_analysisData ? setup.m_analysisData->m_maxOutgoingArgBytes : 0U;
-    if (setup.m_analysisData && setup.m_analysisData->m_hasCalls && setup.m_cc &&
-        std::string_view(setup.m_cc->getName()) == "Win64")
+    if (setup.m_analysisData && setup.m_analysisData->m_hasCalls && setup.m_cc)
     {
-        rawOutgoingBytes = std::max<size_t>(rawOutgoingBytes, 32U);
+        rawOutgoingBytes = std::max<size_t>(rawOutgoingBytes, setup.m_cc->getShadowSpaceSize());
     }
     const size_t outgoingAreaBytes = (rawOutgoingBytes + 15U) & ~size_t(15U);
     if (outgoingAreaBytes > 0)

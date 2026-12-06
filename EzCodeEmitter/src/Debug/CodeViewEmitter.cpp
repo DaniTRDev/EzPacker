@@ -720,7 +720,9 @@ std::vector<ObjectFormat::ExtraObjectSection> CodeViewEmitter::emit(const EzCore
                 {
                     const bool useFp = (var.location.kind == EzCore::Debug::DebugLocationKind::FrameBaseOffset &&
                                         fn.hasFramePointer);
-                    const uint16_t cvReg = EzCore::Debug::mapX86_64ToCodeViewReg(useFp ? 5 : 4, false, 8);
+                    const uint16_t cvReg = cu.debugInfo.mapCodeViewRegFn
+                                                   ? (useFp ? cu.debugInfo.codeViewFpReg : cu.debugInfo.codeViewSpReg)
+                                                   : EzCore::Debug::mapX86_64ToCodeViewReg(useFp ? 5 : 4, false, 8);
                     std::vector<uint8_t> regRel;
                     appendU32(regRel, static_cast<uint32_t>(static_cast<int32_t>(var.location.offset)));
                     appendU32(regRel, varType);
@@ -732,8 +734,11 @@ std::vector<ObjectFormat::ExtraObjectSection> CodeViewEmitter::emit(const EzCore
                 {
                     const auto *ty = cu.findType(var.typeId);
                     const uint32_t sz = (ty && ty->sizeInBytes > 0) ? static_cast<uint32_t>(ty->sizeInBytes) : 8;
-                    const uint16_t cvReg = EzCore::Debug::mapX86_64ToCodeViewReg(
-                            var.location.regId, var.location.isFpr, sz);
+                    const uint16_t cvReg = cu.debugInfo.mapCodeViewRegFn
+                                                   ? cu.debugInfo.mapCodeViewReg(
+                                                             var.location.regId, var.location.isFpr, sz)
+                                                   : EzCore::Debug::mapX86_64ToCodeViewReg(
+                                                             var.location.regId, var.location.isFpr, sz);
                     if (cvReg != 0)
                     {
                         std::vector<uint8_t> regRec;

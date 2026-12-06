@@ -53,6 +53,35 @@ bool isIntegerAllOnes(const MirOperand *op)
     return (~imm->getValue()).isZero();
 }
 
+int getPositivePowerOfTwoShift(const MirOperand *op)
+{
+    if (!op || op->getType() != MirOperandType::Integer)
+    {
+        return -1;
+    }
+    const auto *imm = op->get<MirInteger>();
+    if (!imm)
+    {
+        return -1;
+    }
+    const auto &val = imm->getValue();
+    if (val.isZero() || val.isNeg() || val.getBitSize() > 64)
+    {
+        return -1;
+    }
+    uint64_t u = val.getU64();
+    if (u <= 1 || (u & (u - 1)) != 0)
+    {
+        return -1;
+    }
+    int shift = 0;
+    while ((u >>= 1) != 0)
+    {
+        ++shift;
+    }
+    return shift;
+}
+
 bool areSameRegister(const MirOperand *opA, const MirOperand *opB)
 {
     if (!opA || !opB)
@@ -204,6 +233,74 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
             {
                 rewriteToZero(inst);
                 return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op2); shift > 0)
+            {
+                MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                MirOperandBuilder ob(m_ctx);
+                inst->setOpcode(MirInstructionOpCode::SHL);
+                ib.swapOperand(inst, ob.buildInt(op2->get<MirInteger>()->getMirType(), FlexInt(shift)), 2);
+                m_result.m_algebraicSimplifications++;
+                return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op1); shift > 0)
+            {
+                MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                MirOperandBuilder ob(m_ctx);
+                inst->setOpcode(MirInstructionOpCode::SHL);
+                ib.swapOperand(inst, op2, 1);
+                ib.swapOperand(inst, ob.buildInt(op1->get<MirInteger>()->getMirType(), FlexInt(shift)), 2);
+                m_result.m_algebraicSimplifications++;
+                return true;
+            }
+            break;
+        }
+        case MirInstructionOpCode::DIV:
+        {
+            if (isIntegerOne(op2))
+            {
+                rewriteToMov(inst, op1);
+                return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op2); shift > 0)
+            {
+                MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                MirOperandBuilder ob(m_ctx);
+                inst->setOpcode(MirInstructionOpCode::SHR);
+                ib.swapOperand(inst, ob.buildInt(op2->get<MirInteger>()->getMirType(), FlexInt(shift)), 2);
+                m_result.m_algebraicSimplifications++;
+                return true;
+            }
+            break;
+        }
+        case MirInstructionOpCode::IDIV:
+        {
+            if (isIntegerOne(op2))
+            {
+                rewriteToMov(inst, op1);
+                return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op2); shift > 0)
+            {
+                MirType *ty = op1->getMirType();
+                const size_t bits = ty ? ty->getTotalSizeInBits() : 0;
+                if (op1->getType() == MirOperandType::Register &&
+                    bits >= 8 && bits <= 64 && shift < static_cast<int>(bits) - 1)
+                {
+                    MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                    MirOperandBuilder ob(m_ctx);
+                    MirRegister *signReg = ob.buildVReg(ty, "idiv_sign");
+                    MirRegister *biasReg = ob.buildVReg(ty, "idiv_bias");
+                    MirRegister *adjReg = ob.buildVReg(ty, "idiv_adj");
+                    ib.SAR(signReg, op1, ob.buildInt(ty, FlexInt(bits - 1)));
+                    ib.SHR(biasReg, signReg, ob.buildInt(ty, FlexInt(bits - static_cast<size_t>(shift))));
+                    ib.ADD(adjReg, op1, biasReg);
+                    inst->setOpcode(MirInstructionOpCode::SAR);
+                    ib.swapOperand(inst, adjReg, 1);
+                    ib.swapOperand(inst, ob.buildInt(ty, FlexInt(shift)), 2);
+                    m_result.m_algebraicSimplifications++;
+                    return true;
+                }
             }
             break;
         }

@@ -1,23 +1,8 @@
 #include "Target/TargetPlatformSpec.h"
-#include <algorithm>
-#include <cctype>
+#include "TargetTriple.h"
 
 namespace EzProtector
 {
-
-namespace
-{
-
-std::string toLowerCopy(std::string_view sv)
-{
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
-
-} // namespace
 
 TargetPlatformSpec TargetPlatformSpec::fromTriple(std::string_view triple)
 {
@@ -26,44 +11,32 @@ TargetPlatformSpec TargetPlatformSpec::fromTriple(std::string_view triple)
         return detectHost();
     }
 
+    const EzCore::TargetTriple parsed = EzCore::TargetTriple::parse(triple);
     TargetPlatformSpec spec;
     spec.rawTriple = std::string(triple);
-    const std::string lower = toLowerCopy(triple);
 
-    if (lower.find("x86_64") != std::string::npos || lower.find("amd64") != std::string::npos ||
-        lower.find("x64") != std::string::npos)
+    if (parsed.isX86_64())
     {
         spec.arch = TargetArch::X86_64;
     }
-    else if (lower.find("riscv64") != std::string::npos || lower.find("rv64") != std::string::npos)
+    else if (parsed.isRiscV64())
     {
         spec.arch = TargetArch::RiscV64;
     }
-    else if (lower.find("aarch64") != std::string::npos || lower.find("arm64") != std::string::npos)
+    else if (parsed.isAArch64())
     {
         spec.arch = TargetArch::Arm64;
     }
 
-    if (lower.find("windows") != std::string::npos || lower.find("win32") != std::string::npos ||
-        lower.find("msvc") != std::string::npos || lower.find("mingw") != std::string::npos ||
-        lower.find("coff") != std::string::npos)
+    if (parsed.isWindows())
     {
         spec.os = TargetOs::Windows;
         spec.format = BinaryFormat::CoffPe;
-        if (spec.arch == TargetArch::Unknown)
-        {
-            spec.arch = TargetArch::X86_64;
-        }
     }
-    else if (lower.find("linux") != std::string::npos || lower.find("gnu") != std::string::npos ||
-             lower.find("musl") != std::string::npos || lower.find("elf") != std::string::npos)
+    else if (parsed.isLinux() || parsed.isElf())
     {
         spec.os = TargetOs::Linux;
         spec.format = BinaryFormat::Elf64;
-        if (spec.arch == TargetArch::Unknown)
-        {
-            spec.arch = TargetArch::X86_64;
-        }
     }
 
     return spec;
@@ -71,30 +44,34 @@ TargetPlatformSpec TargetPlatformSpec::fromTriple(std::string_view triple)
 
 TargetPlatformSpec TargetPlatformSpec::detectHost()
 {
+    const EzCore::TargetTriple host = EzCore::TargetTriple::getHostTriple();
     TargetPlatformSpec spec;
 
-#if defined(__x86_64__) || defined(_M_X64)
-    spec.arch = TargetArch::X86_64;
-#elif defined(__riscv) && (__riscv_xlen == 64)
-    spec.arch = TargetArch::RiscV64;
-#elif defined(__aarch64__) || defined(_M_ARM64)
-    spec.arch = TargetArch::Arm64;
-#else
-    spec.arch = TargetArch::Unknown;
-#endif
+    if (host.isX86_64())
+    {
+        spec.arch = TargetArch::X86_64;
+    }
+    else if (host.isRiscV64())
+    {
+        spec.arch = TargetArch::RiscV64;
+    }
+    else if (host.isAArch64())
+    {
+        spec.arch = TargetArch::Arm64;
+    }
 
-#if defined(_WIN32)
-    spec.os = TargetOs::Windows;
-    spec.format = BinaryFormat::CoffPe;
-#elif defined(__linux__)
-    spec.os = TargetOs::Linux;
-    spec.format = BinaryFormat::Elf64;
-#else
-    spec.os = TargetOs::Unknown;
-    spec.format = BinaryFormat::Unknown;
-#endif
+    if (host.isWindows())
+    {
+        spec.os = TargetOs::Windows;
+        spec.format = BinaryFormat::CoffPe;
+    }
+    else if (host.isLinux())
+    {
+        spec.os = TargetOs::Linux;
+        spec.format = BinaryFormat::Elf64;
+    }
 
-    spec.rawTriple = spec.toTripleString();
+    spec.rawTriple = host.toString();
     return spec;
 }
 

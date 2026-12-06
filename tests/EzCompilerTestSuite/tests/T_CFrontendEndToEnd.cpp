@@ -51,7 +51,7 @@ TEST_F(CFrontendEndToEndTest, TestFullCompilationCSourceToElf64)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::Object;
 
@@ -108,7 +108,7 @@ TEST_F(CFrontendEndToEndTest, TestFullCompilationCSourceToCoff)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+    options.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::Object;
 
@@ -178,7 +178,7 @@ TEST_F(CFrontendEndToEndTest, TestCSourceWithPreprocessorMacrosAndIncludes)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.includePaths.push_back(incDir);
     options.macroDefines.push_back("MULTIPLIER=10");
     options.emissionStage = EmissionStage::Assembly;
@@ -221,7 +221,7 @@ TEST_F(CFrontendEndToEndTest, TestCSourceLoopsAndOptimizationO2)
 
     CommandLineOptions options;
     options.inputFilePath = cPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O2;
     options.emissionStage = EmissionStage::Assembly;
 
@@ -271,7 +271,7 @@ TEST_F(CFrontendEndToEndTest, TestFreestandingHeadersEndToEndToElf)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O1;
     options.emissionStage = EmissionStage::Object;
 
@@ -340,7 +340,7 @@ TEST_F(CFrontendEndToEndTest, TestFullCompilationHostedCSourceToElf64)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O1;
     options.emissionStage = EmissionStage::Object;
     options.freestanding = false;
@@ -412,7 +412,7 @@ TEST_F(CFrontendEndToEndTest, TestFullCompilationHostedCSourceToCoff)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-pc-windows-coff");
+    options.target = EzCore::TargetTriple::parse("x86_64-pc-windows-coff");
     options.optLevel = OptimizationLevel::O1;
     options.emissionStage = EmissionStage::Object;
     options.freestanding = false;
@@ -481,7 +481,7 @@ TEST_F(CFrontendEndToEndTest, TestFullCompilationHostedMuslFeaturesToElf64)
     CommandLineOptions options;
     options.inputFilePath = cPath;
     options.outputFilePath = outPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O1;
     options.emissionStage = EmissionStage::Object;
     options.freestanding = false;
@@ -540,7 +540,7 @@ TEST_F(CFrontendEndToEndTest, CFrontendNativeStructAndDynamicAllocsMir)
 
     CommandLineOptions options;
     options.inputFilePath = cPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.freestanding = true;
     options.noStdLib = true;

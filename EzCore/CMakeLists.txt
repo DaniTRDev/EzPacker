@@ -4,6 +4,7 @@ set(EZCORE_FILES_LIST
         "include/CliExitCode.h"
         "include/StringUtils.h"
         "include/NameRegistry.h"
+        "include/TargetTriple.h"
         "include/LibBFWrapper.h"
         "include/Diagnostics/DiagnosticBuilder.h"
         "include/Diagnostics/DiagnosticCollector.h"
@@ -19,6 +20,7 @@ set(EZCORE_FILES_LIST
         "include/SourceManager/SourceManager.h"
         "include/Rtti/RttiDescriptor.h"
         "include/Debug/DebugInfo.h"
+        "include/Debug/TargetDebugInfo.h"
         "include/Concurrency/ThreadPool.h"
         "include/Concurrency/ParallelFor.h"
 
@@ -33,6 +35,7 @@ set(EZCORE_FILES_LIST
         "src/SourceManager/SourceManager.cpp"
         "src/Debug/DebugInfo.cpp"
         "src/Concurrency/ThreadPool.cpp"
+        "src/TargetTriple.cpp"
 )
 
 EzCMK_ConfigureLib(NAME "EzCore"

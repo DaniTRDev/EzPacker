@@ -6,7 +6,7 @@ using namespace EzCompiler;
 TEST_F(EzCompilerTestSuite, TestTargetTripleParsing)
 {
     // 4 components
-    TargetTriple t1 = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    EzCore::TargetTriple t1 = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     EXPECT_EQ(t1.getArch(), "x86_64");
     EXPECT_EQ(t1.getVendor(), "unknown");
     EXPECT_EQ(t1.getSys(), "linux");
@@ -18,7 +18,7 @@ TEST_F(EzCompilerTestSuite, TestTargetTripleParsing)
     EXPECT_FALSE(t1.isCoff());
 
     // Windows MSVC
-    TargetTriple t2 = TargetTriple::parse("x86_64-pc-windows-msvc");
+    EzCore::TargetTriple t2 = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
     EXPECT_EQ(t2.getArch(), "x86_64");
     EXPECT_EQ(t2.getVendor(), "pc");
     EXPECT_EQ(t2.getSys(), "windows");
@@ -29,16 +29,16 @@ TEST_F(EzCompilerTestSuite, TestTargetTripleParsing)
     EXPECT_FALSE(t2.isLinux());
 
     // 2 components
-    TargetTriple tElf = TargetTriple::parse("x86_64-elf");
+    EzCore::TargetTriple tElf = EzCore::TargetTriple::parse("x86_64-elf");
     EXPECT_TRUE(tElf.isElf());
     EXPECT_FALSE(tElf.isWindows());
 
-    TargetTriple tCoff = TargetTriple::parse("x86_64-coff");
+    EzCore::TargetTriple tCoff = EzCore::TargetTriple::parse("x86_64-coff");
     EXPECT_TRUE(tCoff.isCoff());
     EXPECT_TRUE(tCoff.isWindows());
 
     // Host triple
-    TargetTriple host = TargetTriple::getHostTriple();
+    EzCore::TargetTriple host = EzCore::TargetTriple::getHostTriple();
     EXPECT_FALSE(host.getArch().empty());
     EXPECT_TRUE(host.isX86_64());
 }
@@ -48,7 +48,7 @@ TEST_F(EzCompilerTestSuite, TestTargetTripleParsing)
 TEST_F(EzCompilerTestSuite, TestTargetResolverResolution)
 {
     CommandLineOptions optLinux;
-    optLinux.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    optLinux.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
 
     DriverContext ctxLinux(optLinux);
     EXPECT_TRUE(ctxLinux.initialize());
@@ -61,7 +61,7 @@ TEST_F(EzCompilerTestSuite, TestTargetResolverResolution)
     EXPECT_STREQ(ctxLinux.getBinaryDesc()->getName(), "x86_64-elf");
 
     CommandLineOptions optWin;
-    optWin.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+    optWin.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
 
     DriverContext ctxWin(optWin);
     EXPECT_TRUE(ctxWin.initialize());
@@ -80,7 +80,7 @@ TEST_F(EzCompilerTestSuite, TestTargetResolverFeatures)
     // Test 1: Enable AVX
     {
         CommandLineOptions opt;
-        opt.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+        opt.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
         opt.targetFeatures = {"+avx"};
 
         DriverContext ctx(opt);
@@ -95,7 +95,7 @@ TEST_F(EzCompilerTestSuite, TestTargetResolverFeatures)
     // Test 2: Enable AVX2 then disable AVX (avx2 must be torn down recursively)
     {
         CommandLineOptions opt;
-        opt.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+        opt.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
         opt.targetFeatures = {"+avx2", "-avx"};
 
         DriverContext ctx(opt);
@@ -110,7 +110,7 @@ TEST_F(EzCompilerTestSuite, TestTargetResolverFeatures)
     // Test 3: Disable baseline SSE (sse2 also disabled because sse2 implies sse)
     {
         CommandLineOptions opt;
-        opt.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+        opt.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
         opt.targetFeatures = {"-sse"};
 
         DriverContext ctx(opt);

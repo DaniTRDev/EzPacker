@@ -36,7 +36,8 @@ python tests\SqliteTestHarness\sqlite_harness.py `
 
 - `cmake --build <build-dir> --target sqlite-test-harness` — compiles SQLite at `-O0`, `-O1`, `-O2`, checks `-j 1` vs `-j 4` determinism, and links/runs `sqlite_harness_driver.c`.
 - `cmake --build <build-dir> --target sqlite-benchmark` — runs the full `-O0/-O1/-O2` × `-j 1,2,4,8` comparison against the configured C compiler and writes `sqlite_harness_report.json`.
-- Pass `-DSQLITE_AMALGAMATION_DIR=/path/to/sqlite-amalgamation` during CMake configure to register `SqliteAmalgamationCompileAndVerify` with `ctest`.
+- Pass `-DSQLITE_AMALGAMATION_DIR=/path/to/sqlite-amalgamation` during CMake configure (or place `sqlite-amalgamation-*` under `build/sqlite/`) to automatically register `SqliteAmalgamation_EzCompiler` and `SqliteAmalgamation_EzProtector` with `ctest`.
+- Pass `--protect-profiles light,balanced` to `sqlite_harness.py` to compile and verify SQLite with **EzProtector** (`ezc --ezprot-profile ...`).
 
 ## What `sqlite_harness_driver.c` Verifies
 
@@ -45,4 +46,12 @@ python tests\SqliteTestHarness\sqlite_harness.py `
 3. `GLOB` pattern matching (`sqlite3_strglob` with `*`, `?`, `[0-9]`, and negative matches).
 4. `LIKE` pattern matching (`sqlite3_strlike` with `%`, `_`, custom escape character, and negative matches).
 5. SQL keyword table integrity and binary search (`sqlite3_keyword_count`, `sqlite3_keyword_check`, `sqlite3_keyword_name`).
-6. Deterministic 100,000-iteration timed microbenchmark with exact checksum validation.
+6. End-to-end SQL execution (`run_sql_e2e_checks`) on `:memory:`:
+   - `sqlite3_initialize()`, `sqlite3_mprintf()`
+   - DDL (`CREATE TABLE`, `CREATE INDEX`)
+   - Prepared statements (`sqlite3_prepare_v2`, `sqlite3_bind_*`, `sqlite3_changes`, `sqlite3_last_insert_rowid`)
+   - Row, column metadata (`sqlite3_column_count`, `sqlite3_column_name`), and column types (`SQLITE_INTEGER`, `SQLITE_TEXT`, `SQLITE_FLOAT`, `SQLITE_BLOB`, `SQLITE_NULL`)
+   - `UPDATE` and `DELETE`
+   - `INNER JOIN`, `GROUP BY`, `HAVING`, and aggregates (`COUNT`, `SUM`, `MIN`, `MAX`)
+   - Transactions (`BEGIN` / `ROLLBACK` / `COMMIT`)
+7. Deterministic timed microbenchmark with exact checksum validation.

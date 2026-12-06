@@ -11,7 +11,11 @@
 #include "MirPasses/Passes/MirAliasAnalysisPass.h"
 #include "MirPasses/Passes/MirCfgSimplifyPass.h"
 #include "MirPasses/Passes/MirGvnPass.h"
+#include "MirPasses/Passes/MirInlinerPass.h"
 #include "MirPasses/Passes/MirLicmPass.h"
+#include "MirPasses/Passes/MirIndVarStrengthReducePass.h"
+#include "MirPasses/Passes/MirLoopRotatePass.h"
+#include "MirPasses/Passes/MirMem2RegPass.h"
 #include "MirPasses/Passes/NonSsaToSsaPass.h"
 #include "MirPasses/Passes/LivenessAnalysisPass.h"
 #include "MirPasses/Passes/MirPeepholePass.h"
@@ -215,6 +219,65 @@ CompilationPipeline::CompilationPipeline(DriverContext &ctx) : m_ctx(ctx)
 
 void CompilationPipeline::writeTelemetryIfRequested()
 {
+    if (m_ctx.getOptions().instStats)
+    {
+        if (MirBuilderContext *bCtx = m_ctx.getBuilderContext())
+        {
+            std::unordered_map<std::string_view, size_t> counts;
+            size_t total = 0;
+            for (const MirFunction *func : bCtx->getFunctions())
+            {
+                if (!func || func->isDeclaration())
+                    continue;
+                for (const MirBlock *block : func->getBlocks())
+                {
+                    if (!block)
+                        continue;
+                    for (const MirInstruction *inst : block->getInstructions())
+                    {
+                        if (!inst || inst->isErased())
+                            continue;
+                        ++total;
+                        const MirTargetInstructionDesc *desc = inst->getTargetDesc();
+                        std::string_view kind = "ALU/Other";
+                        if (desc)
+                        {
+                            const MirInstructionFlags flags = desc->getTargetFlags();
+                            if (flags & MirInstructionFlags::IsCall)
+                                kind = "Call";
+                            else if (flags & MirInstructionFlags::IsReturn)
+                                kind = "Return";
+                            else if ((flags & MirInstructionFlags::IsBranch) || (flags & MirInstructionFlags::IsTerminator))
+                                kind = "Branch";
+                            else if ((flags & MirInstructionFlags::ReadsMemory) && (flags & MirInstructionFlags::WritesMemory))
+                                kind = "LoadStore";
+                            else if (flags & MirInstructionFlags::ReadsMemory)
+                                kind = "Load";
+                            else if (flags & MirInstructionFlags::WritesMemory)
+                                kind = "Store";
+                            else if ((flags & MirInstructionFlags::IsMove) || (flags & MirInstructionFlags::IsPureImmediate))
+                                kind = "Move";
+                            else if (flags & MirInstructionFlags::SetsUnorderedFloatFlags)
+                                kind = "Compare";
+                        }
+                        ++counts[kind];
+                    }
+                }
+            }
+            std::vector<std::pair<std::string_view, size_t>> sorted(counts.begin(), counts.end());
+            std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) {
+                if (a.second != b.second)
+                    return a.second > b.second;
+                return a.first < b.first;
+            });
+            std::lock_guard<std::mutex> lock(m_ioMutex);
+            std::cout << "[InstStats] Total: " << total << "\n";
+            for (const auto &[kind, count] : sorted)
+            {
+                std::cout << "[InstStats] " << kind << ": " << count << "\n";
+            }
+        }
+    }
     if (m_telemetry && !m_ctx.getOptions().pipelineDumpJsonPath.empty())
     {
         m_telemetry->setAssembly(dumpAssembly());
@@ -234,6 +297,28 @@ bool CompilationPipeline::runPipeline()
     if (m_telemetry)
     {
         m_telemetry->setInitialMir(dumpCurrentMir());
+    }
+
+    if (m_ctx.getOptions().optLevel == OptimizationLevel::O2 ||
+        m_ctx.getOptions().optLevel == OptimizationLevel::O1)
+    {
+        MirInlinerConfig inlCfg;
+        if (m_ctx.getOptions().optLevel == OptimizationLevel::O1)
+        {
+            inlCfg.m_maxCalleeInsts = 30;
+            inlCfg.m_singleCallInternalMaxInsts = 120;
+        }
+        MirInlinerPass inliner(bCtx, inlCfg);
+        const auto inlStart = std::chrono::steady_clock::now();
+        inliner.runOnModule(bCtx, nullptr);
+        if (m_ctx.getOptions().timePasses)
+        {
+            const double inlMs =
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - inlStart).count();
+            std::lock_guard<std::mutex> lock(m_ioMutex);
+            std::cout << "[Time] MirInlinerPass: " << inlMs << " ms (inlined " << inliner.getInlinedCount()
+                      << ")\n";
+        }
     }
 
     std::vector<MirFunction *> worklist;
@@ -724,6 +809,19 @@ bool CompilationPipeline::runCheckedPass(std::string_view passName,
                                          const char *failureMessage,
                                          Args &&...args)
 {
+    return runCheckedPassWithResult<PassT>(
+            passName, stage, func, passManager, failureMessage, nullptr, std::forward<Args>(args)...);
+}
+
+template <typename PassT, typename... Args>
+bool CompilationPipeline::runCheckedPassWithResult(std::string_view passName,
+                                                   std::string_view stage,
+                                                   MirFunction *func,
+                                                   MirPassManager *passManager,
+                                                   const char *failureMessage,
+                                                   bool *outModified,
+                                                   Args &&...args)
+{
     printPassRunning(passName, func);
 
     const auto start = std::chrono::steady_clock::now();
@@ -751,6 +849,10 @@ bool CompilationPipeline::runCheckedPass(std::string_view passName,
             pass.setFrameLowerer(t_workerBackends->frameLowerer.get());
     }
     ::MirPassResult result = pass.run(m_ctx.getBuilderContext()->getFunctions().to_iterator(func), passManager);
+    if (outModified)
+    {
+        *outModified = result.m_modifiedMir;
+    }
     const double elapsedMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (m_ctx.getOptions().timePasses)
@@ -812,6 +914,20 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
         recordPassTelemetry("CodeFlowAnalysisPass", "MiddleEnd", func, &passManager, cfRes, cfElapsedMs);
     }
 
+    if (m_ctx.getOptions().optLevel != OptimizationLevel::O0)
+    {
+        bool mem2regModified = false;
+        if (!runCheckedPassWithResult<MirMem2RegPass>(
+                    "MirMem2RegPass", "MiddleEnd", func, &passManager, "Mem2Reg promotion failed", &mem2regModified, bCtx))
+        {
+            return false;
+        }
+        if (mem2regModified)
+        {
+            passManager.invalidateAnalysis();
+        }
+    }
+
     if (!runCheckedPass<NonSsaToSsaPass>(
                 "NonSsaToSsaPass", "MiddleEnd", func, &passManager, "SSA construction failed", bCtx))
     {
@@ -820,50 +936,96 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
 
     if (m_ctx.getOptions().optLevel != OptimizationLevel::O0)
     {
-        if (!runCheckedPass<MirCfgSimplifyPass>(
-                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "CFG simplification failed", bCtx))
+        bool modified = false;
+        if (!runCheckedPassWithResult<MirCfgSimplifyPass>(
+                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "CFG simplification failed", &modified, bCtx))
         {
             return false;
         }
-        passManager.invalidateAnalysis();
+        if (modified)
+        {
+            passManager.invalidateAnalysis();
+        }
 
-        if (!runCheckedPass<MirGvnPass>(
-                    "MirGvnPass", "MiddleEnd", func, &passManager, "GVN optimization failed", bCtx))
+        modified = false;
+        if (!runCheckedPassWithResult<MirGvnPass>(
+                    "MirGvnPass", "MiddleEnd", func, &passManager, "GVN optimization failed", &modified, bCtx))
         {
             return false;
         }
-        passManager.invalidateAnalysis();
+        if (modified)
+        {
+            passManager.invalidateAnalysis();
+        }
 
         if (m_ctx.getOptions().optLevel == OptimizationLevel::O2)
         {
-            if (!runCheckedPass<MirLicmPass>(
-                        "MirLicmPass", "MiddleEnd", func, &passManager, "LICM optimization failed", bCtx))
+            bool licmModified = false;
+            if (!runCheckedPassWithResult<MirLicmPass>(
+                        "MirLicmPass", "MiddleEnd", func, &passManager, "LICM optimization failed", &licmModified, bCtx))
             {
                 return false;
             }
-            passManager.invalidateAnalysis();
+            if (licmModified)
+            {
+                passManager.invalidateAnalysis();
 
-            if (!runCheckedPass<MirGvnPass>(
-                        "MirGvnPass", "MiddleEnd", func, &passManager, "Post-LICM GVN optimization failed", bCtx))
+                bool postGvnModified = false;
+                if (!runCheckedPassWithResult<MirGvnPass>(
+                            "MirGvnPass", "MiddleEnd", func, &passManager, "Post-LICM GVN optimization failed", &postGvnModified, bCtx))
+                {
+                    return false;
+                }
+                if (postGvnModified)
+                {
+                    passManager.invalidateAnalysis();
+                }
+            }
+
+            bool rotateModified = false;
+            if (!runCheckedPassWithResult<MirLoopRotatePass>(
+                        "MirLoopRotatePass", "MiddleEnd", func, &passManager, "Loop rotation failed", &rotateModified, bCtx))
             {
                 return false;
             }
+            if (rotateModified)
+            {
+                passManager.invalidateAnalysis();
+            }
+
+            bool ivsrModified = false;
+            if (!runCheckedPassWithResult<MirIndVarStrengthReducePass>(
+                        "MirIndVarStrengthReducePass", "MiddleEnd", func, &passManager, "IVSR optimization failed", &ivsrModified, bCtx))
+            {
+                return false;
+            }
+            if (ivsrModified)
+            {
+                passManager.invalidateAnalysis();
+            }
+        }
+
+        modified = false;
+        if (!runCheckedPassWithResult<MirPeepholePass>(
+                    "MirPeepholePass", "MiddleEnd", func, &passManager, "Generic peephole optimization failed", &modified, bCtx))
+        {
+            return false;
+        }
+        if (modified)
+        {
             passManager.invalidateAnalysis();
         }
 
-        if (!runCheckedPass<MirPeepholePass>(
-                    "MirPeepholePass", "MiddleEnd", func, &passManager, "Generic peephole optimization failed", bCtx))
+        modified = false;
+        if (!runCheckedPassWithResult<MirCfgSimplifyPass>(
+                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "Post-peephole CFG simplification failed", &modified, bCtx))
         {
             return false;
         }
-        passManager.invalidateAnalysis();
-
-        if (!runCheckedPass<MirCfgSimplifyPass>(
-                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "Post-peephole CFG simplification failed", bCtx))
+        if (modified)
         {
-            return false;
+            passManager.invalidateAnalysis();
         }
-        passManager.invalidateAnalysis();
         passManager.getAnalysis<CodeFlowAnalysisPass>(bCtx);
 
         if (!runCheckedPass<LivenessAnalysisPass>(

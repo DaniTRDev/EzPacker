@@ -250,10 +250,9 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                 }
                 if (cc && !uses.empty())
                 {
-                    std::string_view ccName(cc->getName());
-                    if (ccName == "SysV_AMD64" || ccName == "Win64")
+                    const auto argRegs = cc->getArgumentRegisters();
+                    if (!argRegs.empty())
                     {
-                        const auto &callerSaved = cc->getAllCallerSavedRegs();
                         for (const MirRegisterRef &useRegRef : uses)
                         {
                             if (!useRegRef.isVirtual())
@@ -262,22 +261,15 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                             }
                             auto *useBank = useRegRef.getClass() ? useRegRef.getClass()->getBank() : nullptr;
                             uint32_t useId = addNode(useRegRef, ctx);
-                            for (const auto &csReg : callerSaved)
+                            for (const auto &argReg : argRegs)
                             {
-                                const size_t hwId = csReg.getId();
-                                // Exclude x86-64 ABI argument/return registers (rax=0, rcx=1, rdx=2, rsi=6, rdi=7, r8=8, r9=9)
-                                // so indirect calls (CALL *%reg) and their spill reloads use r10/r11 or callee-saved regs.
-                                if (hwId != 0 && hwId != 1 && hwId != 2 && hwId != 6 && hwId != 7 && hwId != 8 && hwId != 9)
+                                auto *argBank = argReg.getClass() ? argReg.getClass()->getBank() : nullptr;
+                                if (!useBank || !argBank || useBank == argBank)
                                 {
-                                    continue;
-                                }
-                                auto *csBank = csReg.getClass() ? csReg.getClass()->getBank() : nullptr;
-                                if (!useBank || !csBank || useBank == csBank)
-                                {
-                                    uint32_t csId = addNode(csReg, ctx);
-                                    if (csId != useId)
+                                    uint32_t argId = addNode(argReg, ctx);
+                                    if (argId != useId)
                                     {
-                                        ctx->addEdge(csId, useId);
+                                        ctx->addEdge(argId, useId);
                                     }
                                 }
                             }
@@ -358,35 +350,11 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
 
             if (isCall && cc)
             {
-                std::string_view ccName(cc->getName());
-                if (ccName == "Win64" || ccName == "SysV_AMD64")
+                for (const auto &argReg : cc->getArgumentRegisters())
                 {
-                    const auto &callerSaved = cc->getAllCallerSavedRegs();
-                    for (const auto &csReg : callerSaved)
-                    {
-                        const size_t hwId = csReg.getId();
-                        const bool isGpr = csReg.getClass() &&
-                                           std::string_view(csReg.getClass()->getName()).starts_with("GPR");
-                        bool isArgReg = false;
-                        if (ccName == "Win64")
-                        {
-                            isArgReg = isGpr ? (hwId == 1 || hwId == 2 || hwId == 8 || hwId == 9)
-                                             : (hwId <= 3);
-                        }
-                        else // SysV_AMD64
-                        {
-                            isArgReg = isGpr ? (hwId == 0 || hwId == 1 || hwId == 2 ||
-                                                hwId == 6 || hwId == 7 || hwId == 8 || hwId == 9)
-                                             : (hwId <= 7);
-                        }
-                        if (!isArgReg)
-                        {
-                            continue;
-                        }
-                        uint32_t argId = addNode(csReg, ctx);
-                        live.resize(s.m_adjCapacity);
-                        live.set(argId);
-                    }
+                    uint32_t argId = addNode(argReg, ctx);
+                    live.resize(s.m_adjCapacity);
+                    live.set(argId);
                 }
             }
         }
@@ -1181,8 +1149,7 @@ void MirRegisterAllocator::rewriteColors(RegisterAllocatorCtx *ctx)
                             bool isFpr = false;
                             if (physRef.getClass() && physRef.getClass()->getBank())
                             {
-                                std::string_view bankName = physRef.getClass()->getBank()->getName();
-                                isFpr = (bankName.find("FPR") != std::string_view::npos);
+                                isFpr = (physRef.getClass()->getBank()->getKind() == MirRegisterBankKind::FPR);
                             }
                             func->getAnalysisData()->m_vregToLocation[regRef.getId()] = {
                                 .isSpill = false,

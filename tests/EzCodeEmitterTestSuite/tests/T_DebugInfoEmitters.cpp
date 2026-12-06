@@ -301,7 +301,11 @@ TEST_F(EzCodeEmitterTestSuite, TestDwarf5X86_64WithReadelf)
 
     int exitCode = -1;
     const std::string out = runCommandAndCapture(
+#ifdef _WIN32
+            "readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
             "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
     std::filesystem::remove(tmpObj);
 
     EXPECT_EQ(exitCode, 0) << out;
@@ -361,7 +365,11 @@ TEST_F(EzCodeEmitterTestSuite, TestDwarf5RiscV64WithReadelf)
 
     int exitCode = -1;
     const std::string out = runCommandAndCapture(
+#ifdef _WIN32
+            "readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
             "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
     std::filesystem::remove(tmpObj);
 
     EXPECT_EQ(exitCode, 0) << out;
@@ -570,7 +578,11 @@ TEST_F(EzCodeEmitterTestSuite, TestFunctionPointerBitfieldLeafAndRiscVCfa)
         }
         int exitCode = -1;
         const std::string out = runCommandAndCapture(
-                "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+    #ifdef _WIN32
+            "readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
+            "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
         std::filesystem::remove(tmpObj);
 
         EXPECT_EQ(exitCode, 0) << out;
@@ -641,7 +653,11 @@ TEST_F(EzCodeEmitterTestSuite, TestFunctionPointerBitfieldLeafAndRiscVCfa)
         }
         int exitCode = -1;
         const std::string out = runCommandAndCapture(
+#ifdef _WIN32
+                "readelf --debug-dump=frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
                 "LC_ALL=C readelf --debug-dump=frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
         std::filesystem::remove(tmpObj);
 
         EXPECT_EQ(exitCode, 0) << out;

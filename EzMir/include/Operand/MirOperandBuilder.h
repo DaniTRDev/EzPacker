@@ -178,7 +178,7 @@ class MirOperandBuilder : public MirBuilder<MirOperand>
         if (mirSize > valueSize)
         {
             // Emit a warning and extend.
-            m_ctx->getDiagCollector()->builder(Diag_Warning, "MirOperandBuilder")
+            m_ctx->getDiagCollector()->builder(Diag_Debug, "MirOperandBuilder")
                     << ref << extendMsg << type->getName();
             if constexpr (std::is_same_v<ValueType, FlexInt>)
             {
@@ -194,7 +194,7 @@ class MirOperandBuilder : public MirBuilder<MirOperand>
             destType = promote(valueSize);
             if (destType)
             {
-                m_ctx->getDiagCollector()->builder(Diag_Warning, "MirOperandBuilder")
+                m_ctx->getDiagCollector()->builder(Diag_Debug, "MirOperandBuilder")
                         << ref << promoteMsg << destType->getName();
             }
             else

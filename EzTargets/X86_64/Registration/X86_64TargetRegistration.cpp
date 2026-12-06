@@ -19,7 +19,7 @@ void registerTarget()
 {
     EzCompiler::TargetResolver::registerTarget(
             "x86_64",
-            [](const EzCompiler::TargetTriple &triple,
+            [](const EzCore::TargetTriple &triple,
                MirBuilderContext *mirCtx,
                bool isPositionIndependent,
                const std::vector<std::string> &features) -> EzCompiler::ResolvedTarget

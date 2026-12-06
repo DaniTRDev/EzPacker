@@ -27,6 +27,33 @@ class X86_64ElfBinaryDesc : public EzTriple::BasicBinaryDesc
     /// Reports the ELF object container format.
     TargetObjectFormat getObjectFormat() const override { return TargetObjectFormat::ELF; }
 
+    /// ELF e_machine = EM_X86_64 (62).
+    uint16_t getObjectMachineId() const override { return 62; }
+
+    /// x86-64 NOP padding byte.
+    uint8_t getTextPadByte() const override { return 0x90; }
+
+    /// Maps target-agnostic relocation kinds to R_X86_64_* types.
+    uint32_t mapObjectRelocationType(TargetCodeRelocationType type) const override
+    {
+        switch (type)
+        {
+            case TargetCodeRelocationType::Absolute64:
+                return 1; // R_X86_64_64
+            case TargetCodeRelocationType::Absolute32:
+                return 10; // R_X86_64_32
+            case TargetCodeRelocationType::PCRel32:
+                return 2; // R_X86_64_PC32
+            case TargetCodeRelocationType::BranchRel32:
+            case TargetCodeRelocationType::PLTRel32:
+                return 4; // R_X86_64_PLT32
+            case TargetCodeRelocationType::GOTPCREL:
+                return 9; // R_X86_64_GOTPCREL
+            default:
+                return 0; // R_X86_64_NONE
+        }
+    }
+
     /// Creates the concrete ELF sections and wires them into m_sections.
     void initialize() override;
 };

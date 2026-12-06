@@ -50,7 +50,7 @@ entry:
     {
         CommandLineOptions options;
         options.inputFilePath = mirPath;
-        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
         options.optLevel = OptimizationLevel::O0;
         options.emissionStage = EmissionStage::Assembly;
 
@@ -68,7 +68,7 @@ entry:
     {
         CommandLineOptions options;
         options.inputFilePath = mirPath;
-        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
         options.optLevel = OptimizationLevel::O2;
         options.emissionStage = EmissionStage::Assembly;
 
@@ -113,7 +113,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O2;
     options.emissionStage = EmissionStage::GenericMir;
 
@@ -162,7 +162,7 @@ next_bb:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O2;
     options.emissionStage = EmissionStage::GenericMir;
 
@@ -213,7 +213,7 @@ entry:
     {
         CommandLineOptions options;
         options.inputFilePath = mirPath;
-        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
         options.optLevel = OptimizationLevel::O0;
         options.emissionStage = EmissionStage::Assembly;
 
@@ -230,7 +230,7 @@ entry:
     {
         CommandLineOptions options;
         options.inputFilePath = mirPath;
-        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
         options.optLevel = OptimizationLevel::O2;
         options.emissionStage = EmissionStage::Assembly;
 
@@ -298,7 +298,7 @@ long long f_fourth(long long a, long long b) {
     {
         CommandLineOptions options;
         options.inputFilePath = cPath;
-        options.target = TargetTriple::parse(triple);
+        options.target = EzCore::TargetTriple::parse(triple);
         options.optLevel = opt;
         options.debugLevel = dbg;
         options.emissionStage = EmissionStage::Assembly;
@@ -380,7 +380,7 @@ entry:
     {
         CommandLineOptions options;
         options.inputFilePath = mirPath;
-        options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
         options.optLevel = OptimizationLevel::O0;
         options.emissionStage = EmissionStage::Assembly;
         options.jobs = jobs;
@@ -427,7 +427,7 @@ int compute(int n, int d, int cond) {
     {
         CommandLineOptions options;
         options.inputFilePath = cPath;
-        options.target = TargetTriple::parse(triple);
+        options.target = EzCore::TargetTriple::parse(triple);
         options.optLevel = opt;
         options.emissionStage = EmissionStage::Assembly;
         options.jobs = jobs;
@@ -487,7 +487,7 @@ long long high_pressure_remat(long long *buf, long long idx, long long seed) {
 
     CommandLineOptions options;
     options.inputFilePath = cPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O2;
     options.emissionStage = EmissionStage::Assembly;
     options.jobs = 1;

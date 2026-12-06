@@ -30,7 +30,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::GenericMir;
 
@@ -69,7 +69,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::GenericMir;
 
@@ -107,7 +107,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.optLevel = OptimizationLevel::O0;
     options.emissionStage = EmissionStage::GenericMir;
 

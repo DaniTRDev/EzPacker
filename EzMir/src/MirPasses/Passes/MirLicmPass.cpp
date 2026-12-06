@@ -407,27 +407,37 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
             // Redirect every outsidePred from header -> preheader.
             for (MirBlock *pred : outsidePreds)
             {
-                MirInstruction *pTerm = getTerminatorInst(pred);
-                if (pTerm)
+                MirInstructionBuilder pBuilder(m_ctx, pred, InsertionType::Append);
+                bool hasUnconditionalTerm = false;
+                for (MirInstruction *pInst : pred->getInstructions())
                 {
-                    MirInstructionBuilder pBuilder(m_ctx, pred, InsertionType::Append);
-                    for (size_t opIdx = 0; opIdx < pTerm->getOperandCount(); ++opIdx)
+                    const MirInstructionFlags pFlags = effectiveFlags(pInst);
+                    if (!(pFlags & (MirInstructionFlags::IsBranch | MirInstructionFlags::IsTerminator |
+                                    MirInstructionFlags::IsReturn)))
                     {
-                        MirOperand *opnd = pTerm->getOperand(opIdx);
+                        continue;
+                    }
+                    if ((pFlags & MirInstructionFlags::IsReturn) || (pFlags & MirInstructionFlags::IsTerminator) ||
+                        ((pFlags & MirInstructionFlags::IsBranch) && !(pFlags & MirInstructionFlags::ReadsCPUFlags)))
+                    {
+                        hasUnconditionalTerm = true;
+                    }
+                    for (size_t opIdx = 0; opIdx < pInst->getOperandCount(); ++opIdx)
+                    {
+                        MirOperand *opnd = pInst->getOperand(opIdx);
                         if (opnd && opnd->getType() == MirOperandType::Reference)
                         {
                             if (const auto *ref = opnd->get<MirReference>();
                                 ref && ref->getRefId() == header->getId())
                             {
                                 pBuilder.setOperand(
-                                        pTerm, opIdx, opBuilder.buildRef(preheader, opnd->getSourceRef()));
+                                        pInst, opIdx, opBuilder.buildRef(preheader, opnd->getSourceRef()));
                             }
                         }
                     }
                 }
-                else if (pred->getNext() == header)
+                if (!hasUnconditionalTerm && pred->getNext() == header)
                 {
-                    MirInstructionBuilder pBuilder(m_ctx, pred, InsertionType::Append);
                     pBuilder.JMP(pred->getSourceRef(), opBuilder.buildRef(preheader, pred->getSourceRef()));
                 }
             }

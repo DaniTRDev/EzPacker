@@ -138,4 +138,11 @@ EzPacker_AddTest(
         ""
         "tests/T_MirLicmPass.cpp"
 )
+
+EzPacker_AddTest(
+        "T_MirInlinerPass"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirInlinerPass.cpp"
+)
 

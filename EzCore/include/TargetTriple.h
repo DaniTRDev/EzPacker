@@ -1,16 +1,18 @@
-#ifndef EZPACKER_TARGET_TRIPLE_H
-#define EZPACKER_TARGET_TRIPLE_H
+#ifndef EZCORE_TARGET_TRIPLE_H
+#define EZCORE_TARGET_TRIPLE_H
 
-#include "EzCompilerCommon.h"
+#include "EzCoreCommon.h"
+#include <string>
+#include <string_view>
 
-namespace EzCompiler
+namespace EzCore
 {
 
 /**
  * Standard target triple representing architecture, vendor, operating system, and ABI/format.
  * Follows the canonical format `[arch]-[vendor]-[sys]-[abi]`.
  */
-class TargetTriple
+class EZ_CORE_API TargetTriple
 {
   public:
     TargetTriple() = default;
@@ -57,6 +59,11 @@ class TargetTriple
     bool isRiscV64() const noexcept;
 
     /**
+     * True when the architecture names a 64-bit ARM target (aarch64 / arm64).
+     */
+    bool isAArch64() const noexcept;
+
+    /**
      * True when the triple targets Windows (sys/abi indicate win32/msvc/coff).
      */
     bool isWindows() const noexcept;
@@ -87,12 +94,12 @@ class TargetTriple
     bool operator!=(const TargetTriple &other) const noexcept;
 
   private:
-    std::string m_arch{ "x86_64" };    ///< Architecture component.
+    std::string m_arch{ "unknown" };   ///< Architecture component.
     std::string m_vendor{ "unknown" }; ///< Vendor component.
     std::string m_sys{ "linux" };      ///< Operating system component.
     std::string m_abi{ "gnu" };        ///< ABI/object-format component.
 };
 
-} // namespace EzCompiler
+} // namespace EzCore
 
-#endif // EZPACKER_TARGET_TRIPLE_H
+#endif // EZCORE_TARGET_TRIPLE_H

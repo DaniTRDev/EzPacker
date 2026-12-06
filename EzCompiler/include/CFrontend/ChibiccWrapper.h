@@ -58,7 +58,13 @@ class ChibiccWrapper
     /**
      * Sets the target triple used to configure preprocessor platform/architecture macros.
      */
-    void setTargetTriple(const TargetTriple &triple);
+    void setTargetTriple(const EzCore::TargetTriple &triple);
+
+    /**
+     * Supplies target-specific predefined C preprocessor macros (name, value).
+     * An empty value undefines the macro.
+     */
+    void setTargetPredefinedMacros(std::vector<std::pair<std::string, std::string>> macros);
 
     /**
      * Sets whether the compiler environment is hosted (true) or freestanding (false).
@@ -100,7 +106,8 @@ class ChibiccWrapper
     std::vector<std::string> m_includePaths;
     std::vector<std::pair<std::string, std::string>> m_macros;
     std::vector<std::pair<std::string, std::string>> m_userMacros;
-    TargetTriple m_target{ TargetTriple::getHostTriple() };
+    EzCore::TargetTriple m_target{ EzCore::TargetTriple::getHostTriple() };
+    std::vector<std::pair<std::string, std::string>> m_targetMacros;
     bool m_hosted{ false };
 };
 

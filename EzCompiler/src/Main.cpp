@@ -9,6 +9,7 @@
 #include "EzTargetsX86_64Registration.h"
 #include "EzTargetsRiscV64Registration.h"
 
+#include <chrono>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -61,9 +62,16 @@ int runCompiler(int argc, char **argv)
     }
 
     // Run the middle-end and backend pass pipeline.
+    const auto pipeStart = std::chrono::steady_clock::now();
     if (!pipeline.runPipeline())
     {
         return EzCli::kError;
+    }
+    const auto pipeEnd = std::chrono::steady_clock::now();
+    if (options.timePasses)
+    {
+        const double ms = std::chrono::duration<double, std::milli>(pipeEnd - pipeStart).count();
+        std::cerr << "Phase: CompilationPipeline::runPipeline : " << ms << " ms\n";
     }
 
     // Inspection gates
@@ -108,10 +116,17 @@ int runCompiler(int argc, char **argv)
     else
     {
         // Default: emit object file
+        const auto emitStart = std::chrono::steady_clock::now();
         EzCompiler::EmissionEngine emitter(ctx);
         if (!emitter.emitModule(*ctx.getBuilderContext(), options.outputFilePath))
         {
             return EzCli::kError;
+        }
+        const auto emitEnd = std::chrono::steady_clock::now();
+        if (options.timePasses)
+        {
+            const double ms = std::chrono::duration<double, std::milli>(emitEnd - emitStart).count();
+            std::cerr << "Phase: EmissionEngine::emitModule : " << ms << " ms\n";
         }
     }
 

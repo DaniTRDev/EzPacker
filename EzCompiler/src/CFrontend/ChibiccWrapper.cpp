@@ -183,9 +183,14 @@ std::string ChibiccWrapper::getBundledHostedCompatIncludeDir()
                                std::filesystem::path("..") / "EzMusl" / "compat_include" });
 }
 
-void ChibiccWrapper::setTargetTriple(const TargetTriple &triple)
+void ChibiccWrapper::setTargetTriple(const EzCore::TargetTriple &triple)
 {
     m_target = triple;
+}
+
+void ChibiccWrapper::setTargetPredefinedMacros(std::vector<std::pair<std::string, std::string>> macros)
+{
+    m_targetMacros = std::move(macros);
 }
 
 void ChibiccWrapper::setHostedMode(bool hosted)
@@ -262,9 +267,23 @@ ChibiccParseResult ChibiccWrapper::parseFile(std::string_view filePath)
     chibicc_reset_state();
     init_macros();
 
-    // Align predefined target macros with the active TargetTriple while keeping
+    // Align predefined target macros with TargetDesc / TargetTriple while keeping
     // chibicc's internal LP64 data model (_LP64 / __LP64__ / __SIZEOF_LONG__ == 8).
-    if (m_target.isRiscV64())
+    if (!m_targetMacros.empty())
+    {
+        for (const auto &[name, value] : m_targetMacros)
+        {
+            if (value.empty())
+            {
+                undef_macro(const_cast<char *>(name.c_str()));
+            }
+            else
+            {
+                define_macro(const_cast<char *>(name.c_str()), const_cast<char *>(value.c_str()));
+            }
+        }
+    }
+    else if (m_target.isRiscV64())
     {
         undef_macro(const_cast<char *>("__amd64"));
         undef_macro(const_cast<char *>("__amd64__"));

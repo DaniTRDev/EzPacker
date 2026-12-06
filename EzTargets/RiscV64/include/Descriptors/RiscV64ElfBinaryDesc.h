@@ -27,6 +27,33 @@ class RiscV64ElfBinaryDesc : public EzTriple::BasicBinaryDesc
     /// Reports the ELF object container format.
     TargetObjectFormat getObjectFormat() const override { return TargetObjectFormat::ELF; }
 
+    /// ELF e_machine = EM_RISCV (243).
+    uint16_t getObjectMachineId() const override { return 243; }
+
+    /// RISC-V 64 zero padding byte.
+    uint8_t getTextPadByte() const override { return 0x00; }
+
+    /// Maps target-agnostic relocation kinds to R_RISCV_* types.
+    uint32_t mapObjectRelocationType(TargetCodeRelocationType type) const override
+    {
+        switch (type)
+        {
+            case TargetCodeRelocationType::Absolute64:
+                return 2; // R_RISCV_64
+            case TargetCodeRelocationType::Absolute32:
+                return 1; // R_RISCV_32
+            case TargetCodeRelocationType::PCRel32:
+                return 23; // R_RISCV_PCREL_HI20
+            case TargetCodeRelocationType::BranchRel32:
+            case TargetCodeRelocationType::PLTRel32:
+                return 19; // R_RISCV_CALL_PLT
+            case TargetCodeRelocationType::GOTPCREL:
+                return 20; // R_RISCV_GOT_HI20
+            default:
+                return 0; // R_RISCV_NONE
+        }
+    }
+
     /// RISC-V 64 instructions are 4-byte aligned (no 16-byte x86-style function padding).
     size_t getFunctionAlignment() const override { return 4; }
 

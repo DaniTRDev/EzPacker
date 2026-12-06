@@ -523,7 +523,7 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
         {
             ad->m_vaFixedGpCount = 0;
             ad->m_vaFixedFpCount = 0;
-            ad->m_vaOverflowOffset = 16 + cc->getShadowSpaceSize();
+            ad->m_vaOverflowOffset = cc->getVariadicOverflowBaseOffset();
         }
         iBuilder.erase(*it);
         return true;
@@ -537,7 +537,7 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
     uint32_t vaFpCount = 0;
     size_t vaStackArgBytes = 0;
     auto isFpClass = [](MirRegisterClass *cls) -> bool {
-        return cls && cls->getBank() && std::string_view(cls->getBank()->getName()) == "FPR";
+        return cls && cls->getBank() && cls->getBank()->getKind() == MirRegisterBankKind::FPR;
     };
 
     for (size_t argIdx = 0; argIdx < popArgs.size(); ++argIdx)
@@ -627,7 +627,7 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
             ad->m_vaFixedGpCount = vaGpCount;
         }
         ad->m_vaFixedFpCount = vaFpCount;
-        ad->m_vaOverflowOffset = 16 + cc->getShadowSpaceSize() + vaStackArgBytes;
+        ad->m_vaOverflowOffset = cc->getVariadicOverflowBaseOffset() + vaStackArgBytes;
     }
 
     iBuilder.erase(*it);

@@ -3,6 +3,7 @@
 
 #include "EzProtectorCommon.h"
 #include "Target/TargetPlatformSpec.h"
+#include "TargetTriple.h"
 
 namespace EzProtector
 {
@@ -116,6 +117,15 @@ class EZPROTECTOR_API IPlatformBackend
      * Derives the OS-specific import protection & syscall provenance plan.
      */
     virtual ImportHardeningPlan getImportHardeningPlan(const ProtectionPolicy &policy) const noexcept = 0;
+
+    /**
+     * Returns the runtime source files required for the given target triple.
+     */
+    virtual std::vector<std::string> getRuntimeSources(const EzCore::TargetTriple &triple) const
+    {
+        (void)triple;
+        return {};
+    }
 
     /**
      * Returns linker hardening flags (e.g., /CETCOMPAT, -static, -Wl,-z,relro,-z,now).

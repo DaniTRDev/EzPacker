@@ -81,7 +81,7 @@ bool GraphColoringStrategy::allocate(MirFunction *func,
     // sqlite3VdbeExec) exhibit O(V^2) interference graph density across spill iterations.
     // Delegate extreme outliers to LinearScanStrategy while keeping full Chaitin-Briggs
     // graph coloring for all normal functions.
-    constexpr size_t kGraphColoringMaxBlocks = 400;
+    constexpr size_t kGraphColoringMaxBlocks = 2000;
     if (func && func->getBlockCount() > kGraphColoringMaxBlocks)
     {
         LinearScanStrategy fallback;
@@ -746,6 +746,12 @@ bool LinearScanStrategy::allocate(MirFunction *func,
 
         // Spill: prefer spilling lower-weight (outer) intervals over deeply nested loop intervals,
         // breaking ties by choosing the active interval that ends latest.
+        auto spillDensity = [](const LiveInterval *iv) -> double
+        {
+            const double len = static_cast<double>(iv->end >= iv->start ? (iv->end - iv->start + 1) : 1);
+            return iv->spillCost / len;
+        };
+
         LiveInterval *spillCandidate = nullptr;
         for (LiveInterval *a : active)
         {
@@ -759,16 +765,16 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             if (isFixedConflict(bank, a->assignedPhys.getId(), cur->start, cur->end))
                 continue;
             if (!spillCandidate ||
-                a->spillCost < spillCandidate->spillCost ||
-                (a->spillCost == spillCandidate->spillCost && a->end > spillCandidate->end))
+                spillDensity(a) < spillDensity(spillCandidate) ||
+                (spillDensity(a) == spillDensity(spillCandidate) && a->end > spillCandidate->end))
             {
                 spillCandidate = a;
             }
         }
 
         if (spillCandidate &&
-            (spillCandidate->spillCost < cur->spillCost ||
-             (spillCandidate->spillCost == cur->spillCost && spillCandidate->end > cur->end)))
+            (spillDensity(spillCandidate) < spillDensity(cur) ||
+             (spillDensity(spillCandidate) == spillDensity(cur) && spillCandidate->end > cur->end)))
         {
             cur->assignedPhys = spillCandidate->assignedPhys;
             allocatedVRegs[cur->reg] = cur->assignedPhys;
@@ -826,8 +832,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                         bool isFpr = false;
                         if (physRef.getClass() && physRef.getClass()->getBank())
                         {
-                            std::string_view bankName = physRef.getClass()->getBank()->getName();
-                            isFpr = (bankName.find("FPR") != std::string_view::npos);
+                            isFpr = (physRef.getClass()->getBank()->getKind() == MirRegisterBankKind::FPR);
                         }
                         analysisData->m_vregToLocation[ref.getId()] = {
                             .isSpill = false,

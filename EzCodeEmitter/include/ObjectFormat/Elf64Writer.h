@@ -5,6 +5,7 @@
 #include "CodeSection.h"
 #include "ObjectFormat/IObjectWriter.h"
 #include "ObjectFormat/ObjectSymbol.h"
+#include <functional>
 #include <vector>
 
 namespace EzCodeEmitter::ObjectFormat
@@ -52,6 +53,13 @@ class Elf64Writer : public IObjectWriter
      */
     void setMachine(uint16_t machine) noexcept { m_machine = machine; }
 
+    using RelocMapper = std::function<uint32_t(TargetCodeRelocationType)>;
+
+    /**
+     * Sets a target-supplied relocation type mapper.
+     */
+    void setRelocMapper(RelocMapper mapper) { m_relocMapper = std::move(mapper); }
+
     /**
      * Returns the configured ELF machine architecture.
      */
@@ -62,6 +70,7 @@ class Elf64Writer : public IObjectWriter
     std::vector<ObjectRelocEntry> m_relocs;        ///< Relocations to materialize in .rela.text.
     std::vector<ExtraObjectSection> m_extraSections; ///< Extra raw sections (e.g., DWARF debug sections).
     uint16_t m_machine{ 62 };                      ///< ELF machine architecture (default: EM_X86_64).
+    RelocMapper m_relocMapper;                     ///< Optional target-supplied relocation mapper.
 };
 
 } // namespace EzCodeEmitter::ObjectFormat

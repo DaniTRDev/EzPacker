@@ -111,6 +111,16 @@ class MirRegisterClass
     class MirRegisterBank *getBank() const;
 
     /**
+     * Returns the bit width of registers in this class (defaults to 64 if unspecified).
+     */
+    size_t getWidthBits() const noexcept { return m_bitWidth ? m_bitWidth : 64; }
+
+    /**
+     * Sets the bit width of registers in this class.
+     */
+    void setWidthBits(size_t bits) noexcept { m_bitWidth = bits; }
+
+    /**
      * Inserts a register descriptor into this class if not already registered.
      * Returns true upon successful insertion, false if a register with the same name exists.
      *
@@ -157,6 +167,11 @@ class MirRegisterClass
      * Lookup table mapping register names to descriptors.
      */
     std::pmr::unordered_map<std::string_view, MirRegisterDescriptor *> m_registers;
+
+    /**
+     * Bit width of registers in this class (0 if unspecified).
+     */
+    size_t m_bitWidth{ 0 };
 };
 
 #endif // EZMIR_MIR_REGISTER_CLASS_H

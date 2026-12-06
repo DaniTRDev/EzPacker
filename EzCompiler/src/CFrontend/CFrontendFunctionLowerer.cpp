@@ -1195,7 +1195,96 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
 
 
             // Emit dispatch checks
+            bool allSingleValue = cases.size() >= 6;
+            if (allSingleValue)
+            {
+                for (Node *c : cases)
+                {
+                    if (c->begin != c->end)
+                    {
+                        allSingleValue = false;
+                        break;
+                    }
+                }
+            }
 
+            if (allSingleValue)
+            {
+                const bool isUnsigned = node->cond && node->cond->ty && node->cond->ty->is_unsigned;
+                std::sort(cases.begin(), cases.end(), [isUnsigned](Node *a, Node *b) {
+                    if (isUnsigned)
+                        return static_cast<uint64_t>(a->begin) < static_cast<uint64_t>(b->begin);
+                    return static_cast<int64_t>(a->begin) < static_cast<int64_t>(b->begin);
+                });
+
+                MirBlock *fallbackB = defaultB ? defaultB : exitB;
+                uint16_t bits = static_cast<uint16_t>(condReg->getMirType()->getTotalSizeInBits());
+
+                auto emitBst = [&](auto &self, size_t lo, size_t hi, MirBlock *curBlk) -> void
+                {
+                    if (lo > hi)
+                    {
+                        MirInstructionBuilder(&m_bCtx, curBlk, InsertionType::Append)
+                                .JMP(m_opBuilder.buildRef(fallbackB));
+                        return;
+                    }
+                    if (lo == hi)
+                    {
+                        Node *c = cases[lo];
+                        MirBlock *caseTarget = getOrCreateBlockForLabel(c->label);
+                        MirOperand *valImm = m_opBuilder.buildInt(
+                                condReg->getMirType(), FlexInt(static_cast<int64_t>(c->begin), static_cast<size_t>(bits)));
+                        MirRegister *cmp = m_opBuilder.buildVReg(m_tt->i1(), "case_eq");
+                        MirInstructionBuilder(&m_bCtx, curBlk, InsertionType::Append).CMP_EQ(cmp, condReg, valImm);
+                        MirInstructionBuilder(&m_bCtx, curBlk, InsertionType::Append)
+                                .BR_COND(cmp, m_opBuilder.buildRef(caseTarget), m_opBuilder.buildRef(fallbackB));
+                        return;
+                    }
+
+                    size_t mid = lo + (hi - lo) / 2;
+                    Node *c = cases[mid];
+                    MirBlock *midTarget = getOrCreateBlockForLabel(c->label);
+                    MirBlock *cmpLtBlk = createBlock("switch_lt");
+                    MirOperand *midImm = m_opBuilder.buildInt(
+                            condReg->getMirType(), FlexInt(static_cast<int64_t>(c->begin), static_cast<size_t>(bits)));
+
+                    MirRegister *cmpEq = m_opBuilder.buildVReg(m_tt->i1(), "case_eq");
+                    MirInstructionBuilder(&m_bCtx, curBlk, InsertionType::Append).CMP_EQ(cmpEq, condReg, midImm);
+                    MirInstructionBuilder(&m_bCtx, curBlk, InsertionType::Append)
+                            .BR_COND(cmpEq, m_opBuilder.buildRef(midTarget), m_opBuilder.buildRef(cmpLtBlk));
+
+                    MirBlock *leftBlk = (mid > lo) ? createBlock("switch_left") : fallbackB;
+                    MirBlock *rightBlk = (mid < hi) ? createBlock("switch_right") : fallbackB;
+
+                    MirRegister *cmpLt = m_opBuilder.buildVReg(m_tt->i1(), "case_lt");
+                    if (isUnsigned)
+                    {
+                        MirInstructionBuilder(&m_bCtx, cmpLtBlk, InsertionType::Append)
+                                .CMP_ULT(cmpLt, condReg, midImm);
+                    }
+                    else
+                    {
+                        MirInstructionBuilder(&m_bCtx, cmpLtBlk, InsertionType::Append)
+                                .CMP_SLT(cmpLt, condReg, midImm);
+                    }
+                    MirInstructionBuilder(&m_bCtx, cmpLtBlk, InsertionType::Append)
+                            .BR_COND(cmpLt, m_opBuilder.buildRef(leftBlk), m_opBuilder.buildRef(rightBlk));
+
+                    if (mid > lo)
+                    {
+                        self(self, lo, mid - 1, leftBlk);
+                    }
+                    if (mid < hi)
+                    {
+                        self(self, mid + 1, hi, rightBlk);
+                    }
+                };
+
+                emitBst(emitBst, 0, cases.size() - 1, m_currentBlock);
+                m_currentBlock = createBlock("switch_post");
+            }
+            else
+            {
             for (size_t i = 0; i < cases.size(); ++i)
 
             {
@@ -1256,6 +1345,7 @@ void CFrontendFunctionLowerer::lowerStatement(Node *node)
 
                 m_currentBlock = nextCheck;
 
+            }
             }
 
 

@@ -734,3 +734,56 @@ TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
     }
     EXPECT_EQ(count, 4u);
 }
+
+// ============================================================================
+// 11. Cross-Register Store-to-Load & Redundant-Load Forwarding
+// ============================================================================
+
+TEST_F(MirTargetPeepholeTest, TestCrossRegisterStoreToLoadAndRedundantLoadForwarding)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("cross_reg_mem_fwd", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+    auto *gpr = getTargetDesc()->getGprClass();
+    ASSERT_NE(gpr, nullptr);
+    ASSERT_GE(gpr->getRegs().size(), 3u);
+
+    auto regIt = gpr->getRegs().begin();
+    auto *p0Desc = regIt->second;
+    ++regIt;
+    auto *p1Desc = regIt->second;
+    ++regIt;
+    auto *baseDesc = regIt->second;
+
+    MirOperand *p0 = ob.buildPhysReg(typeTable->i64(), p0Desc->m_id, p0Desc->m_name, gpr);
+    MirOperand *p1 = ob.buildPhysReg(typeTable->i64(), p1Desc->m_id, p1Desc->m_name, gpr);
+    auto *baseReg = ob.buildPhysReg(typeTable->getPtr(typeTable->i64()), baseDesc->m_id, baseDesc->m_name, gpr);
+
+    MirOperand *mem1 = ob.buildMem(typeTable->i64(), baseReg, FlexInt(16));
+    MirOperand *mem2 = ob.buildMem(typeTable->i64(), baseReg, FlexInt(16));
+
+    auto *storeDesc = getTargetDesc()->getDescSTORE64();
+    auto *loadDesc = getTargetDesc()->getDescLOAD64();
+    auto *retDesc = getTargetDesc()->getDescRET();
+
+    // STORE64 [base + 16], p0
+    // LOAD64  p1, [base + 16]   -> forwarded to MOV64rr p1, p0 (if TargetDesc provides findInstructionDesc)
+    // RET p1
+    ib.buildTarget(storeDesc, nullptr, { mem1, p0 });
+    ib.buildTarget(loadDesc, nullptr, { p1, mem2 });
+    ib.buildTarget(retDesc, nullptr, { p1 });
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    auto *peepPass = passManager.addPass<MirTargetPeepholePass>(ctx, getTargetDesc());
+    MirPassResult res = passManager.runPass(peepPass, ctx);
+    EXPECT_TRUE(res.m_succeeded);
+    if (getTargetDesc()->getRegMoveInstructionDesc(gpr) != nullptr)
+    {
+        EXPECT_TRUE(res.m_modifiedMir);
+        EXPECT_EQ(peepPass->getMetrics().m_spillReloadsForwarded, 1u);
+    }
+}

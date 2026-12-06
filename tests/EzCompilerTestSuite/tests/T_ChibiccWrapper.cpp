@@ -299,7 +299,7 @@ TEST_F(EzCompilerTestSuite, TestChibiccTargetMacros)
     // Windows hosted macros
     {
         ChibiccWrapper wrapper;
-        wrapper.setTargetTriple(EzCompiler::TargetTriple::parse("x86_64-pc-windows-msvc"));
+        wrapper.setTargetTriple(EzCore::TargetTriple::parse("x86_64-pc-windows-msvc"));
         wrapper.setHostedMode(true);
         const std::string src = R"c(
 #if !defined(_WIN32) || !defined(_WIN64)
@@ -318,7 +318,7 @@ int win_fn(void) { return 1; }
     // Linux x86_64 hosted macros
     {
         ChibiccWrapper wrapper;
-        wrapper.setTargetTriple(EzCompiler::TargetTriple::parse("x86_64-unknown-linux-gnu"));
+        wrapper.setTargetTriple(EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu"));
         wrapper.setHostedMode(true);
         const std::string src = R"c(
 #if !defined(__ELF__) || !defined(__linux__) || !defined(__gnu_linux__)
@@ -337,7 +337,7 @@ int lin_fn(void) { return 2; }
     // RISC-V64 hosted macros
     {
         ChibiccWrapper wrapper;
-        wrapper.setTargetTriple(EzCompiler::TargetTriple::parse("riscv64-unknown-linux-gnu"));
+        wrapper.setTargetTriple(EzCore::TargetTriple::parse("riscv64-unknown-linux-gnu"));
         wrapper.setHostedMode(true);
         const std::string src = R"c(
 #if !defined(__riscv) || __riscv_xlen != 64
@@ -357,7 +357,7 @@ int rv_fn(void) { return 3; }
 TEST_F(EzCompilerTestSuite, TestChibiccMuslHeadersComprehensive)
 {
     ChibiccWrapper wrapper;
-    wrapper.setTargetTriple(EzCompiler::TargetTriple::parse("x86_64-unknown-linux-gnu"));
+    wrapper.setTargetTriple(EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu"));
     wrapper.setHostedMode(true);
     const std::string source = R"c(
 #include <assert.h>

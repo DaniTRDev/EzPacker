@@ -228,8 +228,8 @@ void CppTargetDescGenerator::emitHeader(CppSourceEmitter &emitter,
         emitter.emitBlankLine();
 
         const bool isX86 = (m_targetName == "X86_64" || m_targetName == "x86_64" || m_targetName == "x86-64" || m_targetName == "AMD64");
-        const bool hasElf = isX86 || hasObjectFormat(decl, "ELF");
-        const bool hasCoff = isX86 || hasObjectFormat(decl, "COFF");
+        const bool hasElf = hasObjectFormat(decl, "ELF");
+        const bool hasCoff = hasObjectFormat(decl, "COFF");
 
         emitter.emitComment("Concrete target descriptor generated from the .tdesc manifest.");
         {
@@ -412,7 +412,7 @@ void CppTargetDescGenerator::emitSource(CppSourceEmitter &emitter,
     emitter.emitInclude(std::format("{}TargetInstructionSelector.h", ns));
     if (isX86)
     {
-        emitter.emitInclude("InstructionSelector/MirAddressingModeMatcher.h");
+        emitter.emitInclude("InstructionSelector/X86AddressingModeMatcher.h");
     }
     emitter.emitInclude(std::format("{}RelocationResolver.h", ns));
     emitter.emitInclude(std::format("{}CodeEmitter.h", ns));

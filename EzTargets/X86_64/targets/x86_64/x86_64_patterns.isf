@@ -117,12 +117,36 @@ pattern Select_SUB32rr [cost = 1] {
     };
 };
 
+pattern Select_IMUL64ri [cost = 1] {
+    match {
+        IMUL i64:$dst, i64:$src1, imm(i64):$imm;
+    };
+    when {
+        isSimm32($imm);
+    };
+    select {
+        IMUL64ri GPR64:$dst, GPR64:$src1, $imm;
+    };
+};
+
 pattern Select_IMUL64rr [cost = 1] {
     match {
         IMUL i64:$dst, i64:$src1, i64:$src2;
     };
     select {
         IMUL64rr GPR64:$dst, GPR64:$src1, GPR64:$src2;
+    };
+};
+
+pattern Select_IMUL32ri [cost = 1] {
+    match {
+        IMUL i32:$dst, i32:$src1, imm(i32):$imm;
+    };
+    when {
+        isSimm32($imm);
+    };
+    select {
+        IMUL32ri GPR32:$dst, GPR32:$src1, $imm;
     };
 };
 

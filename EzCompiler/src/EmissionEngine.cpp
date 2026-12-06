@@ -1,4 +1,5 @@
 #include "EmissionEngine.h"
+#include "FrameLowerer/MirFrameLowerer.h"
 
 #include "DriverContext.h"
 
@@ -1207,15 +1208,17 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
             auto elfWriter = std::make_unique<EzCodeEmitter::ObjectFormat::Elf64Writer>();
 
-            if (m_ctx.getOptions().target.isRiscV() ||
-
-                (targetDesc && std::string_view(targetDesc->getName()).find("riscv") != std::string_view::npos))
+            if (const uint16_t machineId = binDesc->getObjectMachineId(); machineId != 0)
 
             {
 
-                elfWriter->setMachine(243); // EM_RISCV
+                elfWriter->setMachine(machineId);
 
             }
+
+            elfWriter->setRelocMapper(
+
+                    [binDesc](TargetCodeRelocationType t) { return binDesc->mapObjectRelocationType(t); });
 
             writer = std::move(elfWriter);
 
@@ -1225,9 +1228,29 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
         case TargetObjectFormat::COFF:
 
-            writer = std::make_unique<EzCodeEmitter::ObjectFormat::CoffWriter>();
+        {
+
+            auto coffWriter = std::make_unique<EzCodeEmitter::ObjectFormat::CoffWriter>();
+
+            if (const uint16_t machineId = binDesc->getObjectMachineId(); machineId != 0)
+
+            {
+
+                coffWriter->setMachine(machineId);
+
+            }
+
+            coffWriter->setRelocMapper([binDesc](TargetCodeRelocationType t) {
+
+                return static_cast<uint16_t>(binDesc->mapObjectRelocationType(t));
+
+            });
+
+            writer = std::move(coffWriter);
 
             break;
+
+        }
 
         default:
 
@@ -1258,12 +1281,12 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
     if (emitDebug && debugMeta)
     {
         auto &cu = debugMeta->compileUnit;
+        const EzCore::Debug::TargetDebugInfo &tDbg =
+                targetDesc ? targetDesc->getDebugInfo() : EzCore::Debug::TargetDebugInfo{};
         cu.level = m_ctx.getOptions().debugLevel;
-        cu.arch = m_ctx.getOptions().target.isRiscV()
-                          ? EzCore::Debug::DebugCompileUnit::TargetArch::RiscV64
-                          : EzCore::Debug::DebugCompileUnit::TargetArch::X86_64;
-        cu.pointerSize = 8;
-        cu.isLittleEndian = true;
+        cu.debugInfo = tDbg;
+        cu.pointerSize = tDbg.pointerSize;
+        cu.isLittleEndian = tDbg.isLittleEndian;
         if (cu.compDir.empty())
         {
             std::error_code cwdEc;
@@ -1319,44 +1342,10 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
             df.totalFrameSize = ad ? static_cast<int64_t>(ad->m_totalFrameSize) : 0;
 
             // Record callee-saved register spill offsets for CFI/unwind generation.
-            if (cu.arch == EzCore::Debug::DebugCompileUnit::TargetArch::RiscV64 && df.hasFramePointer)
+            if (targetDesc && targetDesc->getFrameLowerer())
             {
-                df.savedRegs.push_back({ .regId = 1, .isFpr = false, .cfaOffset = -8 });  // ra
-                df.savedRegs.push_back({ .regId = 8, .isFpr = false, .cfaOffset = -16 }); // s0/fp
-                int64_t cfaOff = -16 - df.totalFrameSize;
-                for (const MirRegisterRef &regRef : func->getUsedCalleeSavedRegs())
-                {
-                    if (regRef.getId() == 8)
-                    {
-                        continue;
-                    }
-                    cfaOff -= 16;
-                    bool isFpr = (regRef.getClass() && regRef.getClass()->getBank() &&
-                                  std::string_view(regRef.getClass()->getBank()->getName()).find("FPR") !=
-                                          std::string_view::npos);
-                    df.savedRegs.push_back({ .regId = static_cast<uint32_t>(regRef.getId()),
-                                             .isFpr = isFpr,
-                                             .cfaOffset = cfaOff });
-                }
-            }
-            else if (cu.arch == EzCore::Debug::DebugCompileUnit::TargetArch::X86_64 && df.hasFramePointer)
-            {
-                df.savedRegs.push_back({ .regId = 5, .isFpr = false, .cfaOffset = -16 }); // rbp
-                int64_t cfaOff = -16 - df.totalFrameSize;
-                for (const MirRegisterRef &regRef : func->getUsedCalleeSavedRegs())
-                {
-                    if (regRef.getId() == 5)
-                    {
-                        continue;
-                    }
-                    cfaOff -= 8;
-                    bool isFpr = (regRef.getClass() && regRef.getClass()->getBank() &&
-                                  std::string_view(regRef.getClass()->getBank()->getName()).find("FPR") !=
-                                          std::string_view::npos);
-                    df.savedRegs.push_back({ .regId = static_cast<uint32_t>(regRef.getId()),
-                                             .isFpr = isFpr,
-                                             .cfaOffset = cfaOff });
-                }
+                targetDesc->getFrameLowerer()->populateUnwindSavedRegs(
+                        func, df.hasFramePointer, df.totalFrameSize, df.savedRegs);
             }
 
             // Resolve parameter & local variable locations.
