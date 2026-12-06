@@ -9,6 +9,8 @@ set(EZCOMPILER_LIB_FILES_LIST
         "include/PipelineTelemetry.h"
         "include/ProtectorRuntimeBuilder.h"
         "include/CFrontend/ChibiccWrapper.h"
+        "include/CFrontend/EdgTypeMapper.h"
+        "include/CFrontend/EdgWrapper.h"
         "include/CFrontend/CFrontendTypeMapper.h"
         "include/CFrontend/CFrontendFunctionLowerer.h"
         "include/CFrontend/CFrontendAdapter.h"
@@ -22,6 +24,8 @@ set(EZCOMPILER_LIB_FILES_LIST
         "src/PipelineTelemetry.cpp"
         "src/ProtectorRuntimeBuilder.cpp"
         "src/CFrontend/ChibiccWrapper.cpp"
+        "src/CFrontend/EdgTypeMapper.cpp"
+        "src/CFrontend/EdgWrapper.cpp"
         "src/CFrontend/CFrontendTypeMapper.cpp"
         "src/CFrontend/CFrontendFunctionLowerer.cpp"
         "src/CFrontend/CFrontendAdapter.cpp"
@@ -30,7 +34,7 @@ set(EZCOMPILER_LIB_FILES_LIST
 EzCMK_ConfigureLib(NAME "EzCompilerLib"
         FILE_LIST ${EZCOMPILER_LIB_FILES_LIST}
         PRECOMPILED_HEADER "include/EzCompilerCommon.h"
-        LINKED_LIBRARIES "EzTriple;EzMir;EzCore;EzCodeEmitter;EzProtectorLib;argparse;chibicc_frontend"
+        LINKED_LIBRARIES "EzTriple;EzMir;EzCore;EzCodeEmitter;EzProtectorLib;argparse;chibicc_frontend;edg_frontend"
         INCLUDED_DIRS "include;../EzCodeEmitter/include;../EzTriple/include;../EzMir/include;../EzCore/include;../EzProtector/include;${chibicc_SOURCE_DIR};${chibicc_SOURCE_DIR}/shims"
 )
 
