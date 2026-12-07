@@ -25,6 +25,7 @@ class EdgFrontendAdapter
     static std::string getBundledHostedIncludeDir();
     static std::string getBundledHostedCompatIncludeDir();
 
+    void setHostedMode(bool hosted);
     void addIncludePath(std::string_view path);
     void defineMacro(std::string_view name, std::string_view value = "1");
 

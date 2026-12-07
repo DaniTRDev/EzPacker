@@ -30,20 +30,6 @@ EzCMK_AddVendor(https://github.com/p-ranav/argparse
         argparse
 )
 
-FetchContent_Declare(
-        chibicc
-        GIT_REPOSITORY https://github.com/rui314/chibicc
-        GIT_TAG 90d1f7f199cc55b13c7fdb5839d1409806633fdb
-        PATCH_COMMAND ${CMAKE_COMMAND} -E copy_directory
-                      "${CMAKE_CURRENT_SOURCE_DIR}/CMake/chibicc/overlay"
-                      "<SOURCE_DIR>"
-)
-
-EzCMK_AddVendor(https://github.com/rui314/chibicc
-        90d1f7f199cc55b13c7fdb5839d1409806633fdb
-        chibicc
-)
-
 EzCMK_AddVendor(https://github.com/intel/yarpgen
         1adb290f453505838f3aa33dc571f292b0c1810f
         yarpgen

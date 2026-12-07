@@ -6,6 +6,7 @@
 #include "FlexNumber/FlexInt.h"
 #include "Function/MirFunction.h"
 #include "GlobalVar/MirGlobalVar.h"
+#include "GlobalVar/MirGlobalVarBuilder.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
 #include "Operand/MirOperandBuilder.h"
@@ -587,6 +588,20 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
         case stmk_switch_case:
             break;
 
+        case stmk_vla_decl:
+        {
+            MirOperandBuilder ob(&m_mirCtx);
+            MirOperand *szOp = ob.buildInt(m_mirCtx.getTypeTable()->i64(), FlexInt(static_cast<int64_t>(64), 64));
+            MirOperand *dst = ob.buildVReg(m_mirCtx.getTypeTable()->getPtr(m_mirCtx.getTypeTable()->i8()), "vla");
+            MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
+                    .build(MirInstructionOpCode::DALLOC, nullptr, { dst, szOp });
+            if (m_mirFunc->getAnalysisData())
+            {
+                m_mirFunc->getAnalysisData()->m_hasDynamicAllocs = true;
+            }
+            break;
+        }
+
         default:
             break;
     }
@@ -650,6 +665,18 @@ MirOperand *EdgFunctionLowerer::lowerConstant(const a_constant *con)
                 }
             }
             return ob.buildInt(m_mirCtx.getTypeTable()->i64(), FlexInt(static_cast<int64_t>(0), 64));
+        case ck_string:
+        {
+            const char *strData = con->variant.string.value ? con->variant.string.value : "";
+            const size_t strLen = static_cast<size_t>(con->variant.string.length);
+            MirType *arrTy = m_mirCtx.getTypeTable()->getArray(m_mirCtx.getTypeTable()->i8(), strLen > 0 ? strLen : 1);
+            std::string gvName = ".str." + std::to_string(reinterpret_cast<uintptr_t>(con));
+            MirGlobalVarBuilder gb(&m_mirCtx);
+            MirGlobalVar *gv = gb.build(MirLinkage::Internal, arrTy,
+                                        std::pmr::string(gvName, m_mirCtx.getGlobalAllocator()), nullptr);
+            gv->setConstant(true);
+            return ob.buildRef(gv, 0);
+        }
         default:
             return ob.buildInt(m_mirCtx.getTypeTable()->i64(), FlexInt(static_cast<int64_t>(0), 64));
     }
@@ -963,6 +990,99 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
                     .build(MirInstructionOpCode::CALL, nullptr, ops);
             return dst;
         }
+
+        case eok_land:
+        case eok_lor:
+        {
+            const bool isAnd = (op == eok_land);
+            MirOperand *lhs = toBool(lowerExpr(op0));
+            MirBlock *rhsBB = createBlock(isAnd ? "land_rhs" : "lor_rhs");
+            MirBlock *shortBB = createBlock(isAnd ? "land_false" : "lor_true");
+            MirBlock *mergeBB = createBlock("logic_merge");
+            MirOperand *slot = emitAlloca(m_mirCtx, m_entryBlock, tt->i1());
+
+            emitBrCond(m_mirCtx, m_currentBlock, lhs, isAnd ? rhsBB : shortBB, isAnd ? shortBB : rhsBB);
+
+            m_currentBlock = shortBB;
+            emitStore(m_mirCtx, m_currentBlock, slot,
+                      ob.buildInt(tt->i1(), FlexInt(static_cast<int64_t>(isAnd ? 0 : 1), 1)));
+            emitJmp(m_mirCtx, m_currentBlock, mergeBB);
+
+            m_currentBlock = rhsBB;
+            MirOperand *rhs = toBool(lowerExpr(op1));
+            emitStore(m_mirCtx, m_currentBlock, slot, rhs);
+            emitJmp(m_mirCtx, m_currentBlock, mergeBB);
+
+            m_currentBlock = mergeBB;
+            MirOperand *res = emitLoad(m_mirCtx, m_currentBlock, tt->i1(), slot);
+            return convertValue(res, tt->i1(), resTy, false);
+        }
+
+        case eok_pre_incr:
+        case eok_post_incr:
+        case eok_pre_decr:
+        case eok_post_decr:
+        {
+            const bool isPre = (op == eok_pre_incr || op == eok_pre_decr);
+            const bool isInc = (op == eok_pre_incr || op == eok_post_incr);
+            MirOperand *addr = lowerLvalue(op0);
+            MirType *valTy = m_typeMapper.mapType(op0->type);
+            MirOperand *oldVal = emitLoad(m_mirCtx, m_currentBlock, valTy, addr);
+            MirOperand *step = (valTy && valTy->getKind() == MirTypeKind::Pointer)
+                                       ? ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(8), 64))
+                                       : ob.buildInt(valTy, FlexInt(static_cast<int64_t>(1), valTy->getTotalSizeInBits()));
+            MirOperand *newVal = emitBinary(m_mirCtx, m_currentBlock,
+                                            isInc ? MirInstructionOpCode::ADD : MirInstructionOpCode::SUB,
+                                            valTy, oldVal, step);
+            emitStore(m_mirCtx, m_currentBlock, addr, newVal);
+            return isPre ? newVal : oldVal;
+        }
+
+        case eok_add_assign:
+        case eok_subtract_assign:
+        case eok_multiply_assign:
+        case eok_divide_assign:
+        case eok_remainder_assign:
+        case eok_and_assign:
+        case eok_or_assign:
+        case eok_xor_assign:
+        case eok_shiftl_assign:
+        case eok_shiftr_assign:
+        {
+            MirOperand *addr = lowerLvalue(op0);
+            MirType *lhsTy = m_typeMapper.mapType(op0->type);
+            MirOperand *lhsVal = emitLoad(m_mirCtx, m_currentBlock, lhsTy, addr);
+            MirOperand *rhsVal = lowerExpr(op1);
+            rhsVal = convertValue(rhsVal, rhsVal ? rhsVal->getMirType() : lhsTy, lhsTy, isSignedIntType(op0->type));
+            MirInstructionOpCode binOp = MirInstructionOpCode::ADD;
+            if (op == eok_subtract_assign) binOp = isFloatType(op0->type) ? MirInstructionOpCode::FSUB : MirInstructionOpCode::SUB;
+            else if (op == eok_add_assign) binOp = isFloatType(op0->type) ? MirInstructionOpCode::FADD : MirInstructionOpCode::ADD;
+            else if (op == eok_multiply_assign) binOp = isFloatType(op0->type) ? MirInstructionOpCode::FMUL : (isSignedIntType(op0->type) ? MirInstructionOpCode::IMUL : MirInstructionOpCode::MUL);
+            else if (op == eok_divide_assign) binOp = isFloatType(op0->type) ? MirInstructionOpCode::FDIV : (isSignedIntType(op0->type) ? MirInstructionOpCode::IDIV : MirInstructionOpCode::DIV);
+            else if (op == eok_remainder_assign) binOp = MirInstructionOpCode::REM;
+            else if (op == eok_and_assign) binOp = MirInstructionOpCode::AND;
+            else if (op == eok_or_assign) binOp = MirInstructionOpCode::OR;
+            else if (op == eok_xor_assign) binOp = MirInstructionOpCode::XOR;
+            else if (op == eok_shiftl_assign) binOp = MirInstructionOpCode::SHL;
+            else if (op == eok_shiftr_assign) binOp = isSignedIntType(op0->type) ? MirInstructionOpCode::SAR : MirInstructionOpCode::SHR;
+            MirOperand *res = emitBinary(m_mirCtx, m_currentBlock, binOp, lhsTy, lhsVal, rhsVal);
+            emitStore(m_mirCtx, m_currentBlock, addr, res);
+            return res;
+        }
+
+        case eok_padd:
+        case eok_psubtract:
+        {
+            MirOperand *ptr = lowerExpr(op0);
+            MirOperand *idx = convertValue(lowerExpr(op1), lowerExpr(op1)->getMirType(), tt->i64(), true);
+            return emitBinary(m_mirCtx, m_currentBlock,
+                              op == eok_padd ? MirInstructionOpCode::ADD : MirInstructionOpCode::SUB,
+                              resTy, ptr, idx);
+        }
+
+        case eok_pdiff:
+            return emitBinary(m_mirCtx, m_currentBlock, MirInstructionOpCode::SUB, resTy,
+                              lowerExpr(op0), lowerExpr(op1));
 
         default:
             return nullptr;

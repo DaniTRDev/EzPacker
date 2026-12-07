@@ -1,5 +1,4 @@
 #include "CFrontend/EdgFrontendAdapter.h"
-#include "CFrontend/ChibiccWrapper.h"
 #include "CFrontend/EdgFunctionLowerer.h"
 #include "CFrontend/EdgTypeMapper.h"
 #include "Builder/MirBuilderContext.h"
@@ -30,17 +29,34 @@ EdgFrontendAdapter::EdgFrontendAdapter() = default;
 
 std::string EdgFrontendAdapter::getBundledFreestandingIncludeDir()
 {
-    return ChibiccWrapper::getBundledFreestandingIncludeDir();
+#ifdef EZPACKER_FREESTANDING_INCLUDE_DIR
+    return EZPACKER_FREESTANDING_INCLUDE_DIR;
+#else
+    return {};
+#endif
 }
 
 std::string EdgFrontendAdapter::getBundledHostedIncludeDir()
 {
-    return ChibiccWrapper::getBundledHostedIncludeDir();
+#ifdef EZPACKER_MUSL_INCLUDE_DIR
+    return EZPACKER_MUSL_INCLUDE_DIR;
+#else
+    return {};
+#endif
 }
 
 std::string EdgFrontendAdapter::getBundledHostedCompatIncludeDir()
 {
-    return ChibiccWrapper::getBundledHostedCompatIncludeDir();
+#ifdef EZPACKER_MUSL_COMPAT_INCLUDE_DIR
+    return EZPACKER_MUSL_COMPAT_INCLUDE_DIR;
+#else
+    return {};
+#endif
+}
+
+void EdgFrontendAdapter::setHostedMode(bool hosted)
+{
+    m_wrapper.setHostedMode(hosted);
 }
 
 void EdgFrontendAdapter::addIncludePath(std::string_view path)

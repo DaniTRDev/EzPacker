@@ -49,7 +49,8 @@ bool MirModuleLoader::compileSourceToMir(DriverContext &ctx, std::string_view so
         return loadMirFile(ctx, sourcePath, outMirCtx);
     }
 
-    if (p.extension() == ".c" || p.extension() == ".i")
+    const auto ext = p.extension();
+    if (ext == ".c" || ext == ".i" || ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".C")
     {
         CFrontendAdapter cAdapter;
         const bool isHosted = ctx.getOptions().isHosted();

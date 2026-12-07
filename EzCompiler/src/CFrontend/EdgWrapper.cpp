@@ -97,6 +97,21 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
         args.emplace_back("-I");
         args.emplace_back(inc);
     }
+#ifdef EZPACKER_FREESTANDING_INCLUDE_DIR
+    args.emplace_back("-I");
+    args.emplace_back(EZPACKER_FREESTANDING_INCLUDE_DIR);
+#endif
+    if (m_hosted)
+    {
+#ifdef EZPACKER_MUSL_COMPAT_INCLUDE_DIR
+        args.emplace_back("-I");
+        args.emplace_back(EZPACKER_MUSL_COMPAT_INCLUDE_DIR);
+#endif
+#ifdef EZPACKER_MUSL_INCLUDE_DIR
+        args.emplace_back("-I");
+        args.emplace_back(EZPACKER_MUSL_INCLUDE_DIR);
+#endif
+    }
 
     for (const auto &[name, val] : m_macros)
     {
