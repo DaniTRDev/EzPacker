@@ -9,7 +9,7 @@
 EzPacker includes an end-to-end, target-independent debugging information subsystem that emits native **DWARF v5** sections for Linux/Unix ELF64 targets (x86-64 and RISC-V 64) and **Microsoft CodeView CV8 C13** sections for Windows PE/COFF targets (x86-64).
 
 The design separates source-level metadata collection from binary container serialization:
-- **Frontends** (the embedded C11 `chibicc` frontend and the textual `.mir` parser) populate a target-independent `EzCore::Debug::DebugCompileUnit` inside `MirDebugMetadata`.
+- **Frontends** (the embedded C/C++ `edg_frontend` and the textual `.mir` parser) populate a target-independent `EzCore::Debug::DebugCompileUnit` inside `MirDebugMetadata`.
 - **Middle-End & Backend Passes** preserve source locations (`SourceReference`) and record register/spill/prologue mappings (`m_ssaToRootVreg`, `m_vregToLocation`, `m_isPrologue`) without needing format-specific logic.
 - **Code Emission (`EmissionEngine`)** resolves final machine offsets, stack frame layouts, and hardware register numbers into the `DebugCompileUnit`, then dispatches to `IDebugInfoEmitter` (`Dwarf5Emitter` or `CodeViewEmitter`) to produce `ExtraObjectSection` payloads consumed by `IObjectWriter` (`Elf64Writer` or `CoffWriter`).
 

@@ -9,6 +9,7 @@
 #include "GlobalVar/MirGlobalVar.h"
 #include "GlobalVar/MirGlobalVarBuilder.h"
 #include "Operand/MirOperandBuilder.h"
+#include "Operand/MirOperands.h"
 #include "Type/MirTypeTable.h"
 
 // EDG headers (isolated to this .cpp)
@@ -16,6 +17,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using namespace edg;
@@ -131,15 +133,37 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
         }
         MirLinkage linkage = (v->storage_class == sc_static) ? MirLinkage::Internal : MirLinkage::External;
         MirGlobalVarBuilder gb(&outMirCtx);
+        gb.setIsDeclaration(v->storage_class == sc_extern);
+        gb.setConstant(false);
+        if (v->init_kind == initk_static && v->initializer.constant != nullptr)
+        {
+            a_constant_ptr c = v->initializer.constant;
+            MirOperandBuilder ob(&outMirCtx);
+            if (c->kind == ck_integer)
+            {
+                a_boolean ovf = FALSE;
+                a_host_large_integer val = value_of_integer_constant(c, &ovf);
+                gb.setInitializer(ob.buildInt(mirTy, FlexInt(static_cast<int64_t>(val), mirTy->getTotalSizeInBits())));
+            }
+            else if (c->kind == ck_float)
+            {
+                gb.setInitializer(ob.buildFloat(mirTy, FlexFloat(0.0)));
+            }
+        }
         MirGlobalVar *gv = gb.build(linkage, mirTy, std::pmr::string(name, outMirCtx.getGlobalAllocator()), nullptr);
+        if (gv)
+        {
+            outMirCtx.appendGlobalVar(gv);
+        }
         globalVars[v] = gv;
     }
 
-    // 2. Declare all routines.
+    // 2. Declare all routines (use declare() for bodyless declarations, build() for definitions).
     for (a_routine_ptr r = primaryScope->routines; r != nullptr; r = r->next)
     {
         std::string name = r->source_corresp.name ? std::string(r->source_corresp.name) : "";
-        if (name.empty())
+        if (name.empty() || name == "__builtin_compare_and_swap" ||
+            name == "__builtin_atomic_exchange" || name == "__builtin_alloca")
         {
             continue;
         }
@@ -166,9 +190,14 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
             }
         }
 
-        MirLinkage linkage = (r->storage_class == sc_static) ? MirLinkage::Internal : MirLinkage::External;
+        MirLinkage linkage = (r->storage_class == sc_static || r->is_inline) ? MirLinkage::Internal : MirLinkage::External;
+        bool hasBody = (r->defined && r->memory_region != NULL_region_number &&
+                        il_header.region_scope_entry != nullptr &&
+                        il_header.region_scope_entry[r->memory_region] != nullptr);
         MirFunctionBuilder fb(&outMirCtx);
-        MirFunction *mf = fb.build(retTy, {}, name, linkage);
+        MirFunction *mf = hasBody
+                                  ? fb.build(retTy, {}, name, linkage)
+                                  : fb.declare(retTy, std::initializer_list<MirRegister *>{}, name, linkage);
         auto &paramsMut = const_cast<std::pmr::list<MirRegister *> &>(mf->getParameters());
         for (MirRegister *pReg : paramRegs)
         {
@@ -178,18 +207,24 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
     }
 
     // 3. Lower routine bodies.
-    for (a_scope_ptr s = il_header.primary_scope->scopes; s != nullptr; s = s->next)
+    for (a_routine_ptr r = primaryScope->routines; r != nullptr; r = r->next)
     {
-        if (s->kind != sck_function || !s->variant.routine.ptr)
+        if (!r->defined || r->memory_region == NULL_region_number ||
+            il_header.region_scope_entry == nullptr)
         {
             continue;
         }
-        auto it = functions.find(s->variant.routine.ptr);
+        a_scope_ptr fnScope = il_header.region_scope_entry[r->memory_region];
+        if (!fnScope)
+        {
+            continue;
+        }
+        auto it = functions.find(r);
         if (it == functions.end())
         {
             continue;
         }
-        EdgFunctionLowerer lowerer(ctx, outMirCtx, it->second, s->variant.routine.ptr, s,
+        EdgFunctionLowerer lowerer(ctx, outMirCtx, it->second, r, fnScope,
                                    typeMapper, globalVars, functions);
         if (!lowerer.lower())
         {

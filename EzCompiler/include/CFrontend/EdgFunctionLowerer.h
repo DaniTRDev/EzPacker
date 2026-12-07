@@ -66,6 +66,7 @@ class EdgFunctionLowerer
 
     DriverContext &m_driverCtx;
     MirBuilderContext &m_mirCtx;
+    bool m_hadError = false;
     MirFunction *m_mirFunc = nullptr;
     edg::a_routine *m_routine = nullptr;
     edg::a_scope *m_bodyScope = nullptr;

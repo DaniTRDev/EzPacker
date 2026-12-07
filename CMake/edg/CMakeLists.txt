@@ -87,11 +87,12 @@ target_compile_definitions(edg_frontend PUBLIC
     LAZY_INITIALIZATION_USES_WEAK_REFERENCES=1
     GNU_EXTENSIONS_ALLOWED=1
     CPPCLI_ENABLING_POSSIBLE=0
+    USE_HOST_FP_CONVERSION_ROUTINES=0
 )
 
 target_compile_definitions(edg_mk_errinfo PRIVATE NATIVE_MULTIBYTE_CHARS_SUPPORTED_WITH_UNICODE=0)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(edg_frontend PRIVATE -x c++ -fno-exceptions -fno-rtti -w)
+    target_compile_options(edg_frontend PRIVATE -x c++ -fno-exceptions -fno-rtti -w -include math.h)
 elseif(MSVC)
     target_compile_options(edg_frontend PRIVATE /TP /bigobj /W0)
 endif()

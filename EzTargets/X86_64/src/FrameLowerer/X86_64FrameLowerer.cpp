@@ -201,7 +201,7 @@ void X86_64FrameLowerer::insertPrologue(FrameLowererCtx &ctx)
         builder.buildTarget(setup.m_descSub, srcRef, { setup.m_spReg, setup.m_spReg, outImm });
     }
 
-    // 5. Populate chibicc's 136-byte `__va_area__` for variadic functions.
+    // 5. Populate the 136-byte `__va_area__` for variadic functions.
     if (setup.m_hasFP && setup.m_analysisData && setup.m_analysisData->m_isVariadic &&
         setup.m_analysisData->m_vaAreaStackObjId != static_cast<size_t>(-1))
     {

@@ -97,10 +97,6 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
         args.emplace_back("-I");
         args.emplace_back(inc);
     }
-#ifdef EZPACKER_FREESTANDING_INCLUDE_DIR
-    args.emplace_back("-I");
-    args.emplace_back(EZPACKER_FREESTANDING_INCLUDE_DIR);
-#endif
     if (m_hosted)
     {
 #ifdef EZPACKER_MUSL_COMPAT_INCLUDE_DIR
@@ -110,6 +106,13 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
 #ifdef EZPACKER_MUSL_INCLUDE_DIR
         args.emplace_back("-I");
         args.emplace_back(EZPACKER_MUSL_INCLUDE_DIR);
+#endif
+    }
+    else
+    {
+#ifdef EZPACKER_FREESTANDING_INCLUDE_DIR
+        args.emplace_back("-I");
+        args.emplace_back(EZPACKER_FREESTANDING_INCLUDE_DIR);
 #endif
     }
 
@@ -143,6 +146,10 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
     fe_early_init();
     proc_command_line(static_cast<int>(args.size()), argv.data());
     use_predefined_macro_file = FALSE;
+    targ_sizeof_long = 8;
+    targ_sizeof_long_double = 16;
+    targ_size_t_int_kind = (an_integer_kind)ik_unsigned_long;
+    targ_ptrdiff_t_int_kind = (an_integer_kind)ik_long;
     fe_one_time_init();
 
     trans_unit_init();

@@ -636,7 +636,7 @@ TEST_F(CFrontendAdapterTest, CompilesFloatingPointAndNumericConversions)
     verifyMir(bCtx);
 }
 
-TEST_F(CFrontendAdapterTest, CompilesFullChibiccAstCoverage)
+TEST_F(CFrontendAdapterTest, CompilesFullCFrontendAstCoverage)
 {
     auto ctx = createDriverContext();
     auto *bCtx = ctx->getBuilderContext();
