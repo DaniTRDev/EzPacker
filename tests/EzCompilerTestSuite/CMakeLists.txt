@@ -53,6 +53,13 @@ EzPacker_AddTest(
 )
 
 EzPacker_AddTest(
+        "T_EdgFrontend"
+        "EzCompilerTestSuite"
+        ""
+        "tests/T_EdgFrontend.cpp"
+)
+
+EzPacker_AddTest(
         "T_CFrontendAdapter"
         "EzCompilerTestSuite"
         ""

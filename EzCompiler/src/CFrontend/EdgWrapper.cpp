@@ -84,12 +84,13 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
     if (isCppExtension(sourcePath))
     {
         args.emplace_back("--c++20");
+        args.emplace_back("--g++");
     }
     else
     {
         args.emplace_back("--c11");
+        args.emplace_back("--gcc");
     }
-    args.emplace_back("--g++");
 
     for (const auto &inc : m_includePaths)
     {
@@ -126,13 +127,8 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
 
     fe_early_init();
     proc_command_line(static_cast<int>(args.size()), argv.data());
-
-    static bool oneTimeInitDone = false;
-    if (!oneTimeInitDone)
-    {
-        fe_one_time_init();
-        oneTimeInitDone = true;
-    }
+    use_predefined_macro_file = FALSE;
+    fe_one_time_init();
 
     trans_unit_init();
     process_translation_unit(primary_source_file_name, /*is_primary=*/TRUE,
@@ -149,6 +145,7 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
 
     const bool walkOk = onIlReady ? onIlReady() : true;
     fe_wrapup_part_2();
+    fe_cleanup();
 
     res.success = walkOk;
     if (!walkOk && res.errorMessage.empty())

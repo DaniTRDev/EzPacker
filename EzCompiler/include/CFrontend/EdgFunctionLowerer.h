@@ -1,0 +1,86 @@
+#ifndef EZCOMPILER_CFRONTEND_EDGFUNCTIONLOWERER_H
+#define EZCOMPILER_CFRONTEND_EDGFUNCTIONLOWERER_H
+
+#include "CFrontend/EdgTypeMapper.h"
+#include <string>
+#include <unordered_map>
+
+class MirBlock;
+class MirBuilderContext;
+class MirFunction;
+class MirGlobalVar;
+class MirOperand;
+class MirType;
+
+namespace EzCompiler
+{
+class DriverContext;
+}
+
+namespace edg
+{
+struct a_constant;
+struct a_dynamic_init;
+struct a_label;
+struct a_routine;
+struct a_scope;
+struct a_statement;
+struct a_variable;
+struct an_expr_node;
+} // namespace edg
+
+namespace EzCompiler::CFrontend
+{
+
+/**
+ * Lowers a single EDG `a_routine` (with its `a_scope` body) into an EzMir `MirFunction`.
+ */
+class EdgFunctionLowerer
+{
+  public:
+    EdgFunctionLowerer(DriverContext &driverCtx,
+                       MirBuilderContext &mirCtx,
+                       MirFunction *mirFunc,
+                       edg::a_routine *routine,
+                       edg::a_scope *bodyScope,
+                       EdgTypeMapper &typeMapper,
+                       const std::unordered_map<const edg::a_variable *, MirGlobalVar *> &globalVars,
+                       const std::unordered_map<const edg::a_routine *, MirFunction *> &functions);
+
+    bool lower();
+
+  private:
+    MirBlock *createBlock(const std::string &hint = "");
+    MirBlock *getOrCreateLabelBlock(const edg::a_label *lbl);
+    MirOperand *getOrCreateLocalAlloca(const edg::a_variable *var);
+
+    MirOperand *convertValue(MirOperand *val, MirType *fromTy, MirType *toTy, bool isSigned);
+    MirOperand *toBool(MirOperand *val);
+
+    void lowerStatement(const edg::a_statement *stmt);
+    MirOperand *lowerExpr(const edg::an_expr_node *expr);
+    MirOperand *lowerLvalue(const edg::an_expr_node *expr);
+    MirOperand *lowerConstant(const edg::a_constant *con);
+    MirOperand *lowerOperation(const edg::an_expr_node *expr);
+    void lowerDynamicInit(const edg::a_dynamic_init *init);
+
+    DriverContext &m_driverCtx;
+    MirBuilderContext &m_mirCtx;
+    MirFunction *m_mirFunc = nullptr;
+    edg::a_routine *m_routine = nullptr;
+    edg::a_scope *m_bodyScope = nullptr;
+    EdgTypeMapper &m_typeMapper;
+    const std::unordered_map<const edg::a_variable *, MirGlobalVar *> &m_globalVars;
+    const std::unordered_map<const edg::a_routine *, MirFunction *> &m_functions;
+
+    MirBlock *m_entryBlock = nullptr;
+    MirBlock *m_currentBlock = nullptr;
+    std::unordered_map<const edg::a_variable *, MirOperand *> m_locals;
+    std::unordered_map<const edg::a_label *, MirBlock *> m_labels;
+    std::unordered_map<const edg::an_expr_node *, MirOperand *> m_reusedValues;
+    uint32_t m_blockCounter = 0;
+};
+
+} // namespace EzCompiler::CFrontend
+
+#endif // EZCOMPILER_CFRONTEND_EDGFUNCTIONLOWERER_H
