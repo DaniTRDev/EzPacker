@@ -15,6 +15,16 @@ This document tracks the end-to-end compilation throughput, memory footprint (pe
 
 ---
 
+### Run the object compilation benchmark
+
+From the repository root, supply an input known to compile with the selected target and driver:
+
+```sh
+python tools/ezc_bench.py input.c --ezc build/bin/ezc --target x86_64-linux-gnu --opt O2 --jobs 1 --warmups 1 --runs 5
+```
+
+Each iteration starts a fresh compiler process and emits an object in a temporary directory. The JSON report includes measured wall times (excluding warmups), their median and nearest-rank p95, physical source lines per median millisecond (KLOC/s), and the last object's total size in bytes. Historical peak RSS, section sizes and per-pass figures below use separate instrumentation. The MCP tool uses the same sampling code. [Agent setup](ezc_mcp.md)
+
 ## 2. Baseline: `ezc` vs Local `gcc 13.3.0` (Pre-Optimization)
 
 | Input (LOC) | Compiler | Opt | Target | Median (ms) | p95 (ms) | KLOC/s | Peak RSS (KB) | `.text` (B) |

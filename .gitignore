@@ -141,7 +141,9 @@ fabric.properties
 
 # Graphifyy
 /graphify-out
-/.agents
+__pycache__/
+/.agents/*
+!/.agents/skills/
 /.codegraph/
 
 # YARPGen Differential Testing Artifacts

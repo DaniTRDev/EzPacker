@@ -107,6 +107,7 @@ flowchart LR
 - **[Debugging Information Guide](debug_information.md)**: End-to-end architecture and user guide for DWARF v5 (ELF64) and CodeView CV8 / PDB (PE/COFF) debug generation, CLI flags, and GDB/WinDbg workflows.
 - **[Web Developer Workbench Guide](web_workbench.md)**: Live interactive compiler explorer, fine-grained pass inspection with delta diffing, CFG/liveness analyzers, and COFF/ELF binary dissection.
 - **[YARPGen Differential Testing](yarpgen_differential_testing.md)**: Dual-mode testing infrastructure (bulk multi-file compilation + 3,600+ LOC single-file mega stress test) comparing EzPacker against GCC/Clang with automated reproducer triage.
+- **[EzCompiler MCP and agent skills](ezc_mcp.md)** — Client configuration, compiler calls and benchmarking.
 - **[Compiler Stage Performance Benchmarks](performance_benchmarks.md)**: Release-mode per-stage/per-pass timing breakdown, empirical scaling analysis, and comparisons against GCC and public compilers.
 - **[Technical TODOs & Optimization Roadmap](todos.md)**: Catalog of identified technical debt, incomplete runtime facilities, future middle-end optimization passes, and architecture expansions.
 

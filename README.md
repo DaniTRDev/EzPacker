@@ -22,6 +22,7 @@ All comprehensive documentation resides in the [`docs/`](docs/) directory:
 - 🎯 **[How to Build a Target Architecture](docs/how_to_build_a_target.md)** - Guide to adding and building new CPU targets from first principles.
 - 🐛 **[Debugging Information Guide](docs/debug_information.md)** - Architecture & user guide for DWARF v5 (ELF64) and CodeView CV8 / PDB (PE/COFF) debug emission.
 - 🔬 **[YARPGen Differential Testing](docs/yarpgen_differential_testing.md)** - Dual-mode differential fuzzing and stress testing engine comparing EzPacker with GCC/Clang.
+- **[EzCompiler MCP and agent skills](docs/ezc_mcp.md)** — Connect a local compiler, inspect MIR or assembly, and benchmark compilation.
 - ⚡ **[Performance Benchmarks](docs/performance_benchmarks.md)** - Stage-by-stage timing breakdown, scaling analysis, and comparisons against GCC/LLVM/TCC.
 
 ### Subproject Documentation

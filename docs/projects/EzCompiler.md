@@ -274,7 +274,7 @@ public:
 
 
 
-`CompilationPipeline` orchestrates pass execution across all functions in the module, respecting early emission gates (`--emit-mir`, `--emit-legalized-mir`, `--emit-lowered-mir`, `--emit-asm`). When `-j <N>` / `--jobs <N>` is configured with `N != 1` (e.g., `-j 0` for hardware concurrency auto-detection or `-j 2`+) and multiple function definitions exist, `CompilationPipeline` executes the per-function pipeline concurrently via `EzCore::Concurrency::ThreadPool` and `parallelFor`. Each worker binds a `MirWorkerScope` (per-function ID partitioning and worker PMR arena), isolated `TargetDesc::create*()` pass instances, a `DiagnosticThreadBufferGuard`, and a `FunctionTelemetryBuffer`, merging diagnostics and telemetry deterministically in function declaration order.
+`CompilationPipeline` orchestrates pass execution across all functions in the module, respecting early emission gates (`--emit-mir`, `--emit-legalized-mir`, `--emit-lowered-mir`, `-S`). When `-j <N>` / `--jobs <N>` is configured with `N != 1` (e.g., `-j 0` for hardware concurrency auto-detection or `-j 2`+) and multiple function definitions exist, `CompilationPipeline` executes the per-function pipeline concurrently via `EzCore::Concurrency::ThreadPool` and `parallelFor`. Each worker binds a `MirWorkerScope` (per-function ID partitioning and worker PMR arena), isolated `TargetDesc::create*()` pass instances, a `DiagnosticThreadBufferGuard`, and a `FunctionTelemetryBuffer`, merging diagnostics and telemetry deterministically in function declaration order.
 
 
 
@@ -391,7 +391,11 @@ See the **[Debugging Information Guide](../debug_information.md)** for full deta
 
 
 
-### Exact CLI Options (`CommandLineOptions.h`)
+The local MCP adapter in `tools/ezc_mcp.py` invokes the configured driver with an ordered argument vector. Keep option parsing and mutual-exclusion rules in `CommandLineParser`. The adapter captures each stream separately and maps a nonzero driver exit to an MCP tool error. Both benchmark entry points call `benchmark()` in `tools/ezc_bench.py`. [MCP guide](../ezc_mcp.md)
+
+To run the protocol regression tests, set `EZC_BINARY` to an absolute path to the built executable. Run `python tests/EzCompilerMcpTests/test_stdio.py -v` in the environment with the MCP SDK installed.
+
+### Driver options (`CommandLineOptions.cpp`)
 
 
 
@@ -409,7 +413,7 @@ Positional Arguments:
 
 Output Options:
 
-  -o, --output <file>            Destination binary object or assembly file
+  -o, --output <file>            Destination object file
 
   --diag-out <file>              Destination path for compiler diagnostic log
 
@@ -421,9 +425,11 @@ Target Configuration:
 
                                  (e.g. x86_64-linux-gnu, x86_64-pc-windows-msvc)
 
-  -fPIC, --pic                   Generate position-independent code
+  -fPIC                          Generate position-independent code
 
-  -mattr <features>              Target feature list (e.g. +avx, -sse)
+  -mattr <features>              Comma-separated feature list (e.g. +avx,-sse)
+  --target-feature <feature>     Add a feature (repeatable)
+  -m<name>, -mno-<name>          Enable or disable a machine feature
 
 
 
@@ -445,9 +451,9 @@ RTTI & Exception Configuration:
 
 Pipeline Stopping Gates:
 
-  --emit-obj                     Emit native binary object (.o / .obj) [default]
+  (no stage flag)                Emit native binary object (.o / .obj)
 
-  -S, --emit-asm                 Emit human-readable assembly text (.s)
+  -S                             Write assembly text to stdout
 
   --emit-mir                     Stop and dump generic SSA MIR
 
@@ -485,7 +491,11 @@ Debug Information Options:
 
 
 
-C Preprocessor Options:
+C Frontend Options:
+
+  -fhosted, --hosted             Enable hosted C headers
+  -ffreestanding, --freestanding Select the freestanding environment
+  -nostdlib, --nostdlib          Disable standard libraries
 
   -I, --include-directory <dir>  Add directory to C header search path (may be repeated)
 
@@ -501,11 +511,11 @@ Diagnostic and Timing Toggles:
 
   --time-passes                  Report per-pass execution duration
 
-  --diag-threshold <level>       Minimum reported severity (debug, trace, warning, error)
+  --diag-level <level>           Minimum reported severity (debug, trace, warning, error)
 
   --dump-pipeline-json <path>    Emit structured pass telemetry and MIR snapshots as JSON
 
-  --version                      Print compiler version banner
+  -V, --version                  Print compiler version banner
 
   -h, --help                     Display usage information
 

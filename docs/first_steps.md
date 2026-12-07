@@ -112,10 +112,10 @@ ezc simple_math.mir --emit-lowered-mir
 ```
 *Notice that virtual registers (`%sum`, `%factor`) have been replaced by physical hardware registers (`edi`, `esi`, `eax` on Linux; `ecx`, `edx`, `eax` on Windows), and the function includes prologue/epilogue instructions.*
 
-### 4.4 Emitting Human-Readable Assembly (`--emit-asm` or `-S`)
+### 4.4 Emitting Human-Readable Assembly (`-S`)
 Emits formatted assembly instructions:
 ```bash
-ezc simple_math.mir --emit-asm -o simple_math.s
+ezc simple_math.mir -S > simple_math.s
 ```
 
 ### 4.5 Tracing Passes & Execution Times
