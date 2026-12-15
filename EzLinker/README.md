@@ -2,12 +2,24 @@
 
 **Version:** `1.0.0-rc.1` | **CMake Targets:** `EzLinkerLib`, `ez-ld` (CLI executable), `EzExceptionRuntime`
 
-System linker driver (`ez-ld`), toolchain auto-detector, hosted `EzMusl` link orchestration, and SjLj exception runtime.
+System linker driver (`ez-ld`), toolchain auto-detector, hosted `EzMusl` link orchestration, and portable SjLj exception runtime.
 
-## What it does
-- **Toolchain Detection (`SystemLinkerDetector`):** Automatically locates system linkers (`ld`, `lld`, `link.exe`, MinGW `gcc`/`ld`) and CRT objects across Windows (MSYS2 UCRT64 / MSVC) and Linux.
-- **Linker Driver (`EzLinkerDriver`):** Links `.o`/`.obj` files emitted by `ezc` into native executables or shared libraries. Supports `--hosted`, `--musl-path`, `--no-exception-rt`, `--debug`, and pass-through linker flags.
-- **Exception Runtime (`runtime/`):** Portable `setjmp`/`longjmp`-based exception handling runtime (`EzExceptionRuntime`) used by MIR `TRY`/`THROW`/`CATCH` blocks.
+## Problem It Solves
+Emitted `.o`/`.obj` files still need platform CRT startup objects, system import libraries (Windows `kernel32`/`ucrt` or Linux `crt1`), `libEzMusl.a`, and exception-runtime symbols stitched together into a runnable binary — and every host OS installs linkers in different places with incompatible flag dialects (`link.exe` vs `ld.lld` vs GNU `ld` vs MinGW `gcc`).
+
+## Sub-Components
+
+### 1. System Linker Detector (`SystemLinkerDetector.h` / `.cpp`)
+- **Problem:** Hardcoding `/usr/bin/ld` or `C:\Program Files\...\link.exe` breaks across MSYS2 UCRT64, MSVC Build Tools, LLVM/lld, and Linux distros.
+- **How it works:** Probes `PATH`, environment variables, and standard toolchain roots to locate an available linker (`lld-link`, `link.exe`, `ld.lld`, GNU `ld`, MinGW `gcc`) along with its CRT objects and library search paths, classifying its flag dialect automatically.
+
+### 2. Linker Driver (`EzLinkerDriver.h` / `.cpp`, `Main.cpp`)
+- **Problem:** `ezc` and CLI users need one uniform command (`ez-ld`) to link freestanding or hosted binaries on Windows and Linux without memorizing platform-specific linker flags.
+- **How it works:** Translates portable options (`--hosted`, `--musl-path`, `--no-exception-rt`, `--debug`, `-o`, pass-through flags) into the detected system linker's command line, appends `libEzMusl.a` / `EzExceptionRuntime` / system import libs in the correct dependency order, executes the linker, and forwards diagnostics cleanly.
+
+### 3. SjLj Exception Runtime (`runtime/EzExceptionRuntime.h` / `.cpp`, `runtime/EzStd.mir`)
+- **Problem:** MIR `TRY`/`THROW`/`CATCH` exception blocks need a lightweight, cross-platform unwind mechanism that works on both Windows PE/COFF and Linux ELF64 without depending on `libstdc++`/`libunwind`.
+- **How it works:** Maintains a thread-local stack of `setjmp`/`longjmp` exception frames paired with `EzCore::RttiDescriptor` type matching; `THROW` walks active frames, matches caught types, and jumps to the landing pad.
 
 ## Quick Usage
 ```bash

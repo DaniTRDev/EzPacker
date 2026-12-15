@@ -67,24 +67,24 @@ Full tables, SQLite 3.54 amalgamation results, and reproduction commands live in
 
 ## Subprojects
 
-Every subproject has its own independent `README.md` detailing what it does, how it works, and how to run its tests:
+Every subproject has its own independent `README.md` detailing its internal sub-components, the problems they solve, how they work, and how to run its tests:
 
-| Subproject | Purpose |
+| Subproject | Core Problem Solved & Key Sub-Components |
 | :--- | :--- |
-| **[EzCore](EzCore/README.md)** | PMR allocators, `FlexInt`/`FlexFloat`, diagnostics, `SourceManager`, `TargetTriple`, `DebugInfo`, `ThreadPool`. |
-| **[EzMir](EzMir/README.md)** | Target-agnostic MIR, `.mir` parser, SSA (`Mem2Reg`, `NonSsaToSsa`), GVN, LICM, LoopRotate, IVSR, Inliner, Peephole, Verifier. |
-| **[EzDsl](EzDsl/README.md)** | 10-dialect meta-compiler and `EzDslCli` generating C++ IR/target tables, ISel matchers, legalizers, and `IMirTargetTransformInfo`. |
-| **[EzCodeEmitter](EzCodeEmitter/README.md)** | Machine-code emission, branch relaxation, ELF64 & PE/COFF object writers, DWARF v5 & CodeView CV8 serializers. |
-| **[EzTriple](EzTriple/README.md)** | Target-generic backend lowering: legalizer, ABI/calling-conv, ISel, coalescer, linear-scan RA, target peephole, frame lowerer. |
-| **[EzCompiler](EzCompiler/README.md)** | `ezc` CLI driver, in-process EDG C/C++ frontend, parallel per-function pipeline, telemetry JSON, object emission. |
-| **[EzTargets](EzTargets/README.md)** | Concrete CPU backends: `X86_64` (Win64/SysV, SSE/AVX) and `RiscV64` (RV64GCV, Bitmanip, RVV 1.0). |
-| **[EzLinker](EzLinker/README.md)** | `ez-ld` system linker driver, toolchain detector, hosted `EzMusl` linking, SjLj `EzExceptionRuntime`. |
-| **[EzMusl](EzMusl/README.md)** | Vendored `musl` 1.2.5 C11/POSIX library with Linux ELF64 and Windows Win32 shims. |
-| **[EzProtector](EzProtector/README.md)** | MIR obfuscation (MBA, CFF, SVP), tiered Fast/Hardened/Ultra VM, integrity checks, Windows/Linux hardening (`ez-protect`). |
-| **[LibBf](LibBf/README.md)** | Vendored Bellard `libbf` arbitrary-precision IEEE-754 floating-point library backing `FlexFloat`. |
-| **[tests](tests/README.md)** | All 155 CTest targets (unit, E2E, YARPGen differential, SQLite amalgamation) and full GCC benchmark results. |
-| **[tools](tools/README.md)** | `ezc_bench` compiler & runtime benchmark harness. |
-| **[web](web/README.md)** | Local-first React/Monaco Compiler Explorer & pass-by-pass MIR diff workbench (`http://localhost:3001`). |
+| **[EzCore](EzCore/README.md)** | Zero-dependency foundation: PMR/intrusive containers (`IntrusiveLinkedList`, `DenseBitSet`), exact compile-time math (`FlexInt`/`FlexFloat`), `SourceManager`/diagnostics, `TargetTriple`, format-neutral `DebugInfo`, `ThreadPool`. |
+| **[EzMir](EzMir/README.md)** | Target-agnostic SSA IR & middle-end optimizer: MIR model, `.mir` parser, `IMirTargetTransformInfo`, CFG/liveness/alias/verifier analyses, Inliner, Mem2Reg, NonSsaToSsa, GVN, LoopRotate, LICM, IVSR, Peephole, CFG Simplify, SSA Destruction. |
+| **[EzDsl](EzDsl/README.md)** | Eliminates target/IR C++ boilerplate: 10-dialect Lexy parser, cross-dialect `Sema`, 10 C++ generators (including auto-wired `IMirTargetTransformInfo`), and `EzDslCli`. |
+| **[EzCodeEmitter](EzCodeEmitter/README.md)** | Assembler-free binary emission: section/fixup buffers, `Elf64Writer`, `CoffWriter`, `Dwarf5Emitter`, and `CodeViewEmitter`. |
+| **[EzTriple](EzTriple/README.md)** | Shared target-generic backend lowering: `TargetTransformInfoAdapter`, `MirLegalizer`, `TargetLibcallRegistry`, `MirAbiLowerer`, `MirInstructionSelector`, Coalescer + Linear-Scan RA, `MirTargetPeepholePass`, `MirBlockLayoutPass`, `MirFrameLowerer`. |
+| **[EzCompiler](EzCompiler/README.md)** | `ezc` driver & parallel compilation: CLI/target resolver, in-process EDG C/C++ frontend (`EdgTypeMapper`, `EdgFunctionLowerer`), LPT `-j N` deterministic worker pipeline, `PipelineTelemetry`, `EmissionEngine`. |
+| **[EzTargets](EzTargets/README.md)** | Isolated ISA backends (`X86_64` Win64/SysV SSE/AVX, `RiscV64` RV64GCV/Bitmanip/RVV 1.0): DSL specs + lowering, ISel, RA, frame, encoder, branch relaxer, relocation resolver. |
+| **[EzLinker](EzLinker/README.md)** | Cross-OS linking & exceptions: `SystemLinkerDetector`, `EzLinkerDriver` (`ez-ld`), and portable SjLj `EzExceptionRuntime`. |
+| **[EzMusl](EzMusl/README.md)** | Self-contained hosted C11/POSIX libc (`musl` 1.2.5): pure-CMake header staging, EDG `compat_include/`, `libEzMusl.a`, and Linux `crt1` / Windows Win32 shims. |
+| **[EzProtector](EzProtector/README.md)** | IR-level & runtime code protection (`ez-protect`): deterministic policy pipeline, MBA/CFF/SVP/encryption passes, tiered Fast/Hardened/Ultra VM, integrity guards, and Win/Linux runtime hardening. |
+| **[LibBf](LibBf/README.md)** | Exact cross-compile IEEE-754 floating-point math: vendored Bellard `libbf` + `softfp` backing `FlexFloat`. |
+| **[tests](tests/README.md)** | Verification & performance tracking: all 155 CTest targets (unit, E2E, YARPGen differential, SQLite amalgamation) and full GCC benchmark tables. |
+| **[tools](tools/README.md)** | Reproducible performance harness: `ezc_bench` (`ezc_bench.py` + `bench_workload.c`) comparing `ezc` vs `gcc`/`clang`. |
+| **[web](web/README.md)** | Visual compiler debugger: Express/TypeScript API (`compiler`, `parser`, `objectParser`) + React/Monaco workbench (pass diffs, CFG, liveness, stack, object/debug viewers). |
 
 ---
 
