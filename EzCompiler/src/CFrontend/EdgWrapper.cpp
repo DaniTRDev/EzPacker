@@ -127,6 +127,12 @@ EdgParseResult EdgWrapper::parseFile(std::string_view sourcePath,
             args.emplace_back("-D" + name + "=" + val);
         }
     }
+    args.emplace_back("-D__ATOMIC_RELAXED=0");
+    args.emplace_back("-D__ATOMIC_CONSUME=1");
+    args.emplace_back("-D__ATOMIC_ACQUIRE=2");
+    args.emplace_back("-D__ATOMIC_RELEASE=3");
+    args.emplace_back("-D__ATOMIC_ACQ_REL=4");
+    args.emplace_back("-D__ATOMIC_SEQ_CST=5");
 
     args.emplace_back(std::string(sourcePath));
 

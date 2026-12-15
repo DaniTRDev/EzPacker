@@ -135,21 +135,6 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
         MirGlobalVarBuilder gb(&outMirCtx);
         gb.setIsDeclaration(v->storage_class == sc_extern);
         gb.setConstant(false);
-        if (v->init_kind == initk_static && v->initializer.constant != nullptr)
-        {
-            a_constant_ptr c = v->initializer.constant;
-            MirOperandBuilder ob(&outMirCtx);
-            if (c->kind == ck_integer)
-            {
-                a_boolean ovf = FALSE;
-                a_host_large_integer val = value_of_integer_constant(c, &ovf);
-                gb.setInitializer(ob.buildInt(mirTy, FlexInt(static_cast<int64_t>(val), mirTy->getTotalSizeInBits())));
-            }
-            else if (c->kind == ck_float)
-            {
-                gb.setInitializer(ob.buildFloat(mirTy, FlexFloat(0.0)));
-            }
-        }
         MirGlobalVar *gv = gb.build(linkage, mirTy, std::pmr::string(name, outMirCtx.getGlobalAllocator()), nullptr);
         if (gv)
         {
@@ -185,6 +170,10 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
                 MirType *pTy = typeMapper.mapType(p->type);
                 if (pTy && pTy != outMirCtx.getTypeTable()->_void())
                 {
+                    if (pTy->isStruct() || pTy->getKind() == MirTypeKind::Array)
+                    {
+                        pTy = outMirCtx.getTypeTable()->getPtr(pTy);
+                    }
                     paramRegs.push_back(ob.buildVReg(pTy, "arg"));
                 }
             }
@@ -204,6 +193,56 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
             paramsMut.push_back(pReg);
         }
         functions[r] = mf;
+    }
+
+    // 2.5. Populate global variable initializers (after both globalVars and functions are registered).
+    for (a_variable_ptr v = primaryScope->variables; v != nullptr; v = v->next)
+    {
+        if (v->storage_class == sc_typedef || v->init_kind != initk_static || v->initializer.constant == nullptr)
+        {
+            continue;
+        }
+        auto git = globalVars.find(v);
+        if (git == globalVars.end() || !git->second)
+        {
+            continue;
+        }
+        MirGlobalVar *gv = git->second;
+        MirType *mirTy = typeMapper.mapType(v->type);
+        if (!mirTy || mirTy == outMirCtx.getTypeTable()->_void())
+        {
+            mirTy = outMirCtx.getTypeTable()->i8();
+        }
+        a_constant_ptr c = v->initializer.constant;
+        MirOperandBuilder ob(&outMirCtx);
+        if (c->kind == ck_integer)
+        {
+            a_boolean ovf = FALSE;
+            a_host_large_integer val = value_of_integer_constant(c, &ovf);
+            MirType *intTy = (mirTy->getKind() == MirTypeKind::Pointer)
+                                     ? outMirCtx.getTypeTable()->i64()
+                                     : mirTy;
+            if (MirOperand *initOp = ob.buildInt(intTy, FlexInt(static_cast<int64_t>(val), intTy->getTotalSizeInBits())))
+            {
+                gv->setInitializer(initOp);
+            }
+        }
+        else if (c->kind == ck_float)
+        {
+            double dv = 0.0;
+            std::memcpy(&dv, &c->variant.float_value,
+                        std::min(sizeof(dv), sizeof(c->variant.float_value)));
+            gv->setInitializer(ob.buildFloat(mirTy, FlexFloat(dv)));
+        }
+        else
+        {
+            std::vector<uint8_t> rawBuf;
+            serializeEdgStaticConstant(outMirCtx, typeMapper, globalVars, functions, c, mirTy, rawBuf, gv);
+            if (!rawBuf.empty())
+            {
+                gv->setRawBytes(std::move(rawBuf));
+            }
+        }
     }
 
     // 3. Lower routine bodies.
@@ -234,5 +273,191 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
 
     return true;
 }
+
+namespace CFrontend
+{
+void serializeEdgStaticConstant(
+        MirBuilderContext &outMirCtx,
+        EdgTypeMapper &typeMapper,
+        const std::unordered_map<const edg::a_variable *, MirGlobalVar *> &globalVars,
+        const std::unordered_map<const edg::a_routine *, MirFunction *> &functions,
+        edg::a_constant *c,
+        MirType *expectedTy,
+        std::vector<uint8_t> &buf,
+        MirGlobalVar *targetGv)
+{
+    if (!c)
+    {
+        return;
+    }
+    switch (c->kind)
+    {
+        case ck_integer:
+        {
+            a_boolean ovf = FALSE;
+            const uint64_t val = static_cast<uint64_t>(value_of_integer_constant(c, &ovf));
+            size_t bytes = expectedTy ? (expectedTy->getTotalSizeInBits() + 7) / 8 : 8;
+            if (bytes == 0) bytes = 1;
+            if (bytes > 8) bytes = 8;
+            for (size_t b = 0; b < bytes; ++b)
+            {
+                buf.push_back(static_cast<uint8_t>((val >> (b * 8)) & 0xFF));
+            }
+            break;
+        }
+        case ck_float:
+        {
+            double dv = 0.0;
+            std::memcpy(&dv, &c->variant.float_value,
+                        std::min(sizeof(dv), sizeof(c->variant.float_value)));
+            const size_t bytes = expectedTy ? (expectedTy->getTotalSizeInBits() + 7) / 8 : 8;
+            if (bytes == 4)
+            {
+                float fv = static_cast<float>(dv);
+                const auto *p = reinterpret_cast<const uint8_t *>(&fv);
+                buf.insert(buf.end(), p, p + 4);
+            }
+            else
+            {
+                const auto *p = reinterpret_cast<const uint8_t *>(&dv);
+                buf.insert(buf.end(), p, p + 8);
+            }
+            break;
+        }
+        case ck_string:
+        {
+            const char *strData = c->variant.string.value ? c->variant.string.value : "";
+            const size_t strLen = static_cast<size_t>(c->variant.string.length);
+            const size_t targetBytes = expectedTy ? (expectedTy->getTotalSizeInBits() + 7) / 8 : strLen;
+            if (expectedTy && expectedTy->getKind() == MirTypeKind::Pointer)
+            {
+                MirType *arrTy = outMirCtx.getTypeTable()->getArray(
+                        outMirCtx.getTypeTable()->i8(), strLen > 0 ? strLen : 1);
+                std::string sName = ".str.init." + std::to_string(reinterpret_cast<uintptr_t>(c));
+                MirGlobalVarBuilder sgb(&outMirCtx);
+                MirGlobalVar *sgv = sgb.build(MirLinkage::Internal, arrTy,
+                                              std::pmr::string(sName, outMirCtx.getGlobalAllocator()), nullptr);
+                if (sgv)
+                {
+                    sgv->setConstant(true);
+                    if (strLen > 0)
+                    {
+                        sgv->setRawBytes(std::vector<uint8_t>(
+                                reinterpret_cast<const uint8_t *>(strData),
+                                reinterpret_cast<const uint8_t *>(strData) + strLen));
+                    }
+                    else
+                    {
+                        sgv->setRawBytes({ 0 });
+                    }
+                    outMirCtx.appendGlobalVar(sgv);
+                    targetGv->addRelocation(buf.size(), std::string(sgv->getName()), 0);
+                }
+                buf.insert(buf.end(), 8, 0);
+            }
+            else
+            {
+                const size_t copyLen = std::min(strLen, targetBytes);
+                buf.insert(buf.end(),
+                           reinterpret_cast<const uint8_t *>(strData),
+                           reinterpret_cast<const uint8_t *>(strData) + copyLen);
+                if (targetBytes > copyLen)
+                {
+                    buf.insert(buf.end(), targetBytes - copyLen, 0);
+                }
+            }
+            break;
+        }
+        case ck_address:
+        {
+            std::string symName;
+            int64_t addend = static_cast<int64_t>(c->variant.address.offset);
+            if (c->variant.address.kind == abk_variable && c->variant.address.variant.variable)
+            {
+                if (auto git = globalVars.find(c->variant.address.variant.variable);
+                    git != globalVars.end() && git->second)
+                {
+                    symName = std::string(git->second->getName());
+                }
+            }
+            else if (c->variant.address.kind == abk_routine && c->variant.address.variant.routine)
+            {
+                if (auto fit = functions.find(c->variant.address.variant.routine);
+                    fit != functions.end() && fit->second)
+                {
+                    symName = std::string(fit->second->getName());
+                }
+            }
+            else if (c->variant.address.kind == abk_constant && c->variant.address.variant.constant)
+            {
+                a_constant_ptr targetConst = c->variant.address.variant.constant;
+                if (targetConst->kind == ck_string)
+                {
+                    const char *strData = targetConst->variant.string.value ? targetConst->variant.string.value : "";
+                    const size_t strLen = static_cast<size_t>(targetConst->variant.string.length);
+                    MirType *arrTy = outMirCtx.getTypeTable()->getArray(
+                            outMirCtx.getTypeTable()->i8(), strLen > 0 ? strLen : 1);
+                    std::string sName = ".str.init." + std::to_string(reinterpret_cast<uintptr_t>(targetConst));
+                    MirGlobalVarBuilder sgb(&outMirCtx);
+                    MirGlobalVar *sgv = sgb.build(MirLinkage::Internal, arrTy,
+                                                  std::pmr::string(sName, outMirCtx.getGlobalAllocator()), nullptr);
+                    if (sgv)
+                    {
+                        sgv->setConstant(true);
+                        if (strLen > 0)
+                        {
+                            sgv->setRawBytes(std::vector<uint8_t>(
+                                    reinterpret_cast<const uint8_t *>(strData),
+                                    reinterpret_cast<const uint8_t *>(strData) + strLen));
+                        }
+                        else
+                        {
+                            sgv->setRawBytes({ 0 });
+                        }
+                        outMirCtx.appendGlobalVar(sgv);
+                        symName = std::string(sgv->getName());
+                    }
+                }
+            }
+            if (!symName.empty())
+            {
+                targetGv->addRelocation(buf.size(), std::move(symName), addend);
+            }
+            buf.insert(buf.end(), 8, 0);
+            break;
+        }
+        case ck_aggregate:
+        {
+            const size_t startSize = buf.size();
+            a_type_ptr aggTy = c->type ? skip_typerefs(c->type) : nullptr;
+            a_field_ptr field = (aggTy && aggTy->kind == tk_struct)
+                                        ? aggTy->variant.class_struct_union.field_list
+                                        : nullptr;
+            for (a_constant_ptr elem = c->variant.aggregate.first_constant; elem != nullptr; elem = elem->next)
+            {
+                if (field)
+                {
+                    const size_t curOff = buf.size() - startSize;
+                    if (curOff < static_cast<size_t>(field->offset))
+                    {
+                        buf.insert(buf.end(), static_cast<size_t>(field->offset) - curOff, 0);
+                    }
+                    field = field->next;
+                }
+                MirType *elemTy = elem->type ? typeMapper.mapType(elem->type) : nullptr;
+                serializeEdgStaticConstant(outMirCtx, typeMapper, globalVars, functions, elem, elemTy, buf, targetGv);
+            }
+            const size_t targetBytes = expectedTy ? (expectedTy->getTotalSizeInBits() + 7) / 8 : 0;
+            if (targetBytes > (buf.size() - startSize))
+            {
+                buf.insert(buf.end(), targetBytes - (buf.size() - startSize), 0);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+} // namespace CFrontend
 
 } // namespace EzCompiler

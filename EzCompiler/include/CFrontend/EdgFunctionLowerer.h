@@ -60,8 +60,11 @@ class EdgFunctionLowerer
     void lowerStatement(const edg::a_statement *stmt);
     MirOperand *lowerExpr(const edg::an_expr_node *expr);
     MirOperand *lowerLvalue(const edg::an_expr_node *expr);
+    MirOperand *lowerVaListAddr(const edg::an_expr_node *expr);
     MirOperand *lowerConstant(const edg::a_constant *con);
     MirOperand *lowerOperation(const edg::an_expr_node *expr);
+    MirOperand *lowerComparisonI1(const edg::an_expr_node *expr);
+    MirOperand *lowerCond(const edg::an_expr_node *expr);
     void lowerDynamicInit(const edg::a_dynamic_init *init);
 
     DriverContext &m_driverCtx;
@@ -76,11 +79,26 @@ class EdgFunctionLowerer
 
     MirBlock *m_entryBlock = nullptr;
     MirBlock *m_currentBlock = nullptr;
+    MirOperand *m_vaAreaRef = nullptr;
     std::unordered_map<const edg::a_variable *, MirOperand *> m_locals;
+    std::unordered_map<const edg::a_variable *, edg::a_constant *> m_localStaticInits;
     std::unordered_map<const edg::a_label *, MirBlock *> m_labels;
+    std::unordered_map<const edg::a_statement *, MirBlock *> m_switchCaseBlocks;
     std::unordered_map<const edg::an_expr_node *, MirOperand *> m_reusedValues;
+    std::vector<MirBlock *> m_breakTargets;
+    std::vector<MirBlock *> m_continueTargets;
     uint32_t m_blockCounter = 0;
 };
+
+void serializeEdgStaticConstant(
+        MirBuilderContext &mirCtx,
+        EdgTypeMapper &typeMapper,
+        const std::unordered_map<const edg::a_variable *, MirGlobalVar *> &globalVars,
+        const std::unordered_map<const edg::a_routine *, MirFunction *> &functions,
+        edg::a_constant *c,
+        MirType *expectedTy,
+        std::vector<uint8_t> &buf,
+        MirGlobalVar *targetGv);
 
 } // namespace EzCompiler::CFrontend
 
