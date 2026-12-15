@@ -422,6 +422,76 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
             }
         }
 
+        // Prune cheap rematerializable integer-constant MOVs unless consumed by another hoisted instruction:
+        // hoisting a small immediate extends its live range across the loop, increasing register pressure /
+        // stack spills and preventing immediate-operand folding during instruction selection.
+        auto isCheapRematImmMov = [](const MirInstruction *inst) -> bool
+        {
+            if (!inst || inst->getOpCode() != MirInstructionOpCode::MOV || inst->getOperandCount() != 2)
+                return false;
+            const MirOperand *src = inst->getOperand(1);
+            if (!src || src->getType() != MirOperandType::Integer)
+                return false;
+            const auto *imm = src->get<MirInteger>();
+            if (!imm)
+                return false;
+            const size_t bits = imm->getValue().getBitSize();
+            if (bits <= 32)
+                return true;
+            if (bits == 64)
+            {
+                const int64_t v = imm->getValue().getI64();
+                return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();
+            }
+            return false;
+        };
+
+        if (!orderedToHoist.empty())
+        {
+            std::unordered_set<MirId> usedByHoisted;
+            for (const MirInstruction *inst : orderedToHoist)
+            {
+                if (isCheapRematImmMov(inst))
+                    continue;
+                for (size_t i = 0; i < inst->getOperandCount(); ++i)
+                {
+                    MirOperand *opnd = inst->getOperand(i);
+                    if (!opnd)
+                        continue;
+                    MirInstruction::visitOperandRegisters(
+                            opnd,
+                            inst->getOperandFlag(i),
+                            [&](MirRegister *reg, MirOperandFlag effFlag)
+                            {
+                                if (reg && reg->isVirtual() && (effFlag & MirOperandFlag::Read))
+                                {
+                                    usedByHoisted.insert(reg->getRegId());
+                                }
+                            });
+                }
+            }
+
+            std::vector<MirInstruction *> filtered;
+            filtered.reserve(orderedToHoist.size());
+            for (MirInstruction *inst : orderedToHoist)
+            {
+                if (isCheapRematImmMov(inst))
+                {
+                    const MirOperand *dst = inst->getOperand(0);
+                    const MirRegister *dstReg = (dst && dst->getType() == MirOperandType::Register)
+                                                        ? dst->get<MirRegister>()
+                                                        : nullptr;
+                    if (!dstReg || usedByHoisted.find(dstReg->getRegId()) == usedByHoisted.end())
+                    {
+                        invariantSet.erase(inst);
+                        continue;
+                    }
+                }
+                filtered.push_back(inst);
+            }
+            orderedToHoist = std::move(filtered);
+        }
+
         if (orderedToHoist.empty())
             continue;
 

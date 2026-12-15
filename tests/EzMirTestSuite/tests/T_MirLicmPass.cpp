@@ -267,3 +267,47 @@ TEST_F(MirLicmPassTest, TestRedirectsConditionalBranchFromOutsidePredecessorToPr
     }
     EXPECT_TRUE(hasPreheaderRef);
 }
+
+TEST_F(MirLicmPassTest, TestDoesNotHoistStandaloneCheapImmediateMov)
+{
+    auto *ctx = getBuilderCtx();
+    auto *types = getTypeTable();
+    auto *i32 = types->i32();
+    auto *i1 = types->i1();
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *n = ob.buildVReg(i32, "n");
+    MirRegister *iPhi = ob.buildVReg(i32, "i");
+    MirRegister *iInit = ob.buildVReg(i32, "i_init");
+    MirRegister *iNext = ob.buildVReg(i32, "i_next");
+    MirRegister *one = ob.buildVReg(i32, "one");
+    MirRegister *cond = ob.buildVReg(i1, "cond");
+
+    auto *func = getTestFunc();
+    MirBlock *entry = func->getEntryPoint();
+    MirBlock *header = createBlock("loop_hdr");
+    MirBlock *exitBlk = createBlock("exit");
+
+    MirInstructionBuilder eb(ctx, entry, InsertionType::Append);
+    eb.MOV(iInit, ob.buildInt(i32, FlexInt(0, 32)));
+    eb.JMP(ob.buildRef(header));
+
+    MirInstructionBuilder hb(ctx, header, InsertionType::Append);
+    hb.build(MirInstructionOpCode::PHI, nullptr, { iPhi, iInit, iNext });
+    hb.MOV(one, ob.buildInt(i32, FlexInt(1, 32)));
+    hb.ADD(iNext, iPhi, one);
+    hb.CMP_SLT(cond, iNext, n);
+    hb.BR_COND(cond, ob.buildRef(header), ob.buildRef(exitBlk));
+
+    MirInstructionBuilder exb(ctx, exitBlk, InsertionType::Append);
+    exb.RET(iNext);
+
+    auto *pm = getPassManager();
+    pm->addPass<CodeFlowAnalysisPass>(ctx);
+    pm->addPass<MirAliasAnalysisPass>(ctx);
+    auto *licm = runPass<MirLicmPass>(ctx);
+    ASSERT_NE(licm, nullptr);
+    // Cheap integer-immediate MOV used only by a loop-variant ADD must stay in the loop
+    // so it does not increase register pressure or block immediate-operand folding.
+    EXPECT_EQ(licm->getResult().m_instructionsHoisted, 0u);
+}

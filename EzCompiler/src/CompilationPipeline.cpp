@@ -306,8 +306,14 @@ bool CompilationPipeline::runPipeline()
         MirInlinerConfig inlCfg;
         if (m_ctx.getOptions().optLevel == OptimizationLevel::O1)
         {
-            inlCfg.m_maxCalleeInsts = 30;
-            inlCfg.m_singleCallInternalMaxInsts = 120;
+            inlCfg.m_maxCalleeInsts = 25;
+            inlCfg.m_singleCallInternalMaxInsts = 100;
+        }
+        else if (m_ctx.getOptions().optLevel == OptimizationLevel::O2)
+        {
+            inlCfg.m_maxCalleeInsts = 45;
+            inlCfg.m_singleCallInternalMaxInsts = 180;
+            inlCfg.m_maxCallerInsts = 800;
         }
         MirInlinerPass inliner(bCtx, inlCfg);
         const auto inlStart = std::chrono::steady_clock::now();
