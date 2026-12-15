@@ -15,6 +15,7 @@ struct NonSsaToSsaPassResult
     // Virtual Register ID, Set of blocks that write to it (DEFs).
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirId>> m_defSites; // Register ID -> blocks defining it.
     std::pmr::unordered_set<MirId> m_nonLocalRegs;                             // Registers with upward-exposed uses (semi-pruned SSA).
+    std::pmr::unordered_set<MirId> m_multiDefRegs;                             // Registers with >1 definition.
     std::pmr::unordered_map<MirId, std::pmr::unordered_set<MirId>>
             m_domFrontier;                    // Block ID -> dominance frontier blocks.
     std::pmr::vector<MirId> m_postOrderNodes; // Blocks in computed post-order.
@@ -27,6 +28,7 @@ struct NonSsaToSsaPassResult
         m_postOrderIndexes(alloc),
         m_defSites(alloc),
         m_nonLocalRegs(alloc),
+        m_multiDefRegs(alloc),
         m_domFrontier(alloc),
         m_postOrderNodes(alloc)
     {
@@ -41,6 +43,7 @@ struct NonSsaToSsaPassResult
         m_postOrderIndexes.clear();
         m_defSites.clear();
         m_nonLocalRegs.clear();
+        m_multiDefRegs.clear();
         m_domFrontier.clear();
         m_postOrderNodes.clear();
     }
@@ -136,6 +139,7 @@ class NonSsaToSsaPass : public IMirTransformPass
     class MirBuilderContext *m_ctx;    // Context providing functions/instructions to transform.
     NonSsaToSsaPassResult m_result;    // Intermediate SSA construction data.
     std::pmr::memory_resource *m_resc; // Arena backing the result containers.
+    bool m_hasMultiDef = false;
 };
 
 #endif // EZMIR_NON_SSA_TO_SSA_PASS_H

@@ -26,6 +26,7 @@
 #include "InstructionSelector/MirInstructionSelectorPass.h"
 #include "RegisterAllocator/MirRegisterAllocatorPass.h"
 #include "FrameLowerer/MirFrameLowererPass.h"
+#include "Passes/MirBlockLayoutPass.h"
 #include "Passes/MirTargetPeepholePass.h"
 #include "MirPasses/MirPassManager.h"
 #include "Printer/MirPrinter.h"
@@ -947,6 +948,7 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             passManager.invalidateAnalysis();
         }
 
+        bool middleEndChanged = false;
         modified = false;
         if (!runCheckedPassWithResult<MirGvnPass>(
                     "MirGvnPass", "MiddleEnd", func, &passManager, "GVN optimization failed", &modified, bCtx))
@@ -955,6 +957,7 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
         }
         if (modified)
         {
+            middleEndChanged = true;
             passManager.invalidateAnalysis();
         }
 
@@ -968,6 +971,7 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             }
             if (licmModified)
             {
+                middleEndChanged = true;
                 passManager.invalidateAnalysis();
 
                 bool postGvnModified = false;
@@ -990,6 +994,7 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             }
             if (rotateModified)
             {
+                middleEndChanged = true;
                 passManager.invalidateAnalysis();
             }
 
@@ -1001,6 +1006,7 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             }
             if (ivsrModified)
             {
+                middleEndChanged = true;
                 passManager.invalidateAnalysis();
             }
         }
@@ -1013,18 +1019,22 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
         }
         if (modified)
         {
+            middleEndChanged = true;
             passManager.invalidateAnalysis();
         }
 
-        modified = false;
-        if (!runCheckedPassWithResult<MirCfgSimplifyPass>(
-                    "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "Post-peephole CFG simplification failed", &modified, bCtx))
+        if (middleEndChanged)
         {
-            return false;
-        }
-        if (modified)
-        {
-            passManager.invalidateAnalysis();
+            modified = false;
+            if (!runCheckedPassWithResult<MirCfgSimplifyPass>(
+                        "MirCfgSimplifyPass", "MiddleEnd", func, &passManager, "Post-peephole CFG simplification failed", &modified, bCtx))
+            {
+                return false;
+            }
+            if (modified)
+            {
+                passManager.invalidateAnalysis();
+            }
         }
         passManager.getAnalysis<CodeFlowAnalysisPass>(bCtx);
 
@@ -1109,6 +1119,12 @@ bool CompilationPipeline::runTargetLoweringPasses(MirFunction *func, MirPassMana
 
     if (m_ctx.getOptions().optLevel != OptimizationLevel::O0)
     {
+        if (!runCheckedPass<MirBlockLayoutPass>(
+                    "MirBlockLayoutPass", "TargetLowering", func, &passManager, "Block layout optimization failed", bCtx))
+        {
+            return false;
+        }
+
         if (!runCheckedPass<MirTargetPeepholePass>(
                     "MirTargetPeepholePass", "TargetLowering", func, &passManager, "Target peephole optimization failed", bCtx, targetDesc))
         {

@@ -1,3 +1,4 @@
+#include "Function/CallingConvDesc.h"
 #include "Passes/MirTargetPeepholePass.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
@@ -379,6 +380,11 @@ bool MirTargetPeepholePass::optimizeBlock(MirBlock *block)
         {
             changed = true;
             continue;
+        }
+
+        if (tryPropagateCopy(inst, block))
+        {
+            changed = true;
         }
 
         if (tryEliminateDeadWrite(inst, block))
@@ -1034,6 +1040,108 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
     }
 
     return false;
+}
+
+bool MirTargetPeepholePass::tryPropagateCopy(MirInstruction *inst, MirBlock *block)
+{
+    MirRegisterRef dst;
+    MirRegisterRef src;
+    if (!isMoveInstruction(inst, dst, src))
+    {
+        return false;
+    }
+    if (!dst.isPhysical() || !src.isPhysical() || regsAlias(dst, src) || dst.getClass() != src.getClass())
+    {
+        return false;
+    }
+
+    MirFunction *func = block ? block->getOwner() : nullptr;
+    CallingConvDesc *cc = func ? func->getCallingConv() : nullptr;
+    if (cc)
+    {
+        MirRegisterRef sp = cc->getStackPointerReg();
+        MirRegisterRef fp = cc->getFramePointerReg();
+        if (regsAlias(dst, sp) || regsAlias(dst, fp) || regsAlias(src, sp) || regsAlias(src, fp))
+        {
+            return false;
+        }
+    }
+
+    auto &instructions = block->getInstructions();
+    auto it = std::find(instructions.begin(), instructions.end(), inst);
+    if (it == instructions.end())
+    {
+        return false;
+    }
+    ++it;
+
+    bool propagated = false;
+    MirOperandBuilder ob(m_ctx);
+    constexpr size_t kMaxWindow = 16;
+    size_t steps = 0;
+
+    for (; it != instructions.end() && steps < kMaxWindow; ++it, ++steps)
+    {
+        MirInstruction *cur = *it;
+        if (!cur || cur->isErased())
+        {
+            continue;
+        }
+
+        const MirTargetInstructionDesc *desc = cur->getTargetDesc();
+        if (!desc)
+        {
+            break;
+        }
+
+        const MirInstructionFlags flags = desc->getTargetFlags();
+        if ((flags & MirInstructionFlags::IsCall) || (flags & MirInstructionFlags::IsReturn) ||
+            (flags & MirInstructionFlags::IsTerminator))
+        {
+            break;
+        }
+
+        if (!desc->getImplicitUses().empty())
+        {
+            break;
+        }
+
+        // Stop if cur defines dst (including two-address in-place ops) or clobbers src.
+        std::pmr::vector<MirRegisterRef> defs;
+        cur->getDefinedRegisters(defs);
+        if (defsAliasReg(defs, dst) || defsAliasReg(defs, src))
+        {
+            break;
+        }
+
+        const size_t nOps = cur->getOperandCount();
+        for (size_t i = 0; i < nOps; ++i)
+        {
+            MirOperand *op = cur->getOperand(i);
+            if (!op || !op->isOfType<MirRegister>())
+            {
+                continue;
+            }
+            const MirRegister *reg = op->get<MirRegister>();
+            if (!reg || !reg->isPhysical())
+            {
+                continue;
+            }
+            const MirRegisterRef ref = reg->getRef();
+            if (ref.getId() == dst.getId() && ref.getClass() == dst.getClass())
+            {
+                MirOperand *newReg = ob.buildPhysReg(reg->getMirType(), src.getId(), {}, src.getClass(), reg->getSourceRef());
+                if (newReg)
+                {
+                    MirInstructionBuilder ib(m_ctx, cur, InsertionType::InsertBefore);
+                    ib.swapOperand(cur, newReg, i);
+                    propagated = true;
+                }
+            }
+        }
+    }
+
+    return propagated;
 }
 
 bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock *block)

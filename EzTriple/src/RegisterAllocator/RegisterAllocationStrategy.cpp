@@ -81,7 +81,7 @@ bool GraphColoringStrategy::allocate(MirFunction *func,
     // sqlite3VdbeExec) exhibit O(V^2) interference graph density across spill iterations.
     // Delegate extreme outliers to LinearScanStrategy while keeping full Chaitin-Briggs
     // graph coloring for all normal functions.
-    constexpr size_t kGraphColoringMaxBlocks = 2000;
+    constexpr size_t kGraphColoringMaxBlocks = 400;
     if (func && func->getBlockCount() > kGraphColoringMaxBlocks)
     {
         LinearScanStrategy fallback;

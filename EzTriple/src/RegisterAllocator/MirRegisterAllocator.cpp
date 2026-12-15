@@ -92,13 +92,10 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
             }
         };
 
-        if (cc->hasFramePointer(func))
+        MirRegisterRef fpReg = cc->getFramePointerReg();
+        if (fpReg.isPhysical())
         {
-            MirRegisterRef fpReg = cc->getFramePointerReg();
-            if (fpReg.isPhysical())
-            {
-                reserveBankReg(fpReg);
-            }
+            reserveBankReg(fpReg);
         }
 
         MirRegisterRef spReg = cc->getStackPointerReg();

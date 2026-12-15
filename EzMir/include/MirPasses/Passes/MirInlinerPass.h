@@ -9,9 +9,9 @@
  */
 struct MirInlinerConfig
 {
-    size_t m_maxCalleeInsts{ 40 };             ///< Default instruction count threshold for general callees.
-    size_t m_singleCallInternalMaxInsts{ 200 }; ///< Higher threshold for static/Internal callees with 1 call site.
-    size_t m_maxCallerInsts{ 800 };            ///< Maximum caller instruction count after inlining.
+    size_t m_maxCalleeInsts{ 20 };             ///< Default instruction count threshold for general callees.
+    size_t m_singleCallInternalMaxInsts{ 80 }; ///< Higher threshold for static/Internal callees with 1 call site.
+    size_t m_maxCallerInsts{ 500 };           ///< Maximum caller instruction count after inlining.
     size_t m_maxInlineDepth{ 4 };              ///< Maximum nested inline expansion depth.
 };
 
