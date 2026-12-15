@@ -16,6 +16,7 @@
 #include "MirPasses/Passes/MirIndVarStrengthReducePass.h"
 #include "MirPasses/Passes/MirInlinerPass.h"
 #include "MirPasses/Passes/MirLicmPass.h"
+#include "MirPasses/Passes/MirLoopRotatePass.h"
 #include "MirPasses/Passes/MirMem2RegPass.h"
 #include "MirPasses/Passes/MirPeepholePass.h"
 #include "Operand/MirOperandBuilder.h"
@@ -646,4 +647,192 @@ TEST_F(MirTargetAbstractionRegressionTest, LivenessTracksPhysicalSubRegisterAlia
     EXPECT_TRUE(liveness->getResult()->isLiveIn(useBlk->getId(), d0Ref));
     EXPECT_TRUE(liveness->getResult()->isLiveOut(entry->getId(), d0Ref));
     EXPECT_FALSE(liveness->getResult()->isLiveIn(entry->getId(), s0Ref));
+}
+
+TEST_F(MirTargetAbstractionRegressionTest, LicmHoistsPureBodyInstsButNotTrappingBodyLoads)
+{
+    auto *ctx = getBuilderCtx();
+    auto *types = getTypeTable();
+    MirType *i32 = types->i32();
+    MirType *ptrI32 = types->getPtr(i32);
+    auto *func = getTestFunc();
+    auto *pre = func->getEntryPoint();
+    auto *hdr = createBlock("hdr");
+    auto *body = createBlock("body");
+    auto *exitB = createBlock("exit");
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *a = ob.buildVReg(i32, "a");
+    MirRegister *b = ob.buildVReg(i32, "b");
+    MirRegister *p = ob.buildVReg(ptrI32, "p");
+    MirRegister *cond = ob.buildVReg(types->i1(), "cond");
+    MirRegister *pureInv = ob.buildVReg(i32, "pure_inv");
+    MirRegister *bodyLoad = ob.buildVReg(i32, "body_load");
+    MirRegister *sum = ob.buildVReg(i32, "sum");
+
+    MirInstructionBuilder pb(ctx, pre, InsertionType::Append);
+    pb.JMP(ob.buildRef(hdr));
+
+    MirInstructionBuilder hb(ctx, hdr, InsertionType::Append);
+    hb.BR_COND(cond, ob.buildRef(body), ob.buildRef(exitB));
+
+    MirInstructionBuilder bb(ctx, body, InsertionType::Append);
+    bb.ADD(pureInv, a, b);      // Pure invariant in body -> MUST hoist!
+    bb.LOAD(bodyLoad, p);       // Trapping load in body (not header) -> MUST NOT hoist!
+    bb.ADD(sum, pureInv, bodyLoad);
+    bb.JMP(ob.buildRef(hdr));
+
+    MirInstructionBuilder xb(ctx, exitB, InsertionType::Append);
+    xb.RET();
+
+    auto *pm = getPassManager();
+    pm->addPass<CodeFlowAnalysisPass>(ctx);
+    pm->addPass<MirAliasAnalysisPass>(ctx);
+    auto *licm = runPass<MirLicmPass>(ctx);
+    ASSERT_NE(licm, nullptr);
+    EXPECT_EQ(licm->getResult().m_instructionsHoisted, 1u);
+}
+
+TEST_F(MirTargetAbstractionRegressionTest, LoopRotateAndIvsrHandlePredecessorSortedSsaPhis)
+{
+    RiscVLikeMockTti rv;
+    auto *ctx = getBuilderCtx();
+    ctx->setTargetTransformInfo(&rv);
+
+    auto *types = getTypeTable();
+    MirType *i32 = types->i32();
+    auto *func = getTestFunc();
+    auto *pre = func->getEntryPoint();
+    auto *hdr = createBlock("hdr_ssa");
+    auto *latch = createBlock("latch_ssa");
+    auto *exitB = createBlock("exit_ssa");
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *iv = ob.buildVReg(i32, "iv");
+    MirRegister *ivNext = ob.buildVReg(i32, "iv_next");
+    MirRegister *scaled = ob.buildVReg(i32, "scaled");
+    MirRegister *cond = ob.buildVReg(types->i1(), "cond");
+
+    MirInstructionBuilder pb(ctx, pre, InsertionType::Append);
+    pb.JMP(ob.buildRef(hdr));
+
+    // Standard EzMir 3-operand predecessor-sorted PHI: pre->getId() < latch->getId()
+    MirInstructionBuilder hb(ctx, hdr, InsertionType::Append);
+    hb.build(MirInstructionOpCode::PHI, nullptr, { iv, ob.buildInt(i32, FlexInt(0, 32)), ivNext });
+    hb.CMP_SLT(cond, iv, ob.buildInt(i32, FlexInt(10, 32)));
+    hb.BR_COND(cond, ob.buildRef(latch), ob.buildRef(exitB));
+
+    MirInstructionBuilder lb(ctx, latch, InsertionType::Append);
+    lb.MUL(scaled, iv, ob.buildInt(i32, FlexInt(3, 32)));
+    lb.ADD(ivNext, iv, ob.buildInt(i32, FlexInt(1, 32)));
+    lb.JMP(ob.buildRef(hdr));
+
+    MirInstructionBuilder xb(ctx, exitB, InsertionType::Append);
+    xb.RET();
+
+    auto *pm = getPassManager();
+    pm->addPass<CodeFlowAnalysisPass>(ctx);
+    auto *rot = runPass<MirLoopRotatePass>(ctx);
+    ASSERT_NE(rot, nullptr);
+    EXPECT_EQ(rot->getRotatedCount(), 1u);
+
+    pm->invalidateAnalysis();
+    auto *ivsr = runPass<MirIndVarStrengthReducePass>(ctx);
+    ASSERT_NE(ivsr, nullptr);
+    EXPECT_EQ(ivsr->getReducedCount(), 1u);
+}
+
+TEST_F(MirTargetAbstractionRegressionTest, PeepholeStrengthReducesSdivWithConstVregDivisor)
+{
+    auto *ctx = getBuilderCtx();
+    auto *types = getTypeTable();
+    MirType *i32 = types->i32();
+    auto *func = getTestFunc();
+    auto *entry = func->getEntryPoint();
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *x = ob.buildVReg(i32, "x");
+    MirRegister *c2 = ob.buildVReg(i32, "c2");
+    MirRegister *q = ob.buildVReg(i32, "q");
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    ib.MOV(c2, ob.buildInt(i32, FlexInt(2, 32)));
+    ib.build(MirInstructionOpCode::SDIV, nullptr, { q, x, c2 });
+    ib.RET(q);
+
+    auto *peep = runPass<MirPeepholePass>(ctx);
+    ASSERT_NE(peep, nullptr);
+
+    bool hasSdiv = false;
+    bool hasSar = false;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        if (inst->getOpCode() == MirInstructionOpCode::SDIV)
+            hasSdiv = true;
+        if (inst->getOpCode() == MirInstructionOpCode::SAR)
+            hasSar = true;
+    }
+    EXPECT_FALSE(hasSdiv);
+    EXPECT_TRUE(hasSar);
+}
+
+TEST_F(MirTargetAbstractionRegressionTest, IvsrEmitsSignExtended32BitStrideForSimm32Isel)
+{
+    // Regression: 32-bit MSB-set stride (e.g. 0x9E3779B1U = -1640531535) must be stored as a
+    // sign-extended FlexInt so downstream isSimm32(imm.getI64()) succeeds during X86_64 ISel.
+    RiscVLikeMockTti rv;
+    auto *ctx = getBuilderCtx();
+    ctx->setTargetTransformInfo(&rv);
+
+    auto *types = getTypeTable();
+    MirType *i32 = types->i32();
+    auto *func = getTestFunc();
+    auto *pre = func->getEntryPoint();
+    auto *hdr = createBlock("hdr_msb");
+    auto *latch = createBlock("latch_msb");
+    auto *exitB = createBlock("exit_msb");
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *initV = ob.buildVReg(i32, "init_v");
+    MirRegister *iv = ob.buildVReg(i32, "iv");
+    MirRegister *ivNext = ob.buildVReg(i32, "iv_next");
+    MirRegister *scaled = ob.buildVReg(i32, "scaled");
+    MirRegister *cond = ob.buildVReg(types->i1(), "cond");
+
+    MirInstructionBuilder pb(ctx, pre, InsertionType::Append);
+    pb.JMP(ob.buildRef(hdr));
+
+    MirInstructionBuilder hb(ctx, hdr, InsertionType::Append);
+    hb.build(MirInstructionOpCode::PHI, nullptr, { iv, initV, ivNext });
+    hb.BR_COND(cond, ob.buildRef(latch), ob.buildRef(exitB));
+
+    MirInstructionBuilder lb(ctx, latch, InsertionType::Append);
+    lb.build(MirInstructionOpCode::IMUL, nullptr, { scaled, iv, ob.buildInt(i32, FlexInt(uint64_t{ 0x9E3779B1ULL }, 32)) });
+    lb.ADD(ivNext, iv, ob.buildInt(i32, FlexInt(1, 32)));
+    lb.JMP(ob.buildRef(hdr));
+
+    MirInstructionBuilder xb(ctx, exitB, InsertionType::Append);
+    xb.RET();
+
+    auto *pm = getPassManager();
+    pm->addPass<CodeFlowAnalysisPass>(ctx);
+    auto *ivsr = runPass<MirIndVarStrengthReducePass>(ctx);
+    ASSERT_NE(ivsr, nullptr);
+    EXPECT_EQ(ivsr->getReducedCount(), 1u);
+
+    // Every synthesized 32-bit immediate for 0x9E3779B1 must have getI64() in int32_t range (-1640531535).
+    bool checked = false;
+    for (MirInstruction *inst : pre->getInstructions())
+    {
+        for (size_t i = 0; i < inst->getOperandCount(); ++i)
+        {
+            if (inst->getOperand(i)->getType() == MirOperandType::Integer)
+            {
+                const int64_t v = inst->getOperand(i)->get<MirInteger>()->getValue().getI64();
+                EXPECT_EQ(v, static_cast<int64_t>(static_cast<int32_t>(0x9E3779B1U)));
+                checked = true;
+            }
+        }
+    }
+    EXPECT_TRUE(checked);
 }

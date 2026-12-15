@@ -323,17 +323,15 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                     }
                     if (!operandsOk)
                         continue;
-                    // Only hoist from the loop header, which is guaranteed to execute on every iteration.
-                    if (blk != header)
-                        continue;
-
-                    // Check whether an earlier instruction in the header may exit/trap (e.g. CALL/SYSCALL/MayTrap);
-                    // if so, hoisting a trapping instruction above it would introduce a speculative trap.
+                    // Check whether this instruction may trap or fault.
+                    // Pure, non-trapping instructions can be safely hoisted from any block in the loop;
+                    // trapping instructions (LOAD/VLOAD/DIV/REM/FDIV/VDIV) require must-execute safety
+                    // (in header, with no preceding CALL/HasSideEffect/MayTrap in header).
                     const bool instMayTrap =
-                            (flags & MirInstructionFlags::MayTrap) || op == MirInstructionOpCode::FDIV ||
-                            op == MirInstructionOpCode::VDIV;
+                            (flags & (MirInstructionFlags::MayTrap | MirInstructionFlags::ReadsMemory)) ||
+                            op == MirInstructionOpCode::FDIV || op == MirInstructionOpCode::VDIV;
                     bool precededByCallOrTrap = false;
-                    if (instMayTrap)
+                    if (instMayTrap && blk == header)
                     {
                         for (const MirInstruction *prev : header->getInstructions())
                         {

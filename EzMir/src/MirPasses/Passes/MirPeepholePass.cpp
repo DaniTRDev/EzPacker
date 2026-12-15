@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirPeepholePass.h"
+#include "Function/MirFunctionRegisterInfo.h"
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
@@ -54,8 +55,30 @@ bool isIntegerAllOnes(const MirOperand *op)
     return (~imm->getValue()).isZero();
 }
 
-int getPositivePowerOfTwoShift(const MirOperand *op)
+const MirOperand *resolveConstOperand(const MirOperand *op, const MirInstruction *inst)
 {
+    if (!op || op->getType() == MirOperandType::Integer)
+        return op;
+    if (op->getType() != MirOperandType::Register || !inst || !inst->getOwner() || !inst->getOwner()->getOwner())
+        return op;
+    const auto *reg = op->get<MirRegister>();
+    if (!reg || !reg->isVirtual())
+        return op;
+    MirFunctionRegisterInfo *regInfo = inst->getOwner()->getOwner()->getRegisterInfo();
+    if (!regInfo)
+        return op;
+    MirInstruction *def = regInfo->getDef(reg->getRegId());
+    if (def && !def->isErased() && def->getOpCode() == MirInstructionOpCode::MOV && def->getOperandCount() >= 2 &&
+        def->getOperand(1) && def->getOperand(1)->getType() == MirOperandType::Integer)
+    {
+        return def->getOperand(1);
+    }
+    return op;
+}
+
+int getPositivePowerOfTwoShift(const MirOperand *op, const MirInstruction *inst = nullptr)
+{
+    op = resolveConstOperand(op, inst);
     if (!op || op->getType() != MirOperandType::Integer)
     {
         return -1;
@@ -235,22 +258,24 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
                 rewriteToZero(inst);
                 return true;
             }
-            if (int shift = getPositivePowerOfTwoShift(op2); shift > 0)
+            if (int shift = getPositivePowerOfTwoShift(op2, inst); shift > 0)
             {
                 MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
                 MirOperandBuilder ob(m_ctx);
-                MirType *immTy = op2->get<MirInteger>()->getMirType();
+                const MirOperand *cOp = resolveConstOperand(op2, inst);
+                MirType *immTy = cOp->get<MirInteger>()->getMirType();
                 const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
                 inst->setOpcode(MirInstructionOpCode::SHL);
                 ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
                 m_result.m_algebraicSimplifications++;
                 return true;
             }
-            if (int shift = getPositivePowerOfTwoShift(op1); shift > 0)
+            if (int shift = getPositivePowerOfTwoShift(op1, inst); shift > 0)
             {
                 MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
                 MirOperandBuilder ob(m_ctx);
-                MirType *immTy = op1->get<MirInteger>()->getMirType();
+                const MirOperand *cOp = resolveConstOperand(op1, inst);
+                MirType *immTy = cOp->get<MirInteger>()->getMirType();
                 const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
                 inst->setOpcode(MirInstructionOpCode::SHL);
                 ib.swapOperand(inst, op2, 1);
@@ -261,17 +286,19 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
             break;
         }
         case MirInstructionOpCode::DIV:
+        case MirInstructionOpCode::UDIV:
         {
-            if (isIntegerOne(op2))
+            if (isIntegerOne(resolveConstOperand(op2, inst)))
             {
                 rewriteToMov(inst, op1);
                 return true;
             }
-            if (int shift = getPositivePowerOfTwoShift(op2); shift > 0)
+            if (int shift = getPositivePowerOfTwoShift(op2, inst); shift > 0)
             {
                 MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
                 MirOperandBuilder ob(m_ctx);
-                MirType *immTy = op2->get<MirInteger>()->getMirType();
+                const MirOperand *cOp = resolveConstOperand(op2, inst);
+                MirType *immTy = cOp->get<MirInteger>()->getMirType();
                 const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
                 inst->setOpcode(MirInstructionOpCode::SHR);
                 ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
@@ -281,13 +308,14 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
             break;
         }
         case MirInstructionOpCode::IDIV:
+        case MirInstructionOpCode::SDIV:
         {
-            if (isIntegerOne(op2))
+            if (isIntegerOne(resolveConstOperand(op2, inst)))
             {
                 rewriteToMov(inst, op1);
                 return true;
             }
-            if (int shift = getPositivePowerOfTwoShift(op2); shift > 0)
+            if (int shift = getPositivePowerOfTwoShift(op2, inst); shift > 0)
             {
                 MirType *ty = op1->getMirType();
                 const size_t bits = ty ? ty->getTotalSizeInBits() : 0;

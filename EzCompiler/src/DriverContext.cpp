@@ -96,7 +96,7 @@ void DriverContext::ensureWorkerArenas(size_t workerCount)
 {
     while (m_workerArenas.size() < workerCount)
     {
-        m_workerArenas.push_back(std::make_unique<std::pmr::monotonic_buffer_resource>(64 * 1024));
+        m_workerArenas.push_back(std::make_unique<std::pmr::monotonic_buffer_resource>(1024 * 1024));
     }
 }
 

@@ -145,10 +145,12 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
         }
 
         // 1. Identify basic induction variables in header.
+        const auto headerPreds = cfg->getPredecessors(header->getId());
         std::unordered_map<MirId, BasicIV> basicIVs;
+        std::unordered_map<MirId, bool> ivPhiUsesPairFormat;
         for (MirInstruction *inst : header->getInstructions())
         {
-            if (!inst || inst->isErased() || inst->getOpCode() != MirInstructionOpCode::PHI || inst->getOperandCount() < 5)
+            if (!inst || inst->isErased() || inst->getOpCode() != MirInstructionOpCode::PHI)
                 continue;
             MirRegister *phiDst = inst->getOpAs<MirRegister>(0);
             if (!phiDst)
@@ -156,13 +158,31 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
 
             MirOperand *initOp = nullptr;
             MirOperand *nextOp = nullptr;
-            for (size_t i = 1; i + 1 < inst->getOperandCount(); i += 2)
+            bool isPairFormat = false;
+            if (inst->getOperandCount() == 3 && headerPreds.size() == 2)
             {
-                MirBlock *inBlk = resolveBlockRef(inst->getOperand(i + 1), m_ctx);
-                if (inBlk == preheader)
-                    initOp = inst->getOperand(i);
-                else if (inBlk == latch)
-                    nextOp = inst->getOperand(i);
+                if (headerPreds[0] == preheader->getId() && headerPreds[1] == latch->getId())
+                {
+                    initOp = inst->getOperand(1);
+                    nextOp = inst->getOperand(2);
+                }
+                else if (headerPreds[0] == latch->getId() && headerPreds[1] == preheader->getId())
+                {
+                    nextOp = inst->getOperand(1);
+                    initOp = inst->getOperand(2);
+                }
+            }
+            else if (inst->getOperandCount() >= 5)
+            {
+                isPairFormat = true;
+                for (size_t i = 1; i + 1 < inst->getOperandCount(); i += 2)
+                {
+                    MirBlock *inBlk = resolveBlockRef(inst->getOperand(i + 1), m_ctx);
+                    if (inBlk == preheader)
+                        initOp = inst->getOperand(i);
+                    else if (inBlk == latch)
+                        nextOp = inst->getOperand(i);
+                }
             }
             if (!initOp || !nextOp || nextOp->getType() != MirOperandType::Register)
                 continue;
@@ -197,6 +217,7 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
             if (stepVal != 0)
             {
                 basicIVs[phiDst->getRef().getId()] = BasicIV{ phiDst, initOp, stepVal };
+                ivPhiUsesPairFormat[phiDst->getRef().getId()] = isPairFormat;
             }
         }
 
@@ -277,26 +298,30 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
 
                 // Perform modular two's-complement arithmetic (no signed int64_t overflow UB).
                 const uint64_t widthMask = (bits == 64) ? ~uint64_t{ 0 } : ((uint64_t{ 1 } << bits) - 1);
-                const uint64_t accStepU = (static_cast<uint64_t>(iv.m_step) * static_cast<uint64_t>(stride)) & widthMask;
-                int64_t accStepSigned = static_cast<int64_t>(accStepU);
-                if (bits < 64 && (accStepU & (uint64_t{ 1 } << (bits - 1))))
+                auto toSignedWidth = [bits, widthMask](uint64_t u) -> int64_t
                 {
-                    accStepSigned = static_cast<int64_t>(accStepU | ~widthMask);
-                }
+                    u &= widthMask;
+                    if (bits < 64 && (u & (uint64_t{ 1 } << (bits - 1))))
+                        return static_cast<int64_t>(u | ~widthMask);
+                    return static_cast<int64_t>(u);
+                };
+                const int64_t strideSigned = toSignedWidth(static_cast<uint64_t>(stride));
+                const uint64_t accStepU = (static_cast<uint64_t>(iv.m_step) * static_cast<uint64_t>(stride)) & widthMask;
+                const int64_t accStepSigned = toSignedWidth(accStepU);
 
                 MirOperand *initAccOp = nullptr;
                 if (iv.m_initOp->getType() == MirOperandType::Integer)
                 {
                     const uint64_t initValU = iv.m_initOp->get<MirInteger>()->getValue().getU64();
-                    const uint64_t initProdU = (initValU * static_cast<uint64_t>(stride)) & widthMask;
-                    initAccOp = ob.buildInt(ty, FlexInt(initProdU, bits));
+                    const int64_t initProdSigned = toSignedWidth(initValU * static_cast<uint64_t>(stride));
+                    initAccOp = ob.buildInt(ty, FlexInt(initProdSigned, bits));
                 }
                 else
                 {
                     MirRegister *initAccReg = ob.buildVReg(ty, "ivsr_init", inst->getSourceRef());
                     MirInstructionBuilder preIb(m_ctx, preTerm, InsertionType::InsertBefore);
-                    MirOperand *strideOp = ob.buildInt(ty, FlexInt(static_cast<uint64_t>(stride) & widthMask, bits));
-                    if (!tti->isLegalImmediate(opc, 2, stride, bits))
+                    MirOperand *strideOp = ob.buildInt(ty, FlexInt(strideSigned, bits));
+                    if (!tti->isLegalImmediate(opc, 2, strideSigned, bits))
                     {
                         MirRegister *strideReg = ob.buildVReg(ty, "ivsr_stride", inst->getSourceRef());
                         preIb.MOV(inst->getSourceRef(), strideReg, strideOp);
@@ -311,10 +336,19 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
 
                 MirInstruction *firstHeaderInst = header->getInstructions().empty() ? nullptr : header->getInstructions().front();
                 MirInstructionBuilder hdrIb(m_ctx, firstHeaderInst, InsertionType::InsertBefore);
-                hdrIb.build(MirInstructionOpCode::PHI, inst->getSourceRef(),
-                            { accPhi, initAccOp, ob.buildRef(preheader), accNext, ob.buildRef(latch) });
+                if (ivPhiUsesPairFormat[ivId])
+                {
+                    hdrIb.build(MirInstructionOpCode::PHI, inst->getSourceRef(),
+                                { accPhi, initAccOp, ob.buildRef(preheader), accNext, ob.buildRef(latch) });
+                }
+                else
+                {
+                    MirOperand *v0 = (headerPreds.size() == 2 && headerPreds[0] == preheader->getId()) ? initAccOp : accNext;
+                    MirOperand *v1 = (headerPreds.size() == 2 && headerPreds[0] == preheader->getId()) ? accNext : initAccOp;
+                    hdrIb.build(MirInstructionOpCode::PHI, inst->getSourceRef(), { accPhi, v0, v1 });
+                }
 
-                MirOperand *stepOp = ob.buildInt(ty, FlexInt(accStepU, bits));
+                MirOperand *stepOp = ob.buildInt(ty, FlexInt(accStepSigned, bits));
                 if (!tti->isLegalImmediate(MirInstructionOpCode::ADD, 2, accStepSigned, bits))
                 {
                     MirInstructionBuilder preIb(m_ctx, preTerm, InsertionType::InsertBefore);

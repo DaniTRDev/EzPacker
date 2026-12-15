@@ -333,7 +333,7 @@ void serializeEdgStaticConstant(
             {
                 MirType *arrTy = outMirCtx.getTypeTable()->getArray(
                         outMirCtx.getTypeTable()->i8(), strLen > 0 ? strLen : 1);
-                std::string sName = ".str.init." + std::to_string(reinterpret_cast<uintptr_t>(c));
+                std::string sName = ".str.init." + std::to_string(outMirCtx.getGlobalVars().size());
                 MirGlobalVarBuilder sgb(&outMirCtx);
                 MirGlobalVar *sgv = sgb.build(MirLinkage::Internal, arrTy,
                                               std::pmr::string(sName, outMirCtx.getGlobalAllocator()), nullptr);
@@ -397,7 +397,7 @@ void serializeEdgStaticConstant(
                     const size_t strLen = static_cast<size_t>(targetConst->variant.string.length);
                     MirType *arrTy = outMirCtx.getTypeTable()->getArray(
                             outMirCtx.getTypeTable()->i8(), strLen > 0 ? strLen : 1);
-                    std::string sName = ".str.init." + std::to_string(reinterpret_cast<uintptr_t>(targetConst));
+                    std::string sName = ".str.init." + std::to_string(outMirCtx.getGlobalVars().size());
                     MirGlobalVarBuilder sgb(&outMirCtx);
                     MirGlobalVar *sgv = sgb.build(MirLinkage::Internal, arrTy,
                                                   std::pmr::string(sName, outMirCtx.getGlobalAllocator()), nullptr);

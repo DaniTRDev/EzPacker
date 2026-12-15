@@ -521,7 +521,24 @@ bool CompilationPipeline::runPipeline()
     }
 
     // Parallel per-function execution path.
-    const size_t numWorkers = std::min(effectiveJobs, worklist.size());
+    // Compute per-function instruction counts for accurate LPT scheduling and worker clamping
+    // (avoids spawning excessive threads on tiny translation units).
+    std::vector<size_t> funcInstCounts(worklist.size(), 0);
+    size_t totalInsts = 0;
+    for (size_t i = 0; i < worklist.size(); ++i)
+    {
+        size_t count = 0;
+        for (const MirBlock *b : worklist[i]->getBlocks())
+        {
+            if (b)
+                count += b->getInstructions().size();
+        }
+        funcInstCounts[i] = count;
+        totalInsts += count;
+    }
+
+    const size_t maxUsefulWorkers = std::max<size_t>(1, totalInsts / 500);
+    const size_t numWorkers = std::min({ effectiveJobs, worklist.size(), maxUsefulWorkers });
     m_ctx.ensureWorkerArenas(numWorkers);
 
     std::vector<std::pmr::vector<DiagnosticMessage>> diagBuffers;
@@ -538,8 +555,8 @@ bool CompilationPipeline::runPipeline()
     DiagnosticCollector *diagCollector = m_ctx.getDiagCollector();
     EzCore::Concurrency::ThreadPool pool(numWorkers);
 
-    // Longest-Processing-Time-First (LPT) scheduling: dispatch largest functions first
-    // to minimize parallel makespan tail latency while preserving deterministic 0..M-1
+    // Longest-Processing-Time-First (LPT) scheduling: dispatch largest functions (by instruction count)
+    // first to minimize parallel makespan tail latency while preserving deterministic 0..M-1
     // diagnostic and telemetry merge order.
     std::vector<size_t> dispatchOrder(worklist.size());
     for (size_t i = 0; i < worklist.size(); ++i)
@@ -548,8 +565,8 @@ bool CompilationPipeline::runPipeline()
     }
     std::stable_sort(dispatchOrder.begin(),
                      dispatchOrder.end(),
-                     [&worklist](size_t a, size_t b)
-                     { return worklist[a]->getBlockCount() > worklist[b]->getBlockCount(); });
+                     [&funcInstCounts](size_t a, size_t b)
+                     { return funcInstCounts[a] > funcInstCounts[b]; });
 
     std::atomic<size_t> nextFuncIdx{ 0 };
     std::atomic<bool> anyFailed{ false };
@@ -982,7 +999,8 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
                 }
                 if (postGvnModified)
                 {
-                    passManager.invalidateAnalysis();
+                    // Post-LICM GVN does not alter CFG edges; preserve CodeFlowAnalysisPass.
+                    middleEndChanged = true;
                 }
             }
 
@@ -1006,8 +1024,9 @@ bool CompilationPipeline::runMiddleEndPasses(MirFunction *func, MirPassManager &
             }
             if (ivsrModified)
             {
+                // IVSR only inserts PHIs and arithmetic in existing header/preheader/latch blocks;
+                // CFG edges are unchanged so CodeFlowAnalysisPass remains valid.
                 middleEndChanged = true;
-                passManager.invalidateAnalysis();
             }
         }
 

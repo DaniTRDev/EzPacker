@@ -65,6 +65,7 @@ class EdgFunctionLowerer
     MirOperand *lowerOperation(const edg::an_expr_node *expr);
     MirOperand *lowerComparisonI1(const edg::an_expr_node *expr);
     MirOperand *lowerCond(const edg::an_expr_node *expr);
+    void lowerCondBranch(const edg::an_expr_node *expr, MirBlock *trueBB, MirBlock *falseBB);
     void lowerDynamicInit(const edg::a_dynamic_init *init);
 
     DriverContext &m_driverCtx;

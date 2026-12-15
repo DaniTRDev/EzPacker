@@ -309,10 +309,12 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
         }
 
         // Collect header PHIs and non-PHI condition instructions.
+        const auto headerPreds = cfg->getPredecessors(header->getId());
         std::unordered_map<MirId, MirOperand *> prePhiMap;
         std::unordered_map<MirId, MirOperand *> latchPhiMap;
         std::vector<MirInstruction *> headerCondInsts;
         std::unordered_set<MirId> headerDefs;
+        std::unordered_set<MirId> headerPhiDefs;
         bool unsafeHeader = false;
 
         for (MirInstruction *inst : header->getInstructions())
@@ -321,11 +323,6 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
                 continue;
             if (inst->getOpCode() == MirInstructionOpCode::PHI)
             {
-                if (inst->getOperandCount() < 5)
-                {
-                    unsafeHeader = true;
-                    break;
-                }
                 MirRegister *phiDst = inst->getOpAs<MirRegister>(0);
                 if (!phiDst)
                 {
@@ -334,13 +331,29 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
                 }
                 MirOperand *preVal = nullptr;
                 MirOperand *latchVal = nullptr;
-                for (size_t i = 1; i + 1 < inst->getOperandCount(); i += 2)
+                if (inst->getOperandCount() == 3 && headerPreds.size() == 2)
                 {
-                    MirBlock *inBlk = resolveBlockRef(inst->getOperand(i + 1), m_ctx);
-                    if (inBlk == preheader)
-                        preVal = inst->getOperand(i);
-                    else if (inBlk == latch)
-                        latchVal = inst->getOperand(i);
+                    if (headerPreds[0] == preheader->getId() && headerPreds[1] == latch->getId())
+                    {
+                        preVal = inst->getOperand(1);
+                        latchVal = inst->getOperand(2);
+                    }
+                    else if (headerPreds[0] == latch->getId() && headerPreds[1] == preheader->getId())
+                    {
+                        latchVal = inst->getOperand(1);
+                        preVal = inst->getOperand(2);
+                    }
+                }
+                else if (inst->getOperandCount() >= 5)
+                {
+                    for (size_t i = 1; i + 1 < inst->getOperandCount(); i += 2)
+                    {
+                        MirBlock *inBlk = resolveBlockRef(inst->getOperand(i + 1), m_ctx);
+                        if (inBlk == preheader)
+                            preVal = inst->getOperand(i);
+                        else if (inBlk == latch)
+                            latchVal = inst->getOperand(i);
+                    }
                 }
                 if (!preVal || !latchVal)
                 {
@@ -349,6 +362,7 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
                 }
                 prePhiMap[phiDst->getRef().getId()] = preVal;
                 latchPhiMap[phiDst->getRef().getId()] = latchVal;
+                headerPhiDefs.insert(phiDst->getRef().getId());
             }
             else
             {
@@ -368,14 +382,16 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
         if (unsafeHeader || headerCondInsts.size() > 12)
             continue;
 
-        // Ensure no non-PHI header def is used outside header.
+        // Ensure no non-PHI header def is used outside header, and no header PHI is used outside the loop
+        // (since after rotation preheader may bypass header directly to exitBlk).
         bool usedOutsideHeader = false;
-        if (!headerDefs.empty())
+        if (!headerDefs.empty() || !headerPhiDefs.empty())
         {
             for (MirBlock *blk : func->getBlocks())
             {
                 if (!blk || blk == header)
                     continue;
+                const bool outsideLoop = (loopBlockIds.count(blk->getId()) == 0);
                 for (MirInstruction *inst : blk->getInstructions())
                 {
                     if (!inst || inst->isErased())
@@ -385,7 +401,8 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
                         MirOperand *op = inst->getOperand(i);
                         if (op && op->getType() == MirOperandType::Register)
                         {
-                            if (headerDefs.count(op->get<MirRegister>()->getRef().getId()) > 0)
+                            const MirId rid = op->get<MirRegister>()->getRef().getId();
+                            if (headerDefs.count(rid) > 0 || (outsideLoop && headerPhiDefs.count(rid) > 0))
                             {
                                 usedOutsideHeader = true;
                                 break;

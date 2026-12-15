@@ -732,6 +732,39 @@ MirOperand *EdgFunctionLowerer::lowerCond(const an_expr_node *expr)
     return toBool(lowerExpr(expr));
 }
 
+void EdgFunctionLowerer::lowerCondBranch(const an_expr_node *expr, MirBlock *trueBB, MirBlock *falseBB)
+{
+    if (expr && expr->kind == enk_operation)
+    {
+        const an_expr_operator_kind op = expr->variant.operation.kind;
+        const an_expr_node *op0 = expr->variant.operation.operands;
+        const an_expr_node *op1 = op0 ? op0->next : nullptr;
+        if (op == eok_not && op0)
+        {
+            lowerCondBranch(op0, falseBB, trueBB);
+            return;
+        }
+        if (op == eok_land && op0 && op1)
+        {
+            MirBlock *rhsBB = createBlock("land_rhs");
+            lowerCondBranch(op0, rhsBB, falseBB);
+            m_currentBlock = rhsBB;
+            lowerCondBranch(op1, trueBB, falseBB);
+            return;
+        }
+        if (op == eok_lor && op0 && op1)
+        {
+            MirBlock *rhsBB = createBlock("lor_rhs");
+            lowerCondBranch(op0, trueBB, rhsBB);
+            m_currentBlock = rhsBB;
+            lowerCondBranch(op1, trueBB, falseBB);
+            return;
+        }
+    }
+    MirOperand *cond = lowerCond(expr);
+    emitBrCond(m_mirCtx, m_currentBlock, cond, trueBB, falseBB);
+}
+
 bool EdgFunctionLowerer::lower()
 {
     if (!m_mirFunc || !m_routine || !m_bodyScope)
@@ -896,12 +929,11 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
 
         case stmk_if:
         {
-            MirOperand *cond = lowerCond(stmt->expr);
             MirBlock *thenBB = createBlock("if_then");
             MirBlock *elseBB = stmt->variant.if_stmt.else_statement ? createBlock("if_else") : nullptr;
             MirBlock *mergeBB = createBlock("if_merge");
 
-            emitBrCond(m_mirCtx, m_currentBlock, cond, thenBB, elseBB ? elseBB : mergeBB);
+            lowerCondBranch(stmt->expr, thenBB, elseBB ? elseBB : mergeBB);
 
             m_currentBlock = thenBB;
             lowerStatement(stmt->variant.if_stmt.then_statement);
@@ -933,8 +965,7 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
             emitJmp(m_mirCtx, m_currentBlock, condBB);
 
             m_currentBlock = condBB;
-            MirOperand *cond = lowerCond(stmt->expr);
-            emitBrCond(m_mirCtx, m_currentBlock, cond, bodyBB, exitBB);
+            lowerCondBranch(stmt->expr, bodyBB, exitBB);
 
             m_currentBlock = bodyBB;
             m_breakTargets.push_back(exitBB);
@@ -971,8 +1002,7 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
             }
 
             m_currentBlock = condBB;
-            MirOperand *cond = lowerCond(stmt->expr);
-            emitBrCond(m_mirCtx, m_currentBlock, cond, bodyBB, exitBB);
+            lowerCondBranch(stmt->expr, bodyBB, exitBB);
 
             m_currentBlock = exitBB;
             break;
@@ -994,8 +1024,7 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
             m_currentBlock = condBB;
             if (stmt->expr)
             {
-                MirOperand *cond = lowerCond(stmt->expr);
-                emitBrCond(m_mirCtx, m_currentBlock, cond, bodyBB, exitBB);
+                lowerCondBranch(stmt->expr, bodyBB, exitBB);
             }
             else
             {
@@ -1389,7 +1418,7 @@ MirOperand *EdgFunctionLowerer::lowerConstant(const a_constant *con)
             const char *strData = con->variant.string.value ? con->variant.string.value : "";
             const size_t strLen = static_cast<size_t>(con->variant.string.length);
             MirType *arrTy = m_mirCtx.getTypeTable()->getArray(m_mirCtx.getTypeTable()->i8(), strLen > 0 ? strLen : 1);
-            std::string gvName = ".str." + std::to_string(reinterpret_cast<uintptr_t>(con));
+            std::string gvName = ".str." + std::to_string(m_mirCtx.getGlobalVars().size());
             MirGlobalVarBuilder gb(&m_mirCtx);
             MirGlobalVar *gv = gb.build(MirLinkage::Internal, arrTy,
                                         std::pmr::string(gvName, m_mirCtx.getGlobalAllocator()), nullptr);
@@ -1795,13 +1824,12 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
 
         case eok_question:
         {
-            MirOperand *cond = lowerCond(op0);
             MirBlock *thenBB = createBlock("tern_then");
             MirBlock *elseBB = createBlock("tern_else");
             MirBlock *mergeBB = createBlock("tern_merge");
             MirOperand *slot = (resTy && resTy != tt->_void()) ? emitAlloca(m_mirCtx, m_entryBlock, resTy) : nullptr;
 
-            emitBrCond(m_mirCtx, m_currentBlock, cond, thenBB, elseBB);
+            lowerCondBranch(op0, thenBB, elseBB);
 
             m_currentBlock = thenBB;
             MirOperand *v1 = lowerExpr(op1);
@@ -1886,27 +1914,25 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
         case eok_lor:
         {
             const bool isAnd = (op == eok_land);
-            MirOperand *lhs = lowerCond(op0);
             MirBlock *rhsBB = createBlock(isAnd ? "land_rhs" : "lor_rhs");
             MirBlock *shortBB = createBlock(isAnd ? "land_false" : "lor_true");
             MirBlock *mergeBB = createBlock("logic_merge");
-            MirOperand *slot = emitAlloca(m_mirCtx, m_entryBlock, tt->i1());
+            MirRegister *resReg = ob.buildVReg(tt->i1(), "logic_res");
 
-            emitBrCond(m_mirCtx, m_currentBlock, lhs, isAnd ? rhsBB : shortBB, isAnd ? shortBB : rhsBB);
+            lowerCondBranch(op0, isAnd ? rhsBB : shortBB, isAnd ? shortBB : rhsBB);
 
             m_currentBlock = shortBB;
-            emitStore(m_mirCtx, m_currentBlock, slot,
-                      ob.buildInt(tt->i1(), FlexInt(static_cast<int64_t>(isAnd ? 0 : 1), 1)));
+            MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
+                    .MOV(resReg, ob.buildInt(tt->i1(), FlexInt(static_cast<int64_t>(isAnd ? 0 : 1), 1)));
             emitJmp(m_mirCtx, m_currentBlock, mergeBB);
 
             m_currentBlock = rhsBB;
-            MirOperand *rhs = toBool(lowerExpr(op1));
-            emitStore(m_mirCtx, m_currentBlock, slot, rhs);
+            MirOperand *rhs = lowerCond(op1);
+            MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append).MOV(resReg, rhs);
             emitJmp(m_mirCtx, m_currentBlock, mergeBB);
 
             m_currentBlock = mergeBB;
-            MirOperand *res = emitLoad(m_mirCtx, m_currentBlock, tt->i1(), slot);
-            return convertValue(res, tt->i1(), resTy, false);
+            return convertValue(resReg, tt->i1(), resTy, false);
         }
 
         case eok_pre_incr:
