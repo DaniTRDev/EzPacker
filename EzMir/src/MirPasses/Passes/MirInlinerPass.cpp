@@ -25,6 +25,7 @@ struct FunctionStats
     size_t callSiteCount{ 0 };
     bool addressTaken{ false };
     bool hasDynamicAlloca{ false };
+    bool hasTargetOrPhysReg{ false };
     std::vector<MirFunction *> directCallees;
 };
 
@@ -145,10 +146,9 @@ MirOperand *remapOperand(MirOperand *op,
         }
         if (newBase == base && newIndex == index)
             return op;
-        const FlexInt disp = mem->getDisplacement() ? mem->getDisplacement()->getValue() : FlexInt(0);
         return ob.buildMem(op->getMirType(),
                            newBase,
-                           disp,
+                           mem->getDisplacement(),
                            newIndex,
                            mem->getScale(),
                            op->getSourceRef());
@@ -371,6 +371,24 @@ bool inlineCallSite(MirBuilderContext *ctx,
             {
                 newOps.push_back(remapOperand(inst->getOperand(i), ob, ctx, vregMap, blockMap, stackObjMap));
             }
+            if (inst->getOpCode() == MirInstructionOpCode::ALLOC && newOps.size() == 1)
+            {
+                if (MirBlock *callerEntry = caller->getEntryPoint())
+                {
+                    if (!callerEntry->getInstructions().empty())
+                    {
+                        MirInstructionBuilder entryIb(ctx, callerEntry, InsertionType::InsertBefore,
+                                                      callerEntry->getInstructions().begin());
+                        entryIb.build(MirInstructionOpCode::ALLOC, inst->getSourceRef(), newOps);
+                    }
+                    else
+                    {
+                        MirInstructionBuilder entryIb(ctx, callerEntry, InsertionType::Append);
+                        entryIb.build(MirInstructionOpCode::ALLOC, inst->getSourceRef(), newOps);
+                    }
+                    continue;
+                }
+            }
             blkIb.build(inst->getOpCode(), inst->getSourceRef(), newOps);
         }
     }
@@ -480,9 +498,27 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
                     continue;
                 ++fStats.instCount;
 
-                if (inst->getOpCode() == MirInstructionOpCode::ALLOC)
+                if (inst->getOpCode() == MirInstructionOpCode::ALLOC && inst->getOperandCount() != 1)
                 {
                     fStats.hasDynamicAlloca = true;
+                }
+                if (inst->isSelected() || inst->getOpCode() == MirInstructionOpCode::TARGET_INST ||
+                    inst->getTargetDesc() != nullptr)
+                {
+                    fStats.hasTargetOrPhysReg = true;
+                }
+                for (size_t i = 0; i < inst->getOperandCount(); ++i)
+                {
+                    if (const MirOperand *op = inst->getOperand(i))
+                    {
+                        if (op->getType() == MirOperandType::Register)
+                        {
+                            if (const auto *r = op->get<MirRegister>(); r && !r->isVirtual())
+                            {
+                                fStats.hasTargetOrPhysReg = true;
+                            }
+                        }
+                    }
                 }
 
                 MirRegister *dstReg = nullptr;
@@ -601,7 +637,7 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
                     if (itCallee == statsMap.end())
                         continue;
                     const FunctionStats &cStats = itCallee->second;
-                    if (cStats.hasDynamicAlloca)
+                    if (cStats.hasDynamicAlloca || cStats.hasTargetOrPhysReg)
                         continue;
 
                     if (args.size() != callee->getParamCount())
@@ -644,13 +680,14 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
         }
     }
 
-    if (anyModified)
+    // 4. Transitive dead internal function elimination (runs even if no calls were inlined).
     {
-        std::unordered_set<MirFunction *> referencedFuncs;
+        std::unordered_map<MirFunction *, std::vector<MirFunction *>> fnRefs;
         for (MirFunction *func : activeCtx->getFunctions())
         {
             if (!func || !func->isDefinition())
                 continue;
+            auto &outList = fnRefs[func];
             for (MirBlock *blk : func->getBlocks())
             {
                 if (!blk)
@@ -670,12 +707,34 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
                             {
                                 if (MirFunction *target = activeCtx->getFuncById(ref->getRefId()))
                                 {
-                                    referencedFuncs.insert(target);
+                                    outList.push_back(target);
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        std::unordered_set<MirFunction *> liveFuncs;
+        std::vector<MirFunction *> worklist;
+        auto markLive = [&](MirFunction *f)
+        {
+            if (f && f->isDefinition() && liveFuncs.insert(f).second)
+            {
+                worklist.push_back(f);
+            }
+        };
+
+        for (MirFunction *func : activeCtx->getFunctions())
+        {
+            if (!func || !func->isDefinition())
+                continue;
+            if (func->getLinkage() != MirLinkage::Internal ||
+                func->getName() == "main" ||
+                referencedGlobalSymbols.count(std::string(func->getName())) > 0)
+            {
+                markLive(func);
             }
         }
 
@@ -688,10 +747,21 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
                 const MirReference *ref = init->get<MirReference>();
                 if (ref && ref->isFunction())
                 {
-                    if (MirFunction *target = activeCtx->getFuncById(ref->getRefId()))
-                    {
-                        referencedFuncs.insert(target);
-                    }
+                    markLive(activeCtx->getFuncById(ref->getRefId()));
+                }
+            }
+        }
+
+        while (!worklist.empty())
+        {
+            MirFunction *cur = worklist.back();
+            worklist.pop_back();
+            auto it = fnRefs.find(cur);
+            if (it != fnRefs.end())
+            {
+                for (MirFunction *callee : it->second)
+                {
+                    markLive(callee);
                 }
             }
         }
@@ -699,12 +769,8 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
         std::vector<MirFunction *> deadInternalFuncs;
         for (MirFunction *func : activeCtx->getFunctions())
         {
-            if (!func || !func->isDefinition())
-                continue;
-            if (func->getLinkage() == MirLinkage::Internal &&
-                func->getName() != "main" &&
-                referencedGlobalSymbols.count(std::string(func->getName())) == 0 &&
-                referencedFuncs.find(func) == referencedFuncs.end())
+            if (func && func->isDefinition() && func->getLinkage() == MirLinkage::Internal &&
+                liveFuncs.find(func) == liveFuncs.end())
             {
                 deadInternalFuncs.push_back(func);
             }
@@ -712,6 +778,7 @@ MirPassResult MirInlinerPass::runOnModule(MirBuilderContext *ctx, MirPassManager
         for (MirFunction *deadFn : deadInternalFuncs)
         {
             activeCtx->getFunctions().remove(deadFn);
+            anyModified = true;
         }
     }
 

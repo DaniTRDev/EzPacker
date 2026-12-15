@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirLicmPass.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Block/MirBlock.h"
 #include "Block/MirBlockBuilder.h"
 #include "Builder/MirBuilderContext.h"
@@ -50,6 +51,15 @@ MirInstructionFlags effectiveFlags(const MirInstruction *inst)
     return flags;
 }
 
+bool isConditionalFallthroughBranch(const MirInstruction *inst, MirInstructionFlags flags)
+{
+    if (!(flags & MirInstructionFlags::IsBranch))
+        return false;
+    if (inst->getOpCode() == MirInstructionOpCode::BR_COND)
+        return false;
+    return (flags & MirInstructionFlags::IsConditionalBranch) || (flags & MirInstructionFlags::ReadsCPUFlags);
+}
+
 MirInstruction *getTerminatorInst(MirBlock *block)
 {
     if (!block)
@@ -57,8 +67,9 @@ MirInstruction *getTerminatorInst(MirBlock *block)
     for (MirInstruction *inst : block->getInstructions())
     {
         const MirInstructionFlags flags = effectiveFlags(inst);
-        if ((flags & MirInstructionFlags::IsReturn) || (flags & MirInstructionFlags::IsTerminator) ||
-            ((flags & MirInstructionFlags::IsBranch) && !(flags & MirInstructionFlags::ReadsCPUFlags)))
+        if ((flags & MirInstructionFlags::IsReturn) ||
+            ((flags & MirInstructionFlags::IsBranch) && !isConditionalFallthroughBranch(inst, flags)) ||
+            ((flags & MirInstructionFlags::IsTerminator) && !(flags & MirInstructionFlags::IsBranch)))
         {
             return inst;
         }
@@ -316,12 +327,37 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                     if (blk != header)
                         continue;
 
+                    // Check whether an earlier instruction in the header may exit/trap (e.g. CALL/SYSCALL/MayTrap);
+                    // if so, hoisting a trapping instruction above it would introduce a speculative trap.
+                    const bool instMayTrap =
+                            (flags & MirInstructionFlags::MayTrap) || op == MirInstructionOpCode::FDIV ||
+                            op == MirInstructionOpCode::VDIV;
+                    bool precededByCallOrTrap = false;
+                    if (instMayTrap)
+                    {
+                        for (const MirInstruction *prev : header->getInstructions())
+                        {
+                            if (prev == inst)
+                                break;
+                            if (!prev || prev->isErased())
+                                continue;
+                            const MirInstructionFlags prevFlags = effectiveFlags(prev);
+                            if (prevFlags & (MirInstructionFlags::IsCall | MirInstructionFlags::HasSideEffect |
+                                             MirInstructionFlags::MayTrap))
+                            {
+                                precededByCallOrTrap = true;
+                                break;
+                            }
+                        }
+                    }
+
                     // Strict trap & speculation safety.
+                    const IMirTargetTransformInfo *tti = m_ctx->getTargetTransformInfo();
                     if (op == MirInstructionOpCode::DIV || op == MirInstructionOpCode::IDIV ||
                         op == MirInstructionOpCode::SDIV || op == MirInstructionOpCode::UDIV ||
                         op == MirInstructionOpCode::REM)
                     {
-                        bool safeDiv = (blk == header);
+                        bool safeDiv = (!tti->doesIntDivTrap()) || (blk == header && !precededByCallOrTrap);
                         if (!safeDiv && inst->getOperandCount() >= 3 && inst->getOperand(2) &&
                             inst->getOperand(2)->getType() == MirOperandType::Integer)
                         {
@@ -329,11 +365,12 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                             const size_t bits = divImm->getValue().getBitSize();
                             if (!divImm->getValue().isZero())
                             {
-                                if (op == MirInstructionOpCode::UDIV)
+                                const bool isSignedDiv = (flags & MirInstructionFlags::TreatAsSigned);
+                                if (!isSignedDiv)
                                 {
                                     safeDiv = true;
                                 }
-                                else if (bits > 0)
+                                else if (bits > 0 && bits <= 64)
                                 {
                                     FlexInt s = divImm->getValue();
                                     s.extend(bits, true);
@@ -349,12 +386,12 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                     }
                     else if (op == MirInstructionOpCode::FDIV || op == MirInstructionOpCode::VDIV)
                     {
-                        if (blk != header)
+                        if (blk != header || precededByCallOrTrap)
                             continue;
                     }
                     else if (op == MirInstructionOpCode::LOAD || op == MirInstructionOpCode::VLOAD)
                     {
-                        if (blk != header || !aaPass || inst->getOperandCount() < 2)
+                        if (blk != header || precededByCallOrTrap || !aaPass || inst->getOperandCount() < 2)
                             continue;
 
                         const MirOperand *dstOp = inst->getOperand(0);
@@ -417,8 +454,9 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                     {
                         continue;
                     }
-                    if ((pFlags & MirInstructionFlags::IsReturn) || (pFlags & MirInstructionFlags::IsTerminator) ||
-                        ((pFlags & MirInstructionFlags::IsBranch) && !(pFlags & MirInstructionFlags::ReadsCPUFlags)))
+                    if ((pFlags & MirInstructionFlags::IsReturn) ||
+                        ((pFlags & MirInstructionFlags::IsBranch) && !isConditionalFallthroughBranch(pInst, pFlags)) ||
+                        ((pFlags & MirInstructionFlags::IsTerminator) && !(pFlags & MirInstructionFlags::IsBranch)))
                     {
                         hasUnconditionalTerm = true;
                     }

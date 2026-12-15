@@ -45,6 +45,7 @@ set(EZMIR_FILES_LIST
         "include/Parser/MirParserContext.h"
         "include/Parser/MirParser.h"
         "include/Printer/MirPrinter.h"
+        "include/Target/IMirTargetTransformInfo.h"
         "include/Type/MirType.h"
         
         "src/Block/MirBlock.cpp"

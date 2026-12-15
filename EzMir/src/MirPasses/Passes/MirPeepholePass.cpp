@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirPeepholePass.h"
+#include "Instruction/MirTargetInstructionDesc.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -238,8 +239,10 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
             {
                 MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
                 MirOperandBuilder ob(m_ctx);
+                MirType *immTy = op2->get<MirInteger>()->getMirType();
+                const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
                 inst->setOpcode(MirInstructionOpCode::SHL);
-                ib.swapOperand(inst, ob.buildInt(op2->get<MirInteger>()->getMirType(), FlexInt(shift)), 2);
+                ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
                 m_result.m_algebraicSimplifications++;
                 return true;
             }
@@ -247,9 +250,11 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
             {
                 MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
                 MirOperandBuilder ob(m_ctx);
+                MirType *immTy = op1->get<MirInteger>()->getMirType();
+                const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
                 inst->setOpcode(MirInstructionOpCode::SHL);
                 ib.swapOperand(inst, op2, 1);
-                ib.swapOperand(inst, ob.buildInt(op1->get<MirInteger>()->getMirType(), FlexInt(shift)), 2);
+                ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
                 m_result.m_algebraicSimplifications++;
                 return true;
             }
@@ -266,8 +271,10 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
             {
                 MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
                 MirOperandBuilder ob(m_ctx);
+                MirType *immTy = op2->get<MirInteger>()->getMirType();
+                const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
                 inst->setOpcode(MirInstructionOpCode::SHR);
-                ib.swapOperand(inst, ob.buildInt(op2->get<MirInteger>()->getMirType(), FlexInt(shift)), 2);
+                ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
                 m_result.m_algebraicSimplifications++;
                 return true;
             }
@@ -292,12 +299,12 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
                     MirRegister *signReg = ob.buildVReg(ty, "idiv_sign");
                     MirRegister *biasReg = ob.buildVReg(ty, "idiv_bias");
                     MirRegister *adjReg = ob.buildVReg(ty, "idiv_adj");
-                    ib.SAR(signReg, op1, ob.buildInt(ty, FlexInt(bits - 1)));
-                    ib.SHR(biasReg, signReg, ob.buildInt(ty, FlexInt(bits - static_cast<size_t>(shift))));
+                    ib.SAR(signReg, op1, ob.buildInt(ty, FlexInt(static_cast<uint64_t>(bits - 1), bits)));
+                    ib.SHR(biasReg, signReg, ob.buildInt(ty, FlexInt(static_cast<uint64_t>(bits - static_cast<size_t>(shift)), bits)));
                     ib.ADD(adjReg, op1, biasReg);
                     inst->setOpcode(MirInstructionOpCode::SAR);
                     ib.swapOperand(inst, adjReg, 1);
-                    ib.swapOperand(inst, ob.buildInt(ty, FlexInt(shift)), 2);
+                    ib.swapOperand(inst, ob.buildInt(ty, FlexInt(static_cast<uint64_t>(shift), bits)), 2);
                     m_result.m_algebraicSimplifications++;
                     return true;
                 }
@@ -386,15 +393,28 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
 bool MirPeepholePass::trySimplifyMove(MirInstruction *inst, MirBlock *block)
 {
     (void)block;
-    if (inst->getOpCode() != MirInstructionOpCode::MOV || inst->getOperandCount() < 2)
+    if (inst->isSelected() || inst->getOpCode() != MirInstructionOpCode::MOV || inst->getOperandCount() < 2)
+    {
+        return false;
+    }
+
+    MirInstructionFlags flags = inst->getFlags();
+    if (inst->getTargetDesc())
+        flags = flags | inst->getTargetDesc()->getTargetFlags();
+    if (flags & (MirInstructionFlags::ZeroesUpperBits | MirInstructionFlags::WritesCPUFlags |
+                 MirInstructionFlags::IsSignExtending | MirInstructionFlags::HasSideEffect))
     {
         return false;
     }
 
     MirOperand *dst = inst->getOperand(0);
     MirOperand *src = inst->getOperand(1);
+    if (!dst || !src || dst->getMirType() != src->getMirType())
+    {
+        return false;
+    }
 
-    // 1. Identity self-move: MOV %r, %r
+    // 1. Identity self-move: MOV %r, %r (same type, no flag/zero-ext side effect)
     if (areSameRegister(dst, src))
     {
         MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
@@ -403,14 +423,15 @@ bool MirPeepholePass::trySimplifyMove(MirInstruction *inst, MirBlock *block)
         return true;
     }
 
-    // 2. Consecutive reciprocal moves: MOV %a, %b followed by MOV %b, %a
+    // 2. Consecutive reciprocal moves: MOV %a, %b followed by MOV %b, %a (matching types)
     MirInstruction *prev = inst->getPrev();
-    if (prev && prev->getOpCode() == MirInstructionOpCode::MOV && prev->getOperandCount() >= 2)
+    if (prev && !prev->isSelected() && prev->getOpCode() == MirInstructionOpCode::MOV && prev->getOperandCount() >= 2)
     {
         MirOperand *prevDst = prev->getOperand(0);
         MirOperand *prevSrc = prev->getOperand(1);
 
-        if (areSameRegister(prevDst, src) && areSameRegister(prevSrc, dst))
+        if (prevDst && prevSrc && prevDst->getMirType() == prevSrc->getMirType() &&
+            areSameRegister(prevDst, src) && areSameRegister(prevSrc, dst))
         {
             MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
             ib.erase(inst);
@@ -470,9 +491,24 @@ bool MirPeepholePass::eliminateDeadInstructionsAfterTerminators(MirBlock *block)
             m_result.m_deadInstructionsEliminated++;
             anyDead = true;
         }
-        else if (inst->getFlags() & MirInstructionFlags::IsTerminator)
+        else
         {
-            seenTerminator = true;
+            MirInstructionFlags flags = inst->getFlags();
+            if (inst->getTargetDesc())
+                flags = flags | inst->getTargetDesc()->getTargetFlags();
+            const bool isCondFallthrough =
+                    (flags & MirInstructionFlags::IsBranch) &&
+                    inst->getOpCode() != MirInstructionOpCode::BR_COND &&
+                    ((flags & MirInstructionFlags::IsConditionalBranch) ||
+                     (flags & MirInstructionFlags::ReadsCPUFlags));
+            const bool isUnconditionalTerm =
+                    (flags & MirInstructionFlags::IsReturn) ||
+                    ((flags & MirInstructionFlags::IsBranch) && !isCondFallthrough) ||
+                    ((flags & MirInstructionFlags::IsTerminator) && !(flags & MirInstructionFlags::IsBranch));
+            if (isUnconditionalTerm)
+            {
+                seenTerminator = true;
+            }
         }
 
         it = nextIt;

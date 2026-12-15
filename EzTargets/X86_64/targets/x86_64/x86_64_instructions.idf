@@ -1220,61 +1220,61 @@ target_inst JMP(i64:target IN) {
 
 target_inst JE(i64:target IN) {
     MNEMONIC("je");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 4; operands { target => rel32; }; };
 };
 
 target_inst JNE(i64:target IN) {
     MNEMONIC("jne");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 5; operands { target => rel32; }; };
 };
 
 target_inst JL(i64:target IN) {
     MNEMONIC("jl");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 12; operands { target => rel32; }; };
 };
 
 target_inst JLE(i64:target IN) {
     MNEMONIC("jle");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 14; operands { target => rel32; }; };
 };
 
 target_inst JG(i64:target IN) {
     MNEMONIC("jg");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 15; operands { target => rel32; }; };
 };
 
 target_inst JGE(i64:target IN) {
     MNEMONIC("jge");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 13; operands { target => rel32; }; };
 };
 
 target_inst JB(i64:target IN) {
     MNEMONIC("jb");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 2; operands { target => rel32; }; };
 };
 
 target_inst JBE(i64:target IN) {
     MNEMONIC("jbe");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 6; operands { target => rel32; }; };
 };
 
 target_inst JA(i64:target IN) {
     MNEMONIC("ja");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 7; operands { target => rel32; }; };
 };
 
 target_inst JAE(i64:target IN) {
     MNEMONIC("jae");
-    FLAGS(IsTerminator, IsBranch, ReadsCPUFlags);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch, ReadsCPUFlags);
     ENCODING { form: jcc; opcode: [0x0F, 0x80]; cond: 3; operands { target => rel32; }; };
 };
 

@@ -12,6 +12,7 @@
 #include <memory>
 
 class GenericCodeEmitter;
+class IMirTargetTransformInfo;
 class TargetRelocationResolver;
 class TargetLibcallRegistry;
 enum class LibcallKind : uint16_t;
@@ -108,6 +109,36 @@ class TargetDesc
      * Returns the size in bytes of a standard stack slot (e.g., 8 for 64-bit targets, 4 for 32-bit).
      */
     virtual size_t getStackSlotSize() const = 0;
+
+    /**
+     * Returns the target pointer width in bits (e.g., 64 for x86-64/RV64, 32 for ARM32).
+     */
+    virtual size_t getPointerBitWidth() const { return getStackSlotSize() * 8; }
+
+    /**
+     * Returns the approximate number of allocatable GPRs on this target.
+     */
+    virtual size_t getNumAllocatableGprs() const { return 16; }
+
+    /**
+     * Returns true if unaligned memory accesses may trap on this target.
+     */
+    virtual bool isStrictAlignment() const { return false; }
+
+    /**
+     * Returns true if integer division/remainder by zero may trap on this target.
+     */
+    virtual bool doesIntDivTrap() const { return true; }
+
+    /**
+     * Returns true if `base + index * scale` is supported cheaply in addressing/ALU instructions.
+     */
+    virtual bool hasFreeScaledAddressing(int64_t /*scale*/) const { return false; }
+
+    /**
+     * Returns the target's IMirTargetTransformInfo hook wired from .tdesc, LegalizerInfo, and ISel.
+     */
+    virtual const IMirTargetTransformInfo *getTargetTransformInfo() { return nullptr; }
 
     /**
      * Returns target-supplied DWARF/CodeView debug metadata.

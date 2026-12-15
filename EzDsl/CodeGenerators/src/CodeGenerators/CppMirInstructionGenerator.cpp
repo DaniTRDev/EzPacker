@@ -122,6 +122,8 @@ std::string FlagsToString(DSL::Ast::IrInstDef::IrInstFlag flags)
     checkFlag(IrInstFlag::WritesCPUFlags, "WritesCPUFlags");
     checkFlag(IrInstFlag::TreatAsSigned, "TreatAsSigned");
     checkFlag(IrInstFlag::VariadicArgs, "VariadicArgs");
+    checkFlag(IrInstFlag::IsConditionalBranch, "IsConditionalBranch");
+    checkFlag(IrInstFlag::MayTrap, "MayTrap");
 
     if (flagNames.empty())
     {

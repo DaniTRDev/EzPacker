@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirIndVarStrengthReducePass.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -256,20 +257,52 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
                     continue;
 
                 MirType *ty = mulDst->getMirType();
-                const int64_t accStep = iv.m_step * stride;
+                if (!ty || ty->getKind() != MirTypeKind::Integer)
+                    continue;
+                const size_t bits = ty->getTotalSizeInBits();
+                if (bits == 0 || bits > 64)
+                    continue;
+
+                // Respect target microarchitecture: avoid converting power-of-two strides into extra
+                // loop-carried PHIs when the target has cheap scaled/barrel-shifter addressing or few GPRs.
+                const IMirTargetTransformInfo *tti = m_ctx->getTargetTransformInfo();
+                const uint64_t absStride = stride < 0 ? static_cast<uint64_t>(-(stride + 1)) + 1ULL
+                                                      : static_cast<uint64_t>(stride);
+                const bool isPow2Stride = absStride > 0 && (absStride & (absStride - 1)) == 0;
+                if (isPow2Stride &&
+                    (tti->hasFreeScaledAddressing(stride) || tti->getNumAllocatableGprs() <= 14))
+                {
+                    continue;
+                }
+
+                // Perform modular two's-complement arithmetic (no signed int64_t overflow UB).
+                const uint64_t widthMask = (bits == 64) ? ~uint64_t{ 0 } : ((uint64_t{ 1 } << bits) - 1);
+                const uint64_t accStepU = (static_cast<uint64_t>(iv.m_step) * static_cast<uint64_t>(stride)) & widthMask;
+                int64_t accStepSigned = static_cast<int64_t>(accStepU);
+                if (bits < 64 && (accStepU & (uint64_t{ 1 } << (bits - 1))))
+                {
+                    accStepSigned = static_cast<int64_t>(accStepU | ~widthMask);
+                }
 
                 MirOperand *initAccOp = nullptr;
                 if (iv.m_initOp->getType() == MirOperandType::Integer)
                 {
-                    const int64_t initVal = iv.m_initOp->get<MirInteger>()->getValue().getI64();
-                    initAccOp = ob.buildInt(ty, FlexInt(initVal * stride, ty->getTotalSizeInBits()));
+                    const uint64_t initValU = iv.m_initOp->get<MirInteger>()->getValue().getU64();
+                    const uint64_t initProdU = (initValU * static_cast<uint64_t>(stride)) & widthMask;
+                    initAccOp = ob.buildInt(ty, FlexInt(initProdU, bits));
                 }
                 else
                 {
                     MirRegister *initAccReg = ob.buildVReg(ty, "ivsr_init", inst->getSourceRef());
                     MirInstructionBuilder preIb(m_ctx, preTerm, InsertionType::InsertBefore);
-                    preIb.build(opc, inst->getSourceRef(),
-                                { initAccReg, iv.m_initOp, ob.buildInt(ty, FlexInt(stride, ty->getTotalSizeInBits())) });
+                    MirOperand *strideOp = ob.buildInt(ty, FlexInt(static_cast<uint64_t>(stride) & widthMask, bits));
+                    if (!tti->isLegalImmediate(opc, 2, stride, bits))
+                    {
+                        MirRegister *strideReg = ob.buildVReg(ty, "ivsr_stride", inst->getSourceRef());
+                        preIb.MOV(inst->getSourceRef(), strideReg, strideOp);
+                        strideOp = strideReg;
+                    }
+                    preIb.build(opc, inst->getSourceRef(), { initAccReg, iv.m_initOp, strideOp });
                     initAccOp = initAccReg;
                 }
 
@@ -281,8 +314,17 @@ MirPassResult MirIndVarStrengthReducePass::run(IntrusiveLinkedList<MirFunction>:
                 hdrIb.build(MirInstructionOpCode::PHI, inst->getSourceRef(),
                             { accPhi, initAccOp, ob.buildRef(preheader), accNext, ob.buildRef(latch) });
 
+                MirOperand *stepOp = ob.buildInt(ty, FlexInt(accStepU, bits));
+                if (!tti->isLegalImmediate(MirInstructionOpCode::ADD, 2, accStepSigned, bits))
+                {
+                    MirInstructionBuilder preIb(m_ctx, preTerm, InsertionType::InsertBefore);
+                    MirRegister *stepReg = ob.buildVReg(ty, "ivsr_step", inst->getSourceRef());
+                    preIb.MOV(inst->getSourceRef(), stepReg, stepOp);
+                    stepOp = stepReg;
+                }
+
                 MirInstructionBuilder latchIb(m_ctx, latchTerm, InsertionType::InsertBefore);
-                latchIb.ADD(accNext, accPhi, ob.buildInt(ty, FlexInt(accStep, ty->getTotalSizeInBits())));
+                latchIb.ADD(accNext, accPhi, stepOp);
 
                 MirInstructionBuilder curIb(m_ctx, inst, InsertionType::InsertBefore);
                 curIb.swapOperand(inst, accPhi, 1);

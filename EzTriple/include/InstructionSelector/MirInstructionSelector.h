@@ -1,6 +1,7 @@
 #ifndef EZTRIPLE_MIR_INSTRUCTION_SELECTOR_H
 #define EZTRIPLE_MIR_INSTRUCTION_SELECTOR_H
 
+#include "Instruction/MirInstructionSet.h"
 #include "InstructionSelector/MirAddressingModeMatcher.h"
 #include <list>
 #include <memory>
@@ -44,6 +45,19 @@ class MirInstructionSelector
      * True if the instruction was recognized and successfully transformed.
      */
     virtual bool select(MirBuilderContext *ctx, MirInstruction *inst) = 0;
+
+    /**
+     * Queries whether an integer immediate `value` can be encoded directly in operand slot `operandIndex`
+     * of generic MIR opcode `op` operating at `bitWidth` bits without extra materialization.
+     * Auto-generated from target `.isf` selection patterns by CppInstructionSelectorGenerator.
+     */
+    virtual bool isLegalImmediate(MirInstructionOpCode /*op*/,
+                                  size_t /*operandIndex*/,
+                                  int64_t /*value*/,
+                                  size_t /*bitWidth*/) const
+    {
+        return false;
+    }
 
     /**
      * Runs instruction selection across all blocks in a function.

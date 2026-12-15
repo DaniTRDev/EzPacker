@@ -5,6 +5,7 @@
 #include "Function/MirFunctionStackFrame.h"
 #include "GlobalVar/MirGlobalVar.h"
 #include "Operand/MirOperandBuilder.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Operand/MirOperands.h"
 #include "Operand/MirRegisterReference.h"
 #include "Type/MirType.h"
@@ -114,7 +115,12 @@ MirMemory *MirOperandBuilder::buildMem(MirType *type, MirRegister *base, const F
     }
 
     MirTypeTable *t = m_ctx->getTypeTable();
-    return build<MirMemory>(type, base, build<MirInteger>(t->i64(), displ, nullptr), nullptr, 1, ref);
+    MirType *dispTy = m_ctx->getTargetTransformInfo()->getMemDisplacementType(t);
+    if (!dispTy)
+    {
+        dispTy = t->i64();
+    }
+    return build<MirMemory>(type, base, build<MirInteger>(dispTy, displ, nullptr), nullptr, 1, ref);
 }
 
 /**
@@ -144,7 +150,12 @@ MirMemory *MirOperandBuilder::buildMem(
     }
 
     MirTypeTable *t = m_ctx->getTypeTable();
-    return build<MirMemory>(type, base, build<MirInteger>(t->i64(), displ, nullptr), index, scale, ref);
+    MirType *dispTy = m_ctx->getTargetTransformInfo()->getMemDisplacementType(t);
+    if (!dispTy)
+    {
+        dispTy = t->i64();
+    }
+    return build<MirMemory>(type, base, build<MirInteger>(dispTy, displ, nullptr), index, scale, ref);
 }
 
 /**

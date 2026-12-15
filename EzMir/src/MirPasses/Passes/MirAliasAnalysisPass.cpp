@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirAliasAnalysisPass.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -24,24 +25,58 @@ uint64_t typeSizeBytes(const MirType *type)
     return bits == 0 ? 0 : static_cast<uint64_t>((bits + 7) / 8);
 }
 
-bool addOffsetChecked(int64_t a, int64_t b, int64_t &out)
+bool fitsSignedPtrWidth(int64_t val, size_t ptrBits)
+{
+    if (ptrBits == 0 || ptrBits >= 64)
+        return true;
+    const int64_t minVal = -(int64_t{ 1 } << (ptrBits - 1));
+    const int64_t maxVal = (int64_t{ 1 } << (ptrBits - 1)) - 1;
+    return val >= minVal && val <= maxVal;
+}
+
+int64_t signExtendFlexOffset(const FlexInt &v, size_t ptrBits)
+{
+    size_t bits = v.getBitSize();
+    if (bits == 0 || (ptrBits > 0 && bits > ptrBits))
+    {
+        bits = (ptrBits > 0 && ptrBits <= 64) ? ptrBits : 64;
+    }
+    if (bits >= 64)
+    {
+        return v.getI64();
+    }
+    const uint64_t mask = (uint64_t{ 1 } << bits) - 1;
+    const uint64_t raw = v.getU64() & mask;
+    if (raw & (uint64_t{ 1 } << (bits - 1)))
+    {
+        return static_cast<int64_t>(raw | ~mask);
+    }
+    return static_cast<int64_t>(raw);
+}
+
+bool addOffsetChecked(int64_t a, int64_t b, int64_t &out, size_t ptrBits = 64)
 {
     if ((b > 0 && a > std::numeric_limits<int64_t>::max() - b) ||
         (b < 0 && a < std::numeric_limits<int64_t>::min() - b))
     {
         return false;
     }
-    out = a + b;
+    const int64_t sum = a + b;
+    if (!fitsSignedPtrWidth(sum, ptrBits))
+    {
+        return false;
+    }
+    out = sum;
     return true;
 }
 
-bool subOffsetChecked(int64_t a, int64_t b, int64_t &out)
+bool subOffsetChecked(int64_t a, int64_t b, int64_t &out, size_t ptrBits = 64)
 {
     if (b == std::numeric_limits<int64_t>::min())
     {
         return false;
     }
-    return addOffsetChecked(a, -b, out);
+    return addOffsetChecked(a, -b, out, ptrBits);
 }
 
 } // namespace
@@ -354,8 +389,10 @@ MemoryLocation MirAliasAnalysisPass::traceAddress(const MirFunction *func,
 
         if (loc.m_offsetKnown && mem->getDisplacement())
         {
+            const size_t ptrBits = m_ctx->getTargetTransformInfo()->getPointerBitWidth();
             int64_t newOffset = 0;
-            if (addOffsetChecked(loc.m_offset, mem->getDisplacement()->getValue().getI64(), newOffset))
+            const int64_t disp = signExtendFlexOffset(mem->getDisplacement()->getValue(), ptrBits);
+            if (addOffsetChecked(loc.m_offset, disp, newOffset, ptrBits))
             {
                 loc.m_offset = newOffset;
             }
@@ -422,11 +459,12 @@ MemoryLocation MirAliasAnalysisPass::traceAddress(const MirFunction *func,
                 MemoryLocation loc = traceAddress(func, baseOp, sizeBytes, depth + 1, visitedRegs);
                 if (loc.m_kind != MemoryLocation::BaseKind::Unknown && loc.m_offsetKnown)
                 {
+                    const size_t ptrBits = m_ctx->getTargetTransformInfo()->getPointerBitWidth();
                     int64_t newOffset = 0;
-                    const int64_t delta = immOp->getValue().getI64();
+                    const int64_t delta = signExtendFlexOffset(immOp->getValue(), ptrBits);
                     const bool ok = (opcode == MirInstructionOpCode::ADD)
-                            ? addOffsetChecked(loc.m_offset, delta, newOffset)
-                            : subOffsetChecked(loc.m_offset, delta, newOffset);
+                            ? addOffsetChecked(loc.m_offset, delta, newOffset, ptrBits)
+                            : subOffsetChecked(loc.m_offset, delta, newOffset, ptrBits);
                     if (ok)
                     {
                         loc.m_offset = newOffset;
@@ -462,12 +500,13 @@ AliasResult MirAliasAnalysisPass::alias(const MirFunction *func,
                 return AliasResult::MustAlias;
             }
 
+            const size_t ptrBits = m_ctx->getTargetTransformInfo()->getPointerBitWidth();
             int64_t aEnd = 0;
             int64_t bEnd = 0;
             if (a.m_sizeBytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
                 b.m_sizeBytes <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
-                addOffsetChecked(a.m_offset, static_cast<int64_t>(a.m_sizeBytes), aEnd) &&
-                addOffsetChecked(b.m_offset, static_cast<int64_t>(b.m_sizeBytes), bEnd))
+                addOffsetChecked(a.m_offset, static_cast<int64_t>(a.m_sizeBytes), aEnd, ptrBits) &&
+                addOffsetChecked(b.m_offset, static_cast<int64_t>(b.m_sizeBytes), bEnd, ptrBits))
             {
                 if (aEnd <= b.m_offset || bEnd <= a.m_offset)
                 {

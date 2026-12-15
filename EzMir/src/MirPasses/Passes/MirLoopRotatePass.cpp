@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirLoopRotatePass.h"
+#include "Instruction/MirTargetInstructionDesc.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -18,15 +19,33 @@
 namespace
 {
 
-bool isSafeToDuplicateInHeader(MirInstructionOpCode op)
+bool isSafeToDuplicateInHeader(const MirInstruction *inst)
 {
-    switch (op)
+    if (!inst || inst->isSelected() || inst->getTargetDesc() != nullptr)
+        return false;
+
+    const MirInstructionFlags flags = inst->getFlags();
+    if (flags & (MirInstructionFlags::HasSideEffect | MirInstructionFlags::WritesMemory |
+                 MirInstructionFlags::ReadsMemory | MirInstructionFlags::MayTrap | MirInstructionFlags::IsCall |
+                 MirInstructionFlags::WritesCPUFlags | MirInstructionFlags::IsTerminator |
+                 MirInstructionFlags::IsBranch | MirInstructionFlags::IsReturn))
     {
-        case MirInstructionOpCode::CALL:
-        case MirInstructionOpCode::STORE:
-        case MirInstructionOpCode::VSTORE:
-        case MirInstructionOpCode::LOAD:
-        case MirInstructionOpCode::VLOAD:
+        return false;
+    }
+
+    if (inst->getOperandCount() > 0 && inst->getOperand(0) &&
+        inst->getOperand(0)->getType() == MirOperandType::Register)
+    {
+        const MirRegister *dst = inst->getOperand(0)->get<MirRegister>();
+        if (!dst || !dst->isVirtual())
+            return false;
+        const auto &meta = inst->getMetadata();
+        if (meta.m_operandMeta.m_count > 0 && !(meta.m_operandMeta.m_slots[0].flags & MirOperandFlag::Write))
+            return false;
+    }
+
+    switch (inst->getOpCode())
+    {
         case MirInstructionOpCode::ALLOC:
         case MirInstructionOpCode::DALLOC:
         case MirInstructionOpCode::SYSCALL:
@@ -60,17 +79,53 @@ MirBlock *resolveBlockRef(MirOperand *op, MirBuilderContext *ctx)
 }
 
 MirOperand *remapOperand(MirOperand *op,
+                         MirOperandBuilder &ob,
                          const std::unordered_map<MirId, MirOperand *> &valMap)
 {
     if (!op)
         return nullptr;
     if (op->getType() == MirOperandType::Register)
     {
-        if (auto *reg = op->get<MirRegister>())
+        if (auto *reg = op->get<MirRegister>(); reg && reg->isVirtual())
         {
             if (auto it = valMap.find(reg->getRef().getId()); it != valMap.end())
             {
                 return it->second;
+            }
+        }
+    }
+    else if (op->getType() == MirOperandType::Memory)
+    {
+        if (auto *mem = op->get<MirMemory>())
+        {
+            MirRegister *base = mem->getBase();
+            MirRegister *index = mem->getIndex();
+            MirRegister *newBase = base;
+            MirRegister *newIndex = index;
+            if (base && base->isVirtual())
+            {
+                if (auto it = valMap.find(base->getRef().getId());
+                    it != valMap.end() && it->second && it->second->getType() == MirOperandType::Register)
+                {
+                    newBase = it->second->get<MirRegister>();
+                }
+            }
+            if (index && index->isVirtual())
+            {
+                if (auto it = valMap.find(index->getRef().getId());
+                    it != valMap.end() && it->second && it->second->getType() == MirOperandType::Register)
+                {
+                    newIndex = it->second->get<MirRegister>();
+                }
+            }
+            if (newBase != base || newIndex != index)
+            {
+                return ob.buildMem(op->getMirType(),
+                                   newBase,
+                                   mem->getDisplacement(),
+                                   newIndex,
+                                   mem->getScale(),
+                                   op->getSourceRef());
             }
         }
     }
@@ -98,7 +153,8 @@ bool cloneHeaderConditionInto(MirBuilderContext *ctx,
         for (size_t i = 0; i < nOps; ++i)
         {
             MirOperand *op = srcInst->getOperand(i);
-            if (i == 0 && op && op->getType() == MirOperandType::Register)
+            if (i == 0 && op && op->getType() == MirOperandType::Register &&
+                op->get<MirRegister>()->isVirtual())
             {
                 MirRegister *oldDst = op->get<MirRegister>();
                 MirRegister *newDst = ob.buildVReg(oldDst->getMirType(), "rot", srcInst->getSourceRef());
@@ -107,13 +163,13 @@ bool cloneHeaderConditionInto(MirBuilderContext *ctx,
             }
             else
             {
-                newOps.push_back(remapOperand(op, localMap));
+                newOps.push_back(remapOperand(op, ob, localMap));
             }
         }
         ib.build(srcInst->getOpCode(), srcInst->getSourceRef(), newOps);
     }
 
-    MirOperand *newCond = remapOperand(origCondOp, localMap);
+    MirOperand *newCond = remapOperand(origCondOp, ob, localMap);
     std::vector<MirOperand *> brOps = { newCond, ob.buildRef(trueTarget), ob.buildRef(falseTarget) };
     ib.build(MirInstructionOpCode::BR_COND, termInst->getSourceRef(), brOps);
     termInst->eraseFromOwner();
@@ -296,7 +352,7 @@ MirPassResult MirLoopRotatePass::run(IntrusiveLinkedList<MirFunction>::const_ite
             }
             else
             {
-                if (!isSafeToDuplicateInHeader(inst->getOpCode()))
+                if (!isSafeToDuplicateInHeader(inst))
                 {
                     unsafeHeader = true;
                     break;

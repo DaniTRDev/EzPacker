@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirMem2RegPass.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -10,6 +11,7 @@
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
 #include "Type/MirType.h"
+#include "Type/MirTypeTable.h"
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,9 +25,13 @@ bool isScalarPromotableType(const MirType *type)
     if (!type)
         return false;
     const MirTypeKind kind = type->getKind();
+    if (kind == MirTypeKind::Pointer)
+        return true;
     if (kind != MirTypeKind::Integer && kind != MirTypeKind::FloatingPoint)
         return false;
     const size_t bits = type->getTotalSizeInBits();
+    if (kind == MirTypeKind::Integer)
+        return bits == 8 || bits == 16 || bits == 32 || bits == 64;
     return bits == 32 || bits == 64;
 }
 
@@ -73,12 +79,7 @@ MirPassResult MirMem2RegPass::run(IntrusiveLinkedList<MirFunction>::const_iterat
         }
     }
 
-    if (candidateTypes.empty())
-    {
-        return { .m_modifiedMir = false, .m_executed = true, .m_succeeded = true };
-    }
-
-    // 2. Build transitive single-definition alias map: vregId -> stackObjId for MOV/MOV_ADDR chains.
+    // 2. Count virtual register definitions and collect single-def ALLOC instructions.
     std::unordered_map<MirId, size_t> vregDefCount;
     for (const MirBlock *block : func->getBlocks())
     {
@@ -103,8 +104,48 @@ MirPassResult MirMem2RegPass::run(IntrusiveLinkedList<MirFunction>::const_iterat
         }
     }
 
+    constexpr MirId kAllocIdFlag = (MirId{ 1 } << (sizeof(MirId) * 8 - 2));
     std::unordered_map<MirId, MirId> aliasToStack;
     std::unordered_map<MirId, MirInstruction *> aliasDefInst;
+    for (MirBlock *block : func->getBlocks())
+    {
+        if (!block)
+            continue;
+        for (MirInstruction *inst : block->getInstructions())
+        {
+            if (!inst || inst->isErased())
+                continue;
+            if (inst->getOpCode() == MirInstructionOpCode::ALLOC && inst->getOperandCount() == 1)
+            {
+                const MirOperand *dstOp = inst->getOperand(0);
+                if (!dstOp || !dstOp->isOfType<MirRegister>())
+                    continue;
+                const MirRegister *dstReg = dstOp->get<MirRegister>();
+                if (!dstReg || !dstReg->isVirtual())
+                    continue;
+                const MirId dstId = dstReg->getRegId();
+                if (vregDefCount[dstId] != 1)
+                    continue;
+                const MirType *ptrTy = dstReg->getMirType();
+                if (!ptrTy || ptrTy->getKind() != MirTypeKind::Pointer)
+                    continue;
+                const MirType *elemTy = ptrTy->getPointedType();
+                if (!isScalarPromotableType(elemTy))
+                    continue;
+                const MirId allocKey = dstId | kAllocIdFlag;
+                candidateTypes.emplace(allocKey, elemTy);
+                aliasToStack[dstId] = allocKey;
+                aliasDefInst[dstId] = inst;
+            }
+        }
+    }
+
+    if (candidateTypes.empty())
+    {
+        return { .m_modifiedMir = false, .m_executed = true, .m_succeeded = true };
+    }
+
+    // 2b. Build transitive single-definition alias map: vregId -> stackObjId for MOV/MOV_ADDR chains.
     bool aliasChanged = true;
     while (aliasChanged)
     {
@@ -266,6 +307,14 @@ MirPassResult MirMem2RegPass::run(IntrusiveLinkedList<MirFunction>::const_iterat
                         escaped.insert(sId);
                     }
                 }
+                else if (opc == MirInstructionOpCode::ALLOC && i == 0 && nOps == 1 && op->isOfType<MirRegister>())
+                {
+                    auto itDef = aliasDefInst.find(op->get<MirRegister>()->getRegId());
+                    if (itDef == aliasDefInst.end() || itDef->second != inst)
+                    {
+                        escaped.insert(sId);
+                    }
+                }
                 else
                 {
                     escaped.insert(sId);
@@ -335,9 +384,27 @@ MirPassResult MirMem2RegPass::run(IntrusiveLinkedList<MirFunction>::const_iterat
                 promotedRegs[sId] = m2r;
                 if (entryBlock && (storedInEntry.count(sId) == 0 || loadedBeforeStoreInEntry.count(sId) > 0))
                 {
-                    MirOperand *zeroOp = (ty->getKind() == MirTypeKind::FloatingPoint)
-                                                 ? static_cast<MirOperand *>(ob.buildFloat(const_cast<MirType *>(ty), FlexFloat(0.0)))
-                                                 : static_cast<MirOperand *>(ob.buildInt(const_cast<MirType *>(ty), FlexInt(0)));
+                    MirOperand *zeroOp = nullptr;
+                    if (ty->getKind() == MirTypeKind::FloatingPoint)
+                    {
+                        zeroOp = ob.buildFloat(const_cast<MirType *>(ty), FlexFloat(0.0));
+                    }
+                    else if (ty->getKind() == MirTypeKind::Pointer)
+                    {
+                        const size_t ptrBits = ty->getTotalSizeInBits() > 0
+                                                       ? ty->getTotalSizeInBits()
+                                                       : m_ctx->getTargetTransformInfo()->getPointerBitWidth();
+                        MirType *intPtrTy = m_ctx->getTypeTable()->getIntegerTypeBySize(ptrBits);
+                        if (!intPtrTy)
+                        {
+                            intPtrTy = m_ctx->getTypeTable()->i64();
+                        }
+                        zeroOp = ob.buildInt(intPtrTy, FlexInt(uint64_t{ 0 }, intPtrTy->getTotalSizeInBits()));
+                    }
+                    else
+                    {
+                        zeroOp = ob.buildInt(const_cast<MirType *>(ty), FlexInt(uint64_t{ 0 }, ty->getTotalSizeInBits()));
+                    }
                     MirInstruction *firstInst = entryBlock->getInstructions().empty()
                                                         ? nullptr
                                                         : entryBlock->getInstructions().front();

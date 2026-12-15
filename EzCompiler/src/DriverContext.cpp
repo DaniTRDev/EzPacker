@@ -81,6 +81,12 @@ bool DriverContext::initialize()
         m_builderCtx->setDefaultCallingConvention(m_resolved.m_callingConv);
     }
 
+    // Wire the DSL-generated target transform info (from .tdesc, LegalizerInfo, and ISel) into EzMir.
+    if (const IMirTargetTransformInfo *tti = m_resolved.m_targetDesc->getTargetTransformInfo())
+    {
+        m_builderCtx->setTargetTransformInfo(tti);
+    }
+
     return true;
 }
 
