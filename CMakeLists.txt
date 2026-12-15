@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.27)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+    message(FATAL_ERROR "In-source CMake builds are not allowed (clobbers the source tree). Use an out-of-source build directory such as: cmake -B build")
+endif()
 project(EzPacker)
 
 set(CMAKE_CXX_STANDARD 20)
