@@ -235,7 +235,10 @@ struct DebugCompileUnit
         AArch64  ///< 64-bit ARM (AArch64) architecture.
     };
 
-    std::string producer{ "EzPacker ezc 1.0.0" };   ///< Producer identification string.
+#ifndef EZPACKER_VERSION_STRING
+#define EZPACKER_VERSION_STRING "1.0.0-rc.1"
+#endif
+    std::string producer{ "EzPacker ezc " EZPACKER_VERSION_STRING };   ///< Producer identification string.
     DebugLanguage language{ DebugLanguage::C11 };   ///< Primary source language.
     DebugLevel level{ DebugLevel::Full };           ///< Debug emission level.
     std::string compDir;                            ///< Compilation working directory.

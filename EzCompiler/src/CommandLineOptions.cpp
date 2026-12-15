@@ -8,7 +8,10 @@ namespace EzCompiler
 
 void CommandLineParser::setupArguments()
 {
-    m_program = std::make_unique<argparse::ArgumentParser>("ezc", "1.0.0", argparse::default_arguments::help);
+#ifndef EZPACKER_VERSION_STRING
+#define EZPACKER_VERSION_STRING "1.0.0-rc.1"
+#endif
+    m_program = std::make_unique<argparse::ArgumentParser>("ezc", EZPACKER_VERSION_STRING, argparse::default_arguments::help);
     m_program->add_description("EzPacker Ahead-Of-Time Compiler Driver");
 
     m_program->add_argument("input")
@@ -527,7 +530,7 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
 
 void CommandLineParser::printVersion() const
 {
-    std::cout << "ezc (EzPacker Compiler Suite) 1.0.0\n";
+    std::cout << "ezc (EzPacker Compiler Suite) " << EZPACKER_VERSION_STRING << "\n";
     std::cout << "Copyright (C) 2026 DaniTRDev / EzPacker Project\n";
 }
 
