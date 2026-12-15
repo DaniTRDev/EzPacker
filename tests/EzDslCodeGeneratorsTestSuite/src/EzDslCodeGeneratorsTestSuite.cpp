@@ -13,6 +13,11 @@
 #include <format>
 #include <fstream>
 #include <sstream>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 // Retrieves the active diagnostic collector.
 DiagnosticCollector *EzDslCodeGeneratorsTestSuite::getDiagCollector() { return m_diagnosticCollector; }
@@ -140,7 +145,12 @@ void EzDslCodeGeneratorsTestSuiteAsGtest::SetUp()
 {
     Test::SetUp();
     EzDslCodeGeneratorsTestSuite::create();
-    m_testTempDir = std::filesystem::temp_directory_path() / std::format("ezdsl_codegen_test_{}", ++s_testCounter);
+#ifdef _WIN32
+    const auto pid = static_cast<unsigned long long>(_getpid());
+#else
+    const auto pid = static_cast<unsigned long long>(getpid());
+#endif
+    m_testTempDir = std::filesystem::temp_directory_path() / std::format("ezdsl_codegen_test_{}_{}", pid, ++s_testCounter);
     std::filesystem::create_directories(m_testTempDir);
 }
 

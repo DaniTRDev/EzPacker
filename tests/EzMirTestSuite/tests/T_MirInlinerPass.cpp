@@ -77,8 +77,8 @@ TEST_F(MirInlinerPassTest, RejectsSelfRecursionAndWeakAndVariadic)
     MirFunctionBuilder fb(ctx);
     MirOperandBuilder ob(ctx);
 
-    // self-recursive
-    MirFunction *rec = fb.build(voidTy, {}, "rec", MirLinkage::Internal);
+    // self-recursive (External so dead-internal-function elimination does not strip it)
+    MirFunction *rec = fb.build(voidTy, {}, "rec", MirLinkage::External);
     {
         MirInstructionBuilder ib(ctx, rec->getEntryPoint(), InsertionType::Append);
         std::vector<MirOperand *> ops = { ob.buildRef(rec) };

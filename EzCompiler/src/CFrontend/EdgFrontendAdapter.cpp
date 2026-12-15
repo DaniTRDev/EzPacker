@@ -2,6 +2,7 @@
 #include "CFrontend/EdgFunctionLowerer.h"
 #include "CFrontend/EdgTypeMapper.h"
 #include "Builder/MirBuilderContext.h"
+#include "Debug/MirDebugMetadata.h"
 #include "Diagnostics/DiagnosticCollector.h"
 #include "DriverContext.h"
 #include "Function/MirFunction.h"
@@ -15,6 +16,8 @@
 // EDG headers (isolated to this .cpp)
 #include "fe_common.h"
 
+#include <filesystem>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -163,6 +166,12 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
 
         std::pmr::vector<MirRegister *> paramRegs(outMirCtx.getGlobalAllocator());
         MirOperandBuilder ob(&outMirCtx);
+        if (retTy && retTy->isStruct() && ((retTy->getTotalSizeInBits() + 7) / 8) > 8)
+        {
+            MirType *sretPtrTy = outMirCtx.getTypeTable()->getPtr(retTy);
+            paramRegs.push_back(ob.buildVReg(sretPtrTy, "__sret"));
+            retTy = sretPtrTy;
+        }
         if (rTy && rTy->kind == tk_routine && rTy->variant.routine.extra_info)
         {
             for (a_param_type_ptr p = rTy->variant.routine.extra_info->param_type_list; p != nullptr; p = p->next)
@@ -245,7 +254,224 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
         }
     }
 
-    // 3. Lower routine bodies.
+    // 3. Lower routine bodies (and collect debug metadata when requested).
+    const bool emitDebug = ctx.getOptions().emitDebugInfo();
+    MirDebugMetadata *debugMeta = emitDebug ? outMirCtx.getOrCreateDebugMetadata() : nullptr;
+    uint32_t defaultFileId = 0;
+    std::unordered_map<const a_type *, uint64_t> debugTypeCache;
+    uint64_t nextDebugTypeId = 1;
+
+    if (debugMeta)
+    {
+        debugMeta->compileUnit.language = EzCore::Debug::DebugLanguage::C11;
+        debugMeta->compileUnit.level = ctx.getOptions().debugLevel;
+        std::error_code cwdEc;
+        debugMeta->compileUnit.compDir = std::filesystem::current_path(cwdEc).string();
+        debugMeta->compileUnit.mainFile = ctx.getOptions().inputFilePath;
+        if (ctx.getOptions().target.isRiscV())
+        {
+            debugMeta->compileUnit.arch = EzCore::Debug::DebugCompileUnit::TargetArch::RiscV64;
+        }
+        else if (ctx.getOptions().target.isAArch64())
+        {
+            debugMeta->compileUnit.arch = EzCore::Debug::DebugCompileUnit::TargetArch::AArch64;
+        }
+        else
+        {
+            debugMeta->compileUnit.arch = EzCore::Debug::DebugCompileUnit::TargetArch::X86_64;
+        }
+        debugMeta->compileUnit.pointerSize = 8;
+        debugMeta->compileUnit.isLittleEndian = true;
+        if (!debugMeta->compileUnit.mainFile.empty())
+        {
+            defaultFileId = debugMeta->compileUnit.addOrGetFile(debugMeta->compileUnit.mainFile);
+        }
+    }
+
+    auto debugLocFromEdgPos = [&](const a_source_position &pos) -> EzCore::Debug::DebugSourceLoc {
+        EzCore::Debug::DebugSourceLoc loc;
+        loc.fileId = defaultFileId;
+        loc.line = 1;
+        loc.column = pos.column > 0 ? static_cast<uint32_t>(pos.column) : 1;
+        if (debugMeta && pos.seq != 0)
+        {
+            a_line_number lineNum = 0;
+            a_boolean atEof = FALSE;
+            if (a_source_file_ptr sf = source_file_for_seq(pos.seq, &lineNum, &atEof, FALSE))
+            {
+                const char *fname = sf->full_name;
+                if (fname && fname[0] != '\0')
+                {
+                    loc.fileId = debugMeta->compileUnit.addOrGetFile(fname);
+                }
+                if (lineNum > 0)
+                {
+                    loc.line = static_cast<uint32_t>(lineNum);
+                }
+            }
+        }
+        return loc;
+    };
+
+    std::function<uint64_t(const a_type *)> registerEdgType = [&](const a_type *rawTy) -> uint64_t {
+        if (!debugMeta || !rawTy)
+        {
+            return 0;
+        }
+        const a_type *ty = skip_typerefs(const_cast<a_type *>(rawTy));
+        if (!ty || ty->kind == tk_void)
+        {
+            return 0;
+        }
+        if (auto it = debugTypeCache.find(ty); it != debugTypeCache.end())
+        {
+            return it->second;
+        }
+        const uint64_t typeId = nextDebugTypeId++;
+        debugTypeCache[ty] = typeId;
+
+        EzCore::Debug::DebugType dt;
+        dt.typeId = typeId;
+        dt.sizeInBytes = static_cast<uint64_t>(ty->size);
+        dt.alignment = ty->alignment > 0 ? static_cast<uint32_t>(ty->alignment) : 1;
+        dt.declLoc = debugLocFromEdgPos(ty->source_corresp.decl_position);
+        if (ty->source_corresp.name && ty->source_corresp.name[0] != '\0')
+        {
+            dt.name = ty->source_corresp.name;
+        }
+
+        switch (ty->kind)
+        {
+            case tk_integer:
+            {
+                const bool isBool = (ty->variant.integer.bool_type != FALSE);
+                const bool isSigned = (int_kind_is_signed[ty->variant.integer.int_kind] != FALSE);
+                if (isBool)
+                {
+                    dt.kind = EzCore::RttiTypeKind::Boolean;
+                    dt.encoding = EzCore::Debug::DebugBaseEncoding::Boolean;
+                    if (dt.name.empty()) dt.name = "_Bool";
+                }
+                else if (isSigned)
+                {
+                    dt.kind = EzCore::RttiTypeKind::SignedInt;
+                    dt.encoding = (dt.sizeInBytes == 1) ? EzCore::Debug::DebugBaseEncoding::SignedChar
+                                                        : EzCore::Debug::DebugBaseEncoding::Signed;
+                    if (dt.name.empty())
+                    {
+                        dt.name = (dt.sizeInBytes == 1) ? "char"
+                                  : (dt.sizeInBytes == 2) ? "short"
+                                  : (dt.sizeInBytes == 4) ? "int"
+                                                          : "long";
+                    }
+                }
+                else
+                {
+                    dt.kind = EzCore::RttiTypeKind::UnsignedInt;
+                    dt.encoding = (dt.sizeInBytes == 1) ? EzCore::Debug::DebugBaseEncoding::UnsignedChar
+                                                        : EzCore::Debug::DebugBaseEncoding::Unsigned;
+                    if (dt.name.empty())
+                    {
+                        dt.name = (dt.sizeInBytes == 1) ? "unsigned char"
+                                  : (dt.sizeInBytes == 2) ? "unsigned short"
+                                  : (dt.sizeInBytes == 4) ? "unsigned int"
+                                                          : "unsigned long";
+                    }
+                }
+                break;
+            }
+            case tk_float:
+                dt.kind = EzCore::RttiTypeKind::Float;
+                dt.encoding = EzCore::Debug::DebugBaseEncoding::Float;
+                if (dt.name.empty())
+                {
+                    dt.name = (dt.sizeInBytes == 4) ? "float" : "double";
+                }
+                break;
+            case tk_pointer:
+                dt.kind = EzCore::RttiTypeKind::Pointer;
+                if (dt.sizeInBytes == 0) dt.sizeInBytes = 8;
+                dt.referencedTypeId = registerEdgType(ty->variant.pointer.type);
+                break;
+            case tk_array:
+                dt.kind = EzCore::RttiTypeKind::Array;
+                dt.referencedTypeId = registerEdgType(ty->variant.array.element_type);
+                if (!ty->variant.array.is_vla)
+                {
+                    dt.arrayLength = static_cast<uint64_t>(ty->variant.array.variant.number_of_elements);
+                }
+                break;
+            case tk_struct:
+            case tk_union:
+                dt.kind = (ty->kind == tk_union) ? EzCore::RttiTypeKind::Union : EzCore::RttiTypeKind::Struct;
+                for (a_field_ptr f = ty->variant.class_struct_union.field_list; f != nullptr; f = f->next)
+                {
+                    EzCore::Debug::DebugMember m;
+                    m.name = (f->source_corresp.name && f->source_corresp.name[0] != '\0')
+                                     ? std::string(f->source_corresp.name)
+                                     : std::string("field");
+                    m.typeId = registerEdgType(f->type);
+                    m.byteOffset = static_cast<uint32_t>(f->offset);
+                    if (f->is_bit_field)
+                    {
+                        m.isBitfield = true;
+                        m.bitWidth = static_cast<uint16_t>(f->bit_size);
+                        m.bitOffset = static_cast<uint16_t>(f->offset_bit_remainder);
+                    }
+                    dt.members.push_back(std::move(m));
+                }
+                break;
+            case tk_routine:
+                dt.kind = EzCore::RttiTypeKind::Function;
+                dt.returnTypeId = registerEdgType(ty->variant.routine.return_type);
+                if (ty->variant.routine.extra_info)
+                {
+                    for (a_param_type_ptr p = ty->variant.routine.extra_info->param_type_list; p != nullptr; p = p->next)
+                    {
+                        dt.paramTypeIds.push_back(registerEdgType(p->type));
+                    }
+                }
+                break;
+            default:
+                dt.kind = EzCore::RttiTypeKind::Unknown;
+                break;
+        }
+        debugMeta->compileUnit.addType(std::move(dt));
+        return typeId;
+    };
+
+    if (debugMeta)
+    {
+        // Register primary-scope named types and global variables.
+        for (a_type_ptr t = primaryScope->types; t != nullptr; t = t->next)
+        {
+            if (t->kind == tk_struct || t->kind == tk_union)
+            {
+                registerEdgType(t);
+            }
+        }
+        for (a_variable_ptr v = primaryScope->variables; v != nullptr; v = v->next)
+        {
+            if (v->storage_class == sc_typedef || v->storage_class == sc_extern)
+            {
+                continue;
+            }
+            auto git = globalVars.find(v);
+            if (git == globalVars.end() || !git->second)
+            {
+                continue;
+            }
+            MirDebugGlobalBinding gb;
+            gb.gvarId = git->second->getId();
+            gb.name = std::string(git->second->getName());
+            gb.typeId = registerEdgType(v->type);
+            gb.declLoc = debugLocFromEdgPos(v->source_corresp.decl_position);
+            gb.isExternal = (v->storage_class != sc_static);
+            gb.isConstant = git->second->isConstant();
+            debugMeta->globalBindings.push_back(std::move(gb));
+        }
+    }
+
     for (a_routine_ptr r = primaryScope->routines; r != nullptr; r = r->next)
     {
         if (!r->defined || r->memory_region == NULL_region_number ||
@@ -268,6 +494,89 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
         if (!lowerer.lower())
         {
             return false;
+        }
+
+        if (debugMeta)
+        {
+            MirFunction *mf = it->second;
+            MirDebugFuncBinding fb;
+            fb.funcId = mf->getId();
+            fb.name = std::string(mf->getName());
+            a_type_ptr rTy = skip_typerefs(r->type);
+            fb.returnTypeId = (rTy && rTy->kind == tk_routine)
+                                      ? registerEdgType(rTy->variant.routine.return_type)
+                                      : 0;
+            fb.declLoc = debugLocFromEdgPos(r->source_corresp.decl_position);
+            fb.isExternal = (mf->getLinkage() != MirLinkage::Internal);
+            debugMeta->funcBindings.push_back(fb);
+
+            // Bind formal parameters.
+            uint32_t paramIdx = 0;
+            auto paramRegIt = mf->getParameters().begin();
+            if (rTy && rTy->kind == tk_routine)
+            {
+                MirType *origRetTy = typeMapper.mapType(rTy->variant.routine.return_type);
+                if (origRetTy && origRetTy->isStruct() && ((origRetTy->getTotalSizeInBits() + 7) / 8) > 8 &&
+                    paramRegIt != mf->getParameters().end())
+                {
+                    ++paramRegIt;
+                }
+            }
+            for (a_variable_ptr p = fnScope->variant.routine.parameters; p != nullptr; p = p->next)
+            {
+                MirDebugVarBinding vb;
+                vb.funcName = fb.name;
+                vb.varName = (p->source_corresp.name && p->source_corresp.name[0] != '\0')
+                                     ? std::string(p->source_corresp.name)
+                                     : ("arg" + std::to_string(paramIdx));
+                vb.typeId = registerEdgType(p->type);
+                vb.isParameter = true;
+                vb.paramIndex = paramIdx;
+                vb.declLoc = debugLocFromEdgPos(p->source_corresp.decl_position);
+                if (paramRegIt != mf->getParameters().end() && *paramRegIt)
+                {
+                    vb.vregId = (*paramRegIt)->getRef().getId();
+                    ++paramRegIt;
+                }
+                else if (auto *reg = dynamic_cast<MirRegister *>(lowerer.getLocalOperand(p)))
+                {
+                    vb.vregId = reg->getRef().getId();
+                }
+                debugMeta->varBindings.push_back(std::move(vb));
+                ++paramIdx;
+            }
+
+            // Recursively bind local variables across lexical scopes.
+            std::function<void(a_scope_ptr)> collectScopeVars = [&](a_scope_ptr sc) {
+                if (!sc) return;
+                for (a_variable_ptr v = sc->variables; v != nullptr; v = v->next)
+                {
+                    if (v->storage_class == sc_typedef || v->storage_class == sc_extern || v->storage_class == sc_static)
+                    {
+                        continue;
+                    }
+                    if (!v->source_corresp.name || v->source_corresp.name[0] == '\0')
+                    {
+                        continue;
+                    }
+                    MirDebugVarBinding vb;
+                    vb.funcName = fb.name;
+                    vb.varName = v->source_corresp.name;
+                    vb.typeId = registerEdgType(v->type);
+                    vb.isParameter = false;
+                    vb.declLoc = debugLocFromEdgPos(v->source_corresp.decl_position);
+                    if (auto *reg = dynamic_cast<MirRegister *>(lowerer.getLocalOperand(v)))
+                    {
+                        vb.vregId = reg->getRef().getId();
+                    }
+                    debugMeta->varBindings.push_back(std::move(vb));
+                }
+                for (a_scope_ptr child = sc->scopes; child != nullptr; child = child->next)
+                {
+                    collectScopeVars(child);
+                }
+            };
+            collectScopeVars(fnScope);
         }
     }
 
@@ -451,6 +760,17 @@ void serializeEdgStaticConstant(
             if (targetBytes > (buf.size() - startSize))
             {
                 buf.insert(buf.end(), targetBytes - (buf.size() - startSize), 0);
+            }
+            break;
+        }
+        case ck_init_repeat:
+        {
+            a_constant_ptr rep = c->variant.init_repeat.constant;
+            const size_t count = static_cast<size_t>(c->variant.init_repeat.count);
+            MirType *repTy = (rep && rep->type) ? typeMapper.mapType(rep->type) : expectedTy;
+            for (size_t i = 0; i < count; ++i)
+            {
+                serializeEdgStaticConstant(outMirCtx, typeMapper, globalVars, functions, rep, repTy, buf, targetGv);
             }
             break;
         }

@@ -71,11 +71,12 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass", "--- Starting SSA Construction for function ---");
 
     m_hasMultiDef = false;
+    m_hasUndefUse = false;
     buildVirtualRegDefPlaces(func);
 
-    // Fast-path: if every virtual register has at most 1 definition instruction/param, the function
-    // is already in SSA form (no PHI nodes needed and no variable renaming needed).
-    if (!m_hasMultiDef)
+    // Fast-path: if every virtual register has at most 1 definition instruction/param and no
+    // undefined register reads exist, the function is already in SSA form.
+    if (!m_hasMultiDef && !m_hasUndefUse)
     {
         m_resc = prevResc;
         return { .m_modifiedMir = false, .m_executed = true, .m_succeeded = true };
@@ -274,6 +275,15 @@ void NonSsaToSsaPass::buildVirtualRegDefPlaces(MirFunction *func)
                     }
                 }
             }
+        }
+    }
+
+    for (MirId regId : nonLocalRegs)
+    {
+        if (!seenDefs.contains(regId))
+        {
+            m_hasUndefUse = true;
+            break;
         }
     }
 }

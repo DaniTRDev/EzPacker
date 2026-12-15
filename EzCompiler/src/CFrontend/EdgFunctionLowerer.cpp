@@ -165,24 +165,30 @@ MirOperand *emitBinary(MirBuilderContext &ctx, MirBlock *blk, MirInstructionOpCo
                 MirInstructionBuilder(&ctx, blk, InsertionType::Append).build(MirInstructionOpCode::MOV, nullptr, { tmp, bReg });
                 bReg = tmp;
             }
-            MirOperand *conv = ob2.buildVReg(targetIntTy, "conv");
-            MirInstructionOpCode cop = (bTy->getTotalSizeInBits() < targetIntTy->getTotalSizeInBits())
-                                               ? MirInstructionOpCode::ZEXT
-                                               : MirInstructionOpCode::TRUNC;
-            MirInstructionBuilder(&ctx, blk, InsertionType::Append).build(cop, nullptr, { conv, bReg });
-            safeB = conv;
+            if (bTy->getTotalSizeInBits() != targetIntTy->getTotalSizeInBits())
+            {
+                MirOperand *conv = ob2.buildVReg(targetIntTy, "conv");
+                MirInstructionOpCode cop = (bTy->getTotalSizeInBits() < targetIntTy->getTotalSizeInBits())
+                                                   ? MirInstructionOpCode::ZEXT
+                                                   : MirInstructionOpCode::TRUNC;
+                MirInstructionBuilder(&ctx, blk, InsertionType::Append).build(cop, nullptr, { conv, bReg });
+                safeB = conv;
+            }
         }
         else if (isIntTy(ctx.getTypeTable(), safeA->getMirType()))
         {
             MirType *targetIntTy = ctx.getTypeTable()->i64();
             MirType *aTy = safeA->getMirType();
-            MirOperandBuilder ob2(&ctx);
-            MirOperand *conv = ob2.buildVReg(targetIntTy, "conv_a");
-            MirInstructionOpCode cop = (aTy->getTotalSizeInBits() < targetIntTy->getTotalSizeInBits())
-                                               ? MirInstructionOpCode::ZEXT
-                                               : MirInstructionOpCode::TRUNC;
-            MirInstructionBuilder(&ctx, blk, InsertionType::Append).build(cop, nullptr, { conv, safeA });
-            safeA = conv;
+            if (aTy->getTotalSizeInBits() != targetIntTy->getTotalSizeInBits())
+            {
+                MirOperandBuilder ob2(&ctx);
+                MirOperand *conv = ob2.buildVReg(targetIntTy, "conv_a");
+                MirInstructionOpCode cop = (aTy->getTotalSizeInBits() < targetIntTy->getTotalSizeInBits())
+                                                   ? MirInstructionOpCode::ZEXT
+                                                   : MirInstructionOpCode::TRUNC;
+                MirInstructionBuilder(&ctx, blk, InsertionType::Append).build(cop, nullptr, { conv, safeA });
+                safeA = conv;
+            }
         }
     }
     if (dynamic_cast<MirRegister *>(safeB) == nullptr)
@@ -822,6 +828,17 @@ bool EdgFunctionLowerer::lower()
     if (m_bodyScope->variant.routine.ptr == m_routine)
     {
         auto paramIt = m_mirFunc->getParameters().begin();
+        if (rty && rty->kind == tk_routine)
+        {
+            MirType *origRetTy = m_typeMapper.mapType(rty->variant.routine.return_type);
+            if (origRetTy && origRetTy->isStruct() && ((origRetTy->getTotalSizeInBits() + 7) / 8) > 8 &&
+                paramIt != m_mirFunc->getParameters().end())
+            {
+                m_sretParam = *paramIt;
+                m_sretSizeBytes = (origRetTy->getTotalSizeInBits() + 7) / 8;
+                ++paramIt;
+            }
+        }
         for (a_variable_ptr v = m_bodyScope->variant.routine.parameters; v != nullptr; v = v->next)
         {
             MirOperand *slot = getOrCreateLocalAlloca(v);
@@ -1090,6 +1107,19 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
         {
             MirType *retTy = m_mirFunc->getReturnType();
             MirOperand *retVal = stmt->expr ? lowerExpr(stmt->expr) : nullptr;
+            if (m_sretParam && m_sretSizeBytes > 0)
+            {
+                if (retVal)
+                {
+                    emitMemCopy(m_mirCtx, m_currentBlock, m_sretParam, retVal, m_sretSizeBytes);
+                }
+                else
+                {
+                    emitMemZero(m_mirCtx, m_currentBlock, m_sretParam, m_sretSizeBytes);
+                }
+                emitRet(m_mirCtx, m_currentBlock, m_sretParam);
+                break;
+            }
             if (retTy && retTy != m_mirCtx.getTypeTable()->_void())
             {
                 if (!retVal)
@@ -1323,6 +1353,7 @@ void EdgFunctionLowerer::lowerDynamicInit(const a_dynamic_init *init)
                     m_mirCtx.appendGlobalVar(gv);
                     MirOperand *ref = MirOperandBuilder(&m_mirCtx).buildRef(gv, 0);
                     emitMemCopy(m_mirCtx, m_currentBlock, slot, ref, numBytes);
+                    patchLocalConstantAddresses(c, slot, 0);
                 }
             }
         }
@@ -1347,6 +1378,92 @@ void EdgFunctionLowerer::lowerDynamicInit(const a_dynamic_init *init)
             MirOperand *zero = makeZero(m_mirCtx, varTy);
             emitStore(m_mirCtx, m_currentBlock, slot, zero);
         }
+    }
+}
+
+void EdgFunctionLowerer::patchLocalConstantAddresses(const a_constant *c, MirOperand *basePtr, size_t baseOffset)
+{
+    if (!c || !basePtr)
+    {
+        return;
+    }
+    auto *tt = m_mirCtx.getTypeTable();
+    MirOperandBuilder ob(&m_mirCtx);
+    switch (c->kind)
+    {
+        case ck_address:
+        {
+            if (c->variant.address.kind == abk_variable && c->variant.address.variant.variable)
+            {
+                a_variable_ptr v = c->variant.address.variant.variable;
+                if (m_globalVars.find(v) == m_globalVars.end())
+                {
+                    MirOperand *localAddr = getOrCreateLocalAlloca(v);
+                    if (localAddr)
+                    {
+                        if (c->variant.address.offset != 0)
+                        {
+                            MirOperand *addendOp = ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(c->variant.address.offset), 64));
+                            localAddr = emitBinary(m_mirCtx, m_currentBlock, MirInstructionOpCode::ADD, localAddr->getMirType(), localAddr, addendOp);
+                        }
+                        MirOperand *dstPtr = basePtr;
+                        if (baseOffset > 0)
+                        {
+                            MirOperand *offOp = ob.buildInt(tt->i64(), FlexInt(static_cast<int64_t>(baseOffset), 64));
+                            dstPtr = emitBinary(m_mirCtx, m_currentBlock, MirInstructionOpCode::ADD, tt->getPtr(tt->i64()), basePtr, offOp);
+                        }
+                        emitStore(m_mirCtx, m_currentBlock, dstPtr, localAddr);
+                    }
+                }
+            }
+            break;
+        }
+        case ck_aggregate:
+        {
+            a_type_ptr aggTy = c->type ? skip_typerefs(c->type) : nullptr;
+            if (aggTy && aggTy->kind == tk_struct)
+            {
+                a_field_ptr field = aggTy->variant.class_struct_union.field_list;
+                for (a_constant_ptr elem = c->variant.aggregate.first_constant; elem != nullptr && field != nullptr;
+                     elem = elem->next, field = field->next)
+                {
+                    patchLocalConstantAddresses(elem, basePtr, baseOffset + static_cast<size_t>(field->offset));
+                }
+            }
+            else if (aggTy && aggTy->kind == tk_union)
+            {
+                if (c->variant.aggregate.first_constant)
+                {
+                    patchLocalConstantAddresses(c->variant.aggregate.first_constant, basePtr, baseOffset);
+                }
+            }
+            else if (aggTy && aggTy->kind == tk_array)
+            {
+                MirType *elemTy = aggTy->variant.array.element_type ? m_typeMapper.mapType(aggTy->variant.array.element_type) : nullptr;
+                const size_t elemBytes = elemTy ? (elemTy->getTotalSizeInBits() + 7) / 8 : 0;
+                size_t idx = 0;
+                for (a_constant_ptr elem = c->variant.aggregate.first_constant; elem != nullptr; elem = elem->next)
+                {
+                    if (elem->kind == ck_init_repeat)
+                    {
+                        const size_t cnt = static_cast<size_t>(elem->variant.init_repeat.count);
+                        for (size_t i = 0; i < cnt; ++i)
+                        {
+                            patchLocalConstantAddresses(elem->variant.init_repeat.constant, basePtr, baseOffset + (idx + i) * elemBytes);
+                        }
+                        idx += cnt;
+                    }
+                    else
+                    {
+                        patchLocalConstantAddresses(elem, basePtr, baseOffset + idx * elemBytes);
+                        ++idx;
+                    }
+                }
+            }
+            break;
+        }
+        default:
+            break;
     }
 }
 
@@ -1573,6 +1690,72 @@ MirOperand *EdgFunctionLowerer::lowerExpr(const an_expr_node *expr)
                 }
             }
             return nullptr;
+
+        case enk_statement:
+        {
+            a_statement_ptr blk = expr->variant.statement;
+            if (!blk)
+            {
+                return nullptr;
+            }
+            if (blk->kind != stmk_block)
+            {
+                if (blk->kind == stmk_expr && blk->expr)
+                {
+                    return lowerExpr(blk->expr);
+                }
+                lowerStatement(blk);
+                return nullptr;
+            }
+            // Find the last meaningful statement (GNU statement-expression result).
+            a_statement_ptr lastMeaningful = nullptr;
+            for (a_statement_ptr s = blk->variant.block.statements; s != nullptr; s = s->next)
+            {
+                if (s->kind != stmk_empty && s->kind != stmk_decl)
+                {
+                    lastMeaningful = s;
+                }
+            }
+            MirOperand *result = nullptr;
+            for (a_statement_ptr s = blk->variant.block.statements; s != nullptr; s = s->next)
+            {
+                if (isBlockTerminated(m_currentBlock))
+                {
+                    if (s->kind != stmk_label && s->kind != stmk_switch_case && s->kind != stmk_block &&
+                        s->kind != stmk_if && s->kind != stmk_while && s->kind != stmk_end_test_while &&
+                        s->kind != stmk_for && s->kind != stmk_switch)
+                    {
+                        continue;
+                    }
+                    if (s->kind != stmk_label && s->kind != stmk_switch_case)
+                    {
+                        m_currentBlock = createBlock("dead");
+                    }
+                }
+                if (s == lastMeaningful && (s->kind == stmk_expr || s->kind == stmk_stmt_expr_result))
+                {
+                    if (s->expr)
+                    {
+                        result = lowerExpr(s->expr);
+                    }
+                    else if (s->kind == stmk_stmt_expr_result && s->variant.stmt_expr_result.dynamic_init)
+                    {
+                        lowerDynamicInit(s->variant.stmt_expr_result.dynamic_init);
+                        if (s->variant.stmt_expr_result.dynamic_init->variable)
+                        {
+                            MirOperand *varSlot = getOrCreateLocalAlloca(s->variant.stmt_expr_result.dynamic_init->variable);
+                            MirType *varTy = m_typeMapper.mapType(s->variant.stmt_expr_result.dynamic_init->variable->type);
+                            result = emitLoad(m_mirCtx, m_currentBlock, varTy, varSlot);
+                        }
+                    }
+                }
+                else
+                {
+                    lowerStatement(s);
+                }
+            }
+            return result;
+        }
 
         default:
             return nullptr;
@@ -1879,6 +2062,27 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
                     MirType *rTy = (resTy && resTy != tt->_void()) ? resTy : tt->i32();
                     return ob.buildInt(rTy, FlexInt(static_cast<int64_t>(0), rTy->getTotalSizeInBits()));
                 }
+                if (calleeName == "__builtin_alloca")
+                {
+                    MirOperand *szArg = op1 ? lowerExpr(op1) : makeZero(m_mirCtx, tt->i64());
+                    MirOperand *sz64 = convertValue(szArg, szArg ? szArg->getMirType() : tt->i64(), tt->i64(), false);
+                    if (dynamic_cast<MirRegister *>(sz64) == nullptr)
+                    {
+                        MirOperand *tmp = ob.buildVReg(tt->i64(), "alloca_sz");
+                        MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
+                                .build(MirInstructionOpCode::MOV, nullptr, { tmp, sz64 });
+                        sz64 = tmp;
+                    }
+                    MirType *ptrTy = (resTy && resTy->getKind() == MirTypeKind::Pointer) ? resTy : tt->getPtr(tt->i8());
+                    MirOperand *dst = ob.buildVReg(ptrTy, "alloca");
+                    MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
+                            .build(MirInstructionOpCode::DALLOC, nullptr, { dst, sz64 });
+                    if (m_mirFunc->getAnalysisData())
+                    {
+                        m_mirFunc->getAnalysisData()->m_hasDynamicAllocs = true;
+                    }
+                    return dst;
+                }
             }
             MirOperand *callee = lowerExpr(op0);
             if (!callee)
@@ -1886,7 +2090,24 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
                 return (resTy && resTy != tt->_void()) ? makeZero(m_mirCtx, resTy) : nullptr;
             }
             std::vector<MirOperand *> ops;
-            MirOperand *dst = (resTy && resTy != tt->_void()) ? ob.buildVReg(resTy, "call_res") : nullptr;
+            const size_t resSizeBytes = (resTy && resTy->isStruct()) ? ((resTy->getTotalSizeInBits() + 7) / 8) : 0;
+            const bool isSmallStructRet = (resTy && resTy->isStruct() && resSizeBytes <= 8);
+            const bool isLargeStructRet = (resTy && resTy->isStruct() && resSizeBytes > 8);
+            MirType *callRetTy = resTy;
+            MirOperand *sretSlot = nullptr;
+            if (isSmallStructRet)
+            {
+                callRetTy = (resSizeBytes <= 1) ? tt->i8()
+                          : (resSizeBytes <= 2) ? tt->i16()
+                          : (resSizeBytes <= 4) ? tt->i32()
+                                                : tt->i64();
+            }
+            else if (isLargeStructRet)
+            {
+                sretSlot = emitAlloca(m_mirCtx, m_entryBlock, resTy);
+                callRetTy = tt->getPtr(resTy);
+            }
+            MirOperand *dst = (callRetTy && callRetTy != tt->_void()) ? ob.buildVReg(callRetTy, "call_res") : nullptr;
             if (!dst && callee->isOfType<MirRegister>())
             {
                 // CALL treats a leading register as the destination; give void indirect
@@ -1900,6 +2121,10 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
                 ops.push_back(dst);
             }
             ops.push_back(callee);
+            if (isLargeStructRet && sretSlot)
+            {
+                ops.push_back(sretSlot);
+            }
             for (an_expr_node_ptr a = op1; a != nullptr; a = a->next)
             {
                 MirOperand *argOp = lowerExpr(a);
@@ -1907,6 +2132,18 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
             }
             MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
                     .build(MirInstructionOpCode::CALL, nullptr, ops);
+            if (isSmallStructRet && dst)
+            {
+                MirOperand *tmpSlot = emitAlloca(m_mirCtx, m_entryBlock, resTy);
+                MirOperand *memOp = toMemOperand(m_mirCtx, m_currentBlock, callRetTy, tmpSlot);
+                MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
+                        .build(MirInstructionOpCode::STORE, nullptr, { memOp, dst });
+                return tmpSlot;
+            }
+            if (isLargeStructRet && sretSlot)
+            {
+                return sretSlot;
+            }
             return dst;
         }
 
@@ -1917,22 +2154,24 @@ MirOperand *EdgFunctionLowerer::lowerOperation(const an_expr_node *expr)
             MirBlock *rhsBB = createBlock(isAnd ? "land_rhs" : "lor_rhs");
             MirBlock *shortBB = createBlock(isAnd ? "land_false" : "lor_true");
             MirBlock *mergeBB = createBlock("logic_merge");
-            MirRegister *resReg = ob.buildVReg(tt->i1(), "logic_res");
+            MirType *logicTy = (resTy && isIntTy(tt, resTy) && resTy != tt->i1()) ? resTy : tt->i32();
+            MirRegister *resReg = ob.buildVReg(logicTy, "logic_res");
 
             lowerCondBranch(op0, isAnd ? rhsBB : shortBB, isAnd ? shortBB : rhsBB);
 
             m_currentBlock = shortBB;
             MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append)
-                    .MOV(resReg, ob.buildInt(tt->i1(), FlexInt(static_cast<int64_t>(isAnd ? 0 : 1), 1)));
+                    .MOV(resReg, ob.buildInt(logicTy, FlexInt(static_cast<int64_t>(isAnd ? 0 : 1), logicTy->getTotalSizeInBits())));
             emitJmp(m_mirCtx, m_currentBlock, mergeBB);
 
             m_currentBlock = rhsBB;
             MirOperand *rhs = lowerCond(op1);
-            MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append).MOV(resReg, rhs);
+            MirOperand *rhsInt = convertValue(rhs, tt->i1(), logicTy, false);
+            MirInstructionBuilder(&m_mirCtx, m_currentBlock, InsertionType::Append).MOV(resReg, rhsInt);
             emitJmp(m_mirCtx, m_currentBlock, mergeBB);
 
             m_currentBlock = mergeBB;
-            return convertValue(resReg, tt->i1(), resTy, false);
+            return convertValue(resReg, logicTy, resTy, false);
         }
 
         case eok_pre_incr:

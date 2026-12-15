@@ -10,6 +10,7 @@ class MirBuilderContext;
 class MirFunction;
 class MirGlobalVar;
 class MirOperand;
+class MirRegister;
 class MirType;
 
 namespace EzCompiler
@@ -49,6 +50,12 @@ class EdgFunctionLowerer
 
     bool lower();
 
+    MirOperand *getLocalOperand(const edg::a_variable *var) const
+    {
+        auto it = m_locals.find(var);
+        return it != m_locals.end() ? it->second : nullptr;
+    }
+
   private:
     MirBlock *createBlock(const std::string &hint = "");
     MirBlock *getOrCreateLabelBlock(const edg::a_label *lbl);
@@ -67,6 +74,7 @@ class EdgFunctionLowerer
     MirOperand *lowerCond(const edg::an_expr_node *expr);
     void lowerCondBranch(const edg::an_expr_node *expr, MirBlock *trueBB, MirBlock *falseBB);
     void lowerDynamicInit(const edg::a_dynamic_init *init);
+    void patchLocalConstantAddresses(const edg::a_constant *c, MirOperand *basePtr, size_t baseOffset);
 
     DriverContext &m_driverCtx;
     MirBuilderContext &m_mirCtx;
@@ -81,6 +89,8 @@ class EdgFunctionLowerer
     MirBlock *m_entryBlock = nullptr;
     MirBlock *m_currentBlock = nullptr;
     MirOperand *m_vaAreaRef = nullptr;
+    MirRegister *m_sretParam = nullptr;
+    size_t m_sretSizeBytes = 0;
     std::unordered_map<const edg::a_variable *, MirOperand *> m_locals;
     std::unordered_map<const edg::a_variable *, edg::a_constant *> m_localStaticInits;
     std::unordered_map<const edg::a_label *, MirBlock *> m_labels;

@@ -140,6 +140,7 @@ class NonSsaToSsaPass : public IMirTransformPass
     NonSsaToSsaPassResult m_result;    // Intermediate SSA construction data.
     std::pmr::memory_resource *m_resc; // Arena backing the result containers.
     bool m_hasMultiDef = false;
+    bool m_hasUndefUse = false;
 };
 
 #endif // EZMIR_NON_SSA_TO_SSA_PASS_H
