@@ -299,6 +299,14 @@ bool RiscV64CodeEmitter::tryEmitTableDriven(const MirTargetInstructionDesc *desc
             {
                 m_ctx->addReloc(relocRef, TargetCodeRelocationType::BranchRel32);
             }
+            else if (enc->m_form == EncForm::UType && enc->m_opcode == 0x37)
+            {
+                m_ctx->addRelocAt(relocRef, TargetCodeRelocationType::AbsHi20, start + result.m_relocOffset);
+            }
+            else if (enc->m_form == EncForm::IType && enc->m_opcode == 0x13)
+            {
+                m_ctx->addRelocAt(relocRef, TargetCodeRelocationType::AbsLo12, start + result.m_relocOffset);
+            }
             else
             {
                 m_ctx->addRelocAt(relocRef, TargetCodeRelocationType::PCRel32, start + result.m_relocOffset);

@@ -50,6 +50,10 @@ class RiscV64ElfBinaryDesc : public EzTriple::BasicBinaryDesc
                 return 19; // R_RISCV_CALL_PLT (8-byte AUIPC+JALR pair)
             case TargetCodeRelocationType::GOTPCREL:
                 return 20; // R_RISCV_GOT_HI20
+            case TargetCodeRelocationType::AbsHi20:
+                return 26; // R_RISCV_HI20
+            case TargetCodeRelocationType::AbsLo12:
+                return 27; // R_RISCV_LO12_I
             default:
                 return 0; // R_RISCV_NONE
         }

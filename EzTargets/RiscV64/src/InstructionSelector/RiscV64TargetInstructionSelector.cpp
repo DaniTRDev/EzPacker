@@ -1504,10 +1504,14 @@ bool RiscV64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInst
             inst->eraseFromOwner();
             return true;
         }
-        // Global or function reference: addi dst, zero, ref
+        // Global or function reference: LUI %hi(sym) + ADDI %lo(sym) (medlow 2-insn pair)
+        MirOperand *hiTmp = ob.buildVReg(ctx->getTypeTable()->i64(), "hi20", nullptr, findClass("GPR64"));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::LUI),
+                       inst->getSourceRef(),
+                       { hiTmp, src });
         ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
-                           inst->getSourceRef(),
-                           { dst, zeroReg, src });
+                       inst->getSourceRef(),
+                       { dst, hiTmp, src });
         inst->eraseFromOwner();
         return true;
     }
@@ -1532,9 +1536,13 @@ bool RiscV64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInst
             fn = fb.declare(ctx->getTypeTable()->_void(), std::initializer_list<MirType*>{}, symName, MirLinkage::External);
         }
         MirOperand *ref = ob.buildRef(fn);
+        MirOperand *hiTmp = ob.buildVReg(ctx->getTypeTable()->i64(), "hi20", nullptr, findClass("GPR64"));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::LUI),
+                       inst->getSourceRef(),
+                       { hiTmp, ref });
         ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
                        inst->getSourceRef(),
-                       { dst, zeroReg, ref });
+                       { dst, hiTmp, ref });
         inst->eraseFromOwner();
         return true;
     }
