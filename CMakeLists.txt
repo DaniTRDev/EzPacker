@@ -144,4 +144,4 @@ if (TARGET EzPacker_CopyStandardLibraries)
     endif ()
 endif ()
 
-include("cmake/InstallRules.cmake")
+include("CMake/InstallRules.cmake")

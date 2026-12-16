@@ -32,7 +32,7 @@ jobs:
         run: cmake --build build -j $(nproc)
 
       - name: Check EzMir target abstraction lint
-        run: cmake -P cmake/CheckTargetAbstractionLint.cmake
+        run: cmake -P CMake/CheckTargetAbstractionLint.cmake
 
       - name: Run CTest
         run: ctest --test-dir build --output-on-failure --timeout 180 -j $(nproc)
@@ -86,7 +86,7 @@ jobs:
           cmake --build build -j 4
 
       - name: Check EzMir target abstraction lint
-        run: cmake -P cmake/CheckTargetAbstractionLint.cmake
+        run: cmake -P CMake/CheckTargetAbstractionLint.cmake
 
       - name: Run CTest
         run: |
