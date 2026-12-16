@@ -35,18 +35,16 @@ EzCMK_AddVendor(https://github.com/intel/yarpgen
         yarpgen
 )
 
+# Use GitHub's immutable commit tarball URL instead of GIT_SHALLOW TRUE with a
+# pinned SHA (shallow git clones fail once upstream HEAD advances past the SHA).
 FetchContent_Declare(
         edg
-        GIT_REPOSITORY https://github.com/edgcpp/compiler
-        GIT_TAG 7d987c9fcd73c5cdb6be6fb972f038dc5d73f2e9
-        GIT_SHALLOW TRUE
-        GIT_CONFIG core.longpaths=true
+        URL https://github.com/edgcpp/compiler/archive/7d987c9fcd73c5cdb6be6fb972f038dc5d73f2e9.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         PATCH_COMMAND ${CMAKE_COMMAND} -E copy
                       "${CMAKE_CURRENT_SOURCE_DIR}/CMake/edg/CMakeLists.txt"
                       "<SOURCE_DIR>/CMakeLists.txt"
 )
 
-EzCMK_AddVendor(https://github.com/edgcpp/compiler
-        7d987c9fcd73c5cdb6be6fb972f038dc5d73f2e9
-        edg
-)
+FetchContent_MakeAvailable(edg)
+set(edg_SOURCE_DIR "${edg_SOURCE_DIR}")

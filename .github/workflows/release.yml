@@ -33,7 +33,7 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        shell: pwsh
+        shell: msys2 {0}
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -47,9 +47,8 @@ jobs:
             mingw-w64-ucrt-x86_64-python
       - name: Build & Package
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DEZPACKER_BUILD_TESTS=OFF
-          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          export PATH="$PWD/build/bin:$PATH"
           cmake --build build -j 4
           cpack --config build/CPackConfig.cmake -B dist
       - uses: actions/upload-artifact@v4

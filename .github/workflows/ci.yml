@@ -59,7 +59,7 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        shell: pwsh
+        shell: msys2 {0}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -78,39 +78,37 @@ jobs:
             mingw-w64-ucrt-x86_64-llvm
 
       - name: Configure
-        run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          export PATH="$PWD/build/bin:$PATH"
           cmake --build build -j 4
 
       - name: Check EzMir target abstraction lint
-        run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          cmake -P cmake/CheckTargetAbstractionLint.cmake
+        run: cmake -P cmake/CheckTargetAbstractionLint.cmake
 
       - name: Run CTest
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          export PATH="$PWD/build/bin:$PATH"
           ctest --test-dir build --output-on-failure --timeout 180 -j 4
 
       - name: Benchmark smoke (ezc vs gcc)
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
-          python tools/ezc_bench/ezc_bench.py `
-            --ezc-bin build/bin/ezc.exe `
-            --compare --gcc-bin C:/msys64/ucrt64/bin/gcc.exe `
-            --opts O1,O2 --jobs 1,4 `
-            --hot-compile-runs 2 --hot-exec-runs 3 | Tee-Object -FilePath bench_win.txt
-          "### Windows Benchmark Smoke" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          '```text' | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          Get-Content bench_win.txt -Tail 40 | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          export PATH="$PWD/build/bin:$PATH"
+          python3 tools/ezc_bench/ezc_bench.py \
+            --ezc-bin build/bin/ezc.exe \
+            --compare --gcc-bin "$(which gcc)" \
+            --opts O1,O2 --jobs 1,4 \
+            --hot-compile-runs 2 --hot-exec-runs 3 | tee bench_win.txt
+          {
+            echo "### Windows Benchmark Smoke"
+            echo '```text'
+            tail -n 40 bench_win.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package portable archive (CPack)
         run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          export PATH="$PWD/build/bin:$PATH"
           cpack --config build/CPackConfig.cmake -B build/packages
