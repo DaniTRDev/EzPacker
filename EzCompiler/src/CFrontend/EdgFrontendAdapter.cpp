@@ -565,7 +565,12 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
                     vb.typeId = registerEdgType(v->type);
                     vb.isParameter = false;
                     vb.declLoc = debugLocFromEdgPos(v->source_corresp.decl_position);
-                    if (auto *reg = dynamic_cast<MirRegister *>(lowerer.getLocalOperand(v)))
+                    MirOperand *localOp = lowerer.getLocalOperand(v);
+                    if (auto *ref = dynamic_cast<MirReference *>(localOp); ref && ref->isStackFrameObject())
+                    {
+                        vb.stackObjId = ref->getRefId();
+                    }
+                    else if (auto *reg = dynamic_cast<MirRegister *>(localOp))
                     {
                         vb.vregId = reg->getRef().getId();
                     }

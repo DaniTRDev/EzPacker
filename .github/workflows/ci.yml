@@ -37,6 +37,16 @@ jobs:
       - name: Run CTest
         run: ctest --test-dir build --output-on-failure --timeout 180 -j $(nproc)
 
+      - name: Diagnose segfaulting Linux hosted tests (on failure)
+        if: failure()
+        run: |
+          for exe in build/tests/EzCompilerEndToEndTests/test_string_mem_hosted build/tests/EzCompilerEndToEndTests/test_posix_musl_hosted; do
+            if [ -x "$exe" ]; then
+              echo "=== GDB backtrace for $exe ==="
+              gdb -batch -ex "run" -ex "bt 15" -ex "x/5i \$rip" "$exe" || true
+            fi
+          done
+
       - name: Benchmark smoke (ezc vs gcc)
         run: |
           python3 tools/ezc_bench/ezc_bench.py \

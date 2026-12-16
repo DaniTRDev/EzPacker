@@ -61,6 +61,35 @@ bool resolveFrameLoweringSetup(FrameLowererCtx &ctx, MirOperandBuilder &opBuilde
     setup.m_ptrType = ctx.m_ctx->getTypeTable()->getPtr(ctx.m_ctx->getTypeTable()->_void());
     setup.m_i64 = ctx.m_ctx->getTypeTable()->i64();
     setup.m_hasFP = cc->hasFramePointer(func);
+    // Any non-leaf function on RISC-V clobbers ra (x1) on CALL/JAL/JALR, so force
+    // frame-pointer + ra save/restore whenever the function contains a call.
+    if (!setup.m_hasFP)
+    {
+        for (MirBlock *blk : func->getBlocks())
+        {
+            if (!blk) continue;
+            for (MirInstruction *inst : blk->getInstructions())
+            {
+                if (!inst) continue;
+                if (inst->getOpCode() == MirInstructionOpCode::CALL)
+                {
+                    setup.m_hasFP = true;
+                    break;
+                }
+                if (const auto *td = inst->getTargetDesc())
+                {
+                    if ((td->getTargetFlags() & MirInstructionFlags::IsCall) != 0 ||
+                        td->getId() == EzTargets::RiscV64::riscv64TargetInst::CALL ||
+                        td->getId() == EzTargets::RiscV64::riscv64TargetInst::JALR)
+                    {
+                        setup.m_hasFP = true;
+                        break;
+                    }
+                }
+            }
+            if (setup.m_hasFP) break;
+        }
+    }
     setup.m_fpRef = cc->getFramePointerReg();
     setup.m_spRef = cc->getStackPointerReg();
 
