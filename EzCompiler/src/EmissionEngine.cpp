@@ -1112,9 +1112,10 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
 
 
-                    // ELF PC-relative fixups subtract the 4-byte displacement field length.
-
-                    int64_t addend = (binDesc->getObjectFormat() == TargetObjectFormat::ELF) ? -4 : 0;
+                    // x86_64 ELF PC-relative fixups subtract the 4-byte displacement field length;
+                    // RISC-V PC-relative relocations are relative to the instruction itself (addend = 0).
+                    int64_t addend = (binDesc->getObjectFormat() == TargetObjectFormat::ELF &&
+                                      binDesc->getObjectMachineId() == 62) ? -4 : 0;
 
                     objectRelocs.push_back({ .m_section = reloc->m_definingSection
 
@@ -1166,9 +1167,9 @@ bool EmissionEngine::emitModule(MirBuilderContext &mirCtx, std::string_view outp
 
 
 
-                    // Same -4 addend adjustment for ELF PC-relative global references.
-
-                    int64_t addend = (binDesc->getObjectFormat() == TargetObjectFormat::ELF) ? -4 : 0;
+                    // Same -4 addend adjustment for x86_64 ELF PC-relative global references (0 on RISC-V).
+                    int64_t addend = (binDesc->getObjectFormat() == TargetObjectFormat::ELF &&
+                                      binDesc->getObjectMachineId() == 62) ? -4 : 0;
 
                     objectRelocs.push_back({ .m_section = reloc->m_definingSection
 

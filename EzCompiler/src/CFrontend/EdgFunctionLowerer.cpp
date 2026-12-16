@@ -903,9 +903,44 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
         a_line_number line = 0;
         a_boolean at_eof = FALSE;
         a_source_file_ptr file = source_file_for_seq(stmt->position.seq, &line, &at_eof, FALSE);
-        if (file && file->file_name)
+        if (file && file->file_name && line > 0)
         {
-            stmtRef = m_driverCtx.getSourceManager()->createReference(0, 1, file->file_name);
+            auto *sm = m_driverCtx.getSourceManager();
+            SourceReference *probe = sm->createReference(0, 1, file->file_name);
+            if (!probe)
+            {
+                if (auto loadedId = sm->loadFile(file->file_name); loadedId.has_value())
+                {
+                    probe = sm->createReference(0, 1, *loadedId);
+                }
+            }
+            if (!probe && !m_driverCtx.getOptions().inputFilePath.empty())
+            {
+                probe = sm->createReference(0, 1, m_driverCtx.getOptions().inputFilePath);
+                if (!probe)
+                {
+                    if (auto loadedId = sm->loadFile(m_driverCtx.getOptions().inputFilePath); loadedId.has_value())
+                    {
+                        probe = sm->createReference(0, 1, *loadedId);
+                    }
+                }
+            }
+            if (probe)
+            {
+                const size_t fileId = probe->m_sourceFileId;
+                std::string_view content = sm->getSourceContent(fileId);
+                size_t offset = 0;
+                size_t curLine = 1;
+                while (curLine < static_cast<size_t>(line) && offset < content.size())
+                {
+                    if (content[offset] == '\n')
+                    {
+                        ++curLine;
+                    }
+                    ++offset;
+                }
+                stmtRef = sm->createReference(offset, 1, fileId);
+            }
         }
     }
 
