@@ -11,7 +11,7 @@ description: Strict code-editing, bug-reporting, regression-testing, and documen
 - Respect architectural boundaries: `EzMir` must never include or depend on `EzTriple` or `EzTargets` (verify with `cmake -P cmake/CheckTargetAbstractionLint.cmake`).
 
 ## 2. Bug Reporting & Mandatory Regression Tests
-- **Bug found (unfixed or out of scope):** Explicitly report it in the commit message (and PR description) with reproduction details so it is never silently buried.
+- **Bug found (unfixed or out of scope):** Explicitly report it in the commit message (and PR description) with reproduction details so it is never silently buried. Open an issue in GitHub.
 - **Bug fixed:** You **must** implement a targeted regression test (in the corresponding `tests/<SubProject>TestSuite/` or `tests/EzCompilerEndToEndTests/`) that fails without the fix and passes with it.
 - Document the bug and its regression test in the commit message and in the relevant subproject's `README.md` / `tests/README.md` if it adds a new test target or behavior.
 
