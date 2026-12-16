@@ -23,7 +23,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             g++ ninja-build cmake python3 binutils gdb llvm \
-            gcc-riscv64-linux-gnu qemu-user
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
 
       - name: Configure
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
