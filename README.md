@@ -1,9 +1,9 @@
 # EzPacker
 
 **Version:** `1.0.0-rc.1` (SemVer — single source of truth in `CMakeLists.txt`)
-**Language:** ISO C++20 | **Build:** CMake 3.27+ (Ninja recommended) | **License:** MIT | **Tests:** 155 / 155 PASS
+**Language:** ISO C++20 | **Build:** CMake 3.27+ (Ninja recommended) | **License:** MIT | **Tests:** 169 / 169 PASS
 
-EzPacker is a modular C/C++ & MIR compiler toolchain, DSL-driven multi-target backend, linker driver, bundled `musl` C library, and MIR/binary protection suite.
+EzPacker is a modular **ISO C11** (production-ready, freestanding & hosted), **experimental C++20** (EDG POD/namespace/`extern "C"`), and **MIR** compiler toolchain, DSL-driven multi-target backend, linker driver, bundled `musl` C library, and MIR/binary protection suite.
 
 ## Compilation Pipeline
 ```
@@ -82,7 +82,7 @@ Every subproject has its own independent `README.md` detailing its internal sub-
 | **[EzMusl](EzMusl/README.md)** | Self-contained hosted C11/POSIX libc (`musl` 1.2.5): pure-CMake header staging, EDG `compat_include/`, `libEzMusl.a`, and Linux `crt1` / Windows Win32 shims. |
 | **[EzProtector](EzProtector/README.md)** | IR-level & runtime code protection (`ez-protect`): deterministic policy pipeline, MBA/CFF/SVP/encryption passes, tiered Fast/Hardened/Ultra VM, integrity guards, and Win/Linux runtime hardening. |
 | **[LibBf](LibBf/README.md)** | Exact cross-compile IEEE-754 floating-point math: vendored Bellard `libbf` + `softfp` backing `FlexFloat`. |
-| **[tests](tests/README.md)** | Verification & performance tracking: all 155 CTest targets (unit, E2E, YARPGen differential, SQLite amalgamation) and full GCC benchmark tables. |
+| **[tests](tests/README.md)** | Verification & performance tracking: all 169 CTest targets (unit, E2E, RISC-V ELF/QEMU, EzProtector 4-profile matrix, `-g` debugger smoke, YARPGen differential, SQLite amalgamation) and full GCC benchmark tables. |
 | **[tools](tools/README.md)** | Reproducible performance harness: `ezc_bench` (`ezc_bench.py` + `bench_workload.c`) comparing `ezc` vs `gcc`/`clang`. |
 | **[web](web/README.md)** | Visual compiler debugger: Express/TypeScript API (`compiler`, `parser`, `objectParser`) + React/Monaco workbench (pass diffs, CFG, liveness, stack, object/debug viewers). |
 

@@ -41,7 +41,7 @@ Every target under `EzTargets/<Arch>/` implements the same modular layout:
 ## Tests
 - `EzTripleTestSuite`: `T_X86_64TargetDesc`, `T_X86_64RelocationResolver`, `T_RiscV64TargetDesc`, `T_RiscV64RelocationResolver`, `T_TargetExtensionSet`.
 - `EzCodeEmitterTestSuite`: `T_X86_64Encoding`, `T_X86_64CodeEmitter`, `T_RiscV64Encoding`, `T_RiscV64CodeEmitter`.
-- `EzCompilerEndToEndTests`: Win64 + SysV runtime tests, ELF validator, and `T_DebugInfoEmission` (x86_64 + riscv64).
+- `EzCompilerEndToEndTests`: Win64 + SysV runtime tests, x86_64 & RISC-V 64 ELF validators (+ optional `qemu-riscv64` live execution), `DebugSmoke_Dwarf5_RiscV64`, and `T_DebugInfoEmission` (x86_64 + riscv64).
 
 ```bash
 ctest --test-dir build -R "X86_64|RiscV64" --output-on-failure

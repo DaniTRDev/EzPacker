@@ -233,3 +233,62 @@ TEST(EdgFrontendTest, LowersBuiltinAllocaToDalloc)
     EzCompiler::CompilationPipeline pipeline(ctx);
     EXPECT_TRUE(pipeline.runPipeline());
 }
+
+TEST(EdgFrontendTest, CppPodClassNamespaceAndConstexpr)
+{
+    EzCompiler::CommandLineOptions opts;
+    opts.inputFilePath = "test_cpp_pod.cpp";
+    opts.target = EzCore::TargetTriple::parse("x86_64-pc-windows-coff");
+    opts.optLevel = EzCompiler::OptimizationLevel::O1;
+
+    EzCompiler::DriverContext ctx(opts);
+    ASSERT_TRUE(ctx.initialize());
+
+    EzCompiler::EdgFrontendAdapter adapter;
+    const char *src = R"(
+        namespace math {
+            constexpr int kBias = 7;
+            class Vec2 {
+            public:
+                int x;
+                int y;
+            };
+        }
+        extern "C" int dot_plus_bias(const math::Vec2 *a, const math::Vec2 *b) {
+            return a->x * b->x + a->y * b->y + math::kBias;
+        }
+    )";
+    ASSERT_TRUE(adapter.compileStringToMir(ctx, src, *ctx.getBuilderContext(), "test_cpp_pod.cpp"));
+    ASSERT_FALSE(ctx.getBuilderContext()->getFunctions().empty());
+
+    EzCompiler::CompilationPipeline pipeline(ctx);
+    EXPECT_TRUE(pipeline.runPipeline());
+}
+
+TEST(EdgFrontendTest, CppReferencesAndDefaultArgs)
+{
+    EzCompiler::CommandLineOptions opts;
+    opts.inputFilePath = "test_cpp_refs.cpp";
+    opts.target = EzCore::TargetTriple::parse("x86_64-pc-windows-coff");
+    opts.optLevel = EzCompiler::OptimizationLevel::O1;
+
+    EzCompiler::DriverContext ctx(opts);
+    ASSERT_TRUE(ctx.initialize());
+
+    EzCompiler::EdgFrontendAdapter adapter;
+    const char *src = R"(
+        static void add_inplace(int &dst, int delta = 5) {
+            dst += delta;
+        }
+        extern "C" int bump_value(int v) {
+            add_inplace(v);
+            add_inplace(v, 10);
+            return v;
+        }
+    )";
+    ASSERT_TRUE(adapter.compileStringToMir(ctx, src, *ctx.getBuilderContext(), "test_cpp_refs.cpp"));
+    ASSERT_FALSE(ctx.getBuilderContext()->getFunctions().empty());
+
+    EzCompiler::CompilationPipeline pipeline(ctx);
+    EXPECT_TRUE(pipeline.runPipeline());
+}

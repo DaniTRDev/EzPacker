@@ -14,6 +14,7 @@ Main compiler driver (`ezc`), in-process EDG C/C++ frontend integration, multi-t
   - `TargetResolver`: Maps `TargetTriple` + subtarget extensions to the registered `EzTargets` `TargetDesc` and `TargetBinaryDesc`.
 
 ### 2. Frontend Abstraction & In-Process EDG C/C++ Frontend (`FrontendAdapter.h`, `CFrontend/`)
+- **1.0 Scope:** Full **ISO C11** (freestanding & hosted, verified on 250k+ LOC `sqlite3.c` + YARPGen + 20 `EzMusl` tests). **C++20 is experimental** in `1.0` (`--c++20 --g++` parsing, POD `class`/struct, `namespace`, `constexpr`, references, default args, `extern "C"`; full Itanium/MSVC mangling, vtables, RAII destructors, and C++ exceptions are planned for `1.1.0`).
 - **Problem:** Compiling real-world C11/C++ code (including the 250k+ LOC SQLite amalgamation and GNU extensions) requires full preprocessor, macro, type-checking, and AST support without shelling out to an external frontend.
 - **How it works:**
   - `FrontendAdapter` / `CFrontendAdapter`: Pluggable interface allowing `.mir` (via `MirParser`) and `.c`/`.cpp` (via EDG) to feed the same `MirBuilderContext`.

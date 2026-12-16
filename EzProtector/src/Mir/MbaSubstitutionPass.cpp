@@ -99,7 +99,9 @@ ProtectionPassResult MbaSubstitutionPass::runOnMir(MirBuilderContext &mir, Prote
         {
             continue;
         }
-        const size_t maxRewritesForFn = (fnInstCount > 64) ? 32 : std::numeric_limits<size_t>::max();
+        // Cap total MBA rewrites per function so multi-round depth=3 (maximum profile)
+        // cannot grow instruction counts exponentially on small functions.
+        const size_t maxRewritesForFn = (fnInstCount > 64) ? 32 : 64;
         size_t fnRewrites = 0;
 
         MirBuilderContext::setActiveFunction(fn);

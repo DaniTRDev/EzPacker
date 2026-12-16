@@ -143,3 +143,5 @@ if (TARGET EzPacker_CopyStandardLibraries)
         add_dependencies(ez-protect EzPacker_CopyStandardLibraries)
     endif ()
 endif ()
+
+include("cmake/InstallRules.cmake")

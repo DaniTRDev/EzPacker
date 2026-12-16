@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, "feat/*", "fix/*", "perf/*"]
+  pull_request:
+    branches: [master, main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64 (GCC + Ninja + QEMU RISC-V)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain & verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ ninja-build cmake python3 binutils gdb llvm \
+            gcc-riscv64-linux-gnu qemu-user
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j $(nproc)
+
+      - name: Check EzMir target abstraction lint
+        run: cmake -P cmake/CheckTargetAbstractionLint.cmake
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure --timeout 180 -j $(nproc)
+
+      - name: Benchmark smoke (ezc vs gcc)
+        run: |
+          python3 tools/ezc_bench/ezc_bench.py \
+            --ezc-bin build/bin/ezc \
+            --compare --gcc-bin /usr/bin/gcc \
+            --opts O1,O2 --jobs 1,4 \
+            --hot-compile-runs 2 --hot-exec-runs 3 | tee bench_linux.txt
+          {
+            echo "### Linux Benchmark Smoke"
+            echo '```text'
+            tail -n 40 bench_linux.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package portable archive (CPack)
+        run: cpack --config build/CPackConfig.cmake -B build/packages
+
+  windows:
+    name: Windows x86_64 (MSYS2 UCRT64 + Ninja)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-gdb
+            mingw-w64-ucrt-x86_64-llvm
+
+      - name: Configure
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          cmake --build build -j 4
+
+      - name: Check EzMir target abstraction lint
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          cmake -P cmake/CheckTargetAbstractionLint.cmake
+
+      - name: Run CTest
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          ctest --test-dir build --output-on-failure --timeout 180 -j 4
+
+      - name: Benchmark smoke (ezc vs gcc)
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          python tools/ezc_bench/ezc_bench.py `
+            --ezc-bin build/bin/ezc.exe `
+            --compare --gcc-bin C:/msys64/ucrt64/bin/gcc.exe `
+            --opts O1,O2 --jobs 1,4 `
+            --hot-compile-runs 2 --hot-exec-runs 3 | Tee-Object -FilePath bench_win.txt
+          "### Windows Benchmark Smoke" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```text' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          Get-Content bench_win.txt -Tail 40 | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: Package portable archive (CPack)
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
+          cpack --config build/CPackConfig.cmake -B build/packages

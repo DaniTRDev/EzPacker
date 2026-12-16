@@ -1,6 +1,6 @@
 # EzPacker Tests & Benchmarks
 
-**Version:** `1.0.0-rc.1` | **Status:** **155 / 155 CTest targets PASS (100%)** | **Target Abstraction Lint:** **0 violations**
+**Version:** `1.0.0-rc.1` | **Status:** **169 / 169 CTest targets PASS (100%)** | **Target Abstraction Lint:** **0 violations**
 
 ## Running Tests
 > **Windows (MSYS2 UCRT64) note:** Prepend `C:\msys64\ucrt64\bin` and `<build>\bin` to `PATH` before running `cmake --build` or `ctest` so UCRT64 runtime DLLs resolve cleanly.
@@ -23,7 +23,7 @@ cmake -P cmake/CheckTargetAbstractionLint.cmake
 
 ---
 
-## Test Suites Breakdown (155 CTest Targets)
+## Test Suites Breakdown (169 CTest Targets)
 
 | Suite | Count | What it verifies |
 | :--- | ---: | :--- |
@@ -35,8 +35,8 @@ cmake -P cmake/CheckTargetAbstractionLint.cmake
 | `EzDslCliTestSuite` | 5 | `EzDslCli` option parsing, driver execution, legalize rules, MIR integration, info dumper. |
 | `EzTripleTestSuite` | 13 | Legalizer, ABI lowerer, ISel, register coalescer, linear-scan register allocator, target peephole, frame lowerer, libcall registry, x86_64 & riscv64 descriptors/relocations. |
 | `EzCodeEmitterTestSuite` | 8 | x86_64 & riscv64 instruction encoding/emission, branch relaxation, ELF64 & PE/COFF writers, DWARF5 & CodeView emitters, sanitizer stress tests. |
-| `EzCompilerTestSuite` | 9 | `ezc` CLI parser, target resolver, EDG frontend regressions (GNU statement exprs, `sret` struct returns, sparse `ck_init_repeat`, `__builtin_alloca`), DWARF5/CodeView telemetry, opt/verify pipelines. |
-| `EzCompilerEndToEndTests` | 47 | Live compiled & executed binaries: 12 Yarp freestanding (Win64 + SysV), 8 ELF validations, 4 MIR backend (exceptions + SIMD), 21 Hosted C11 + `EzMusl` tests (`stdlib`, `stdio`, `string`, `ctype`, `time`, `qsort`, `aggregates/VLA/alloca`, CRT `argc/argv`), 3 negative tests. |
+| `EzCompilerTestSuite` | 9 | `ezc` CLI parser, target resolver, EDG frontend regressions (C11 GNU statement exprs, `sret` struct returns, sparse `ck_init_repeat`, `__builtin_alloca`, plus C++20 POD/namespace/refs smoke tests), DWARF5/CodeView telemetry, opt/verify pipelines. |
+| `EzCompilerEndToEndTests` | 61 | Live compiled & executed binaries: 12 Yarp freestanding (Win64 + SysV), 8 x86_64 ELF validations, 6 RISC-V 64 ELF validations (+ optional `qemu-riscv64` live execution on Linux/CI), 4 MIR backend (exceptions + SIMD), 21 Hosted C11 + `EzMusl` tests, 4 `EzProtector` profile matrix tests (`none`/`light`/`balanced`/`maximum`), 4 real-debugger `-g` smoke tests (`Dwarf5_X86_64`, `Dwarf5_RiscV64`, `CodeView_Win64`, `Gdb`), 3 negative tests. |
 | `EzLinkerTestSuite` | 3 | System linker detection, `ez-ld` driver, SjLj exception runtime. |
 | `EzProtectorTestSuite` | 10 | Core protection, MBA/CFF/SVP obfuscation, VM bytecode engine, tiered VM + CIA, integrity checks, platform backends, memory/anti-hook hardening. |
 | `YarpgenDifferentialTests` | 5 | Bulk corpus (10 files), monolithic stress (`mega_stress.c`, ~3,623 LOC), and 6 curated regression seeds differentially checked against GCC. |

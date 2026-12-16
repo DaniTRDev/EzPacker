@@ -2,7 +2,7 @@
 
 **Version:** `1.0.0-rc.1` | **CMake Targets:** `EzProtectorLib` (shared), `ez-protect` (CLI), `EzProtectorRuntimeProtected`
 
-Cross-platform MIR obfuscation, tiered bytecode virtualization, anti-tamper, and runtime hardening engine. Integrates directly into `ezc` via `--ezprot-profile <light|balanced|aggressive|ultra>` or standalone via `ez-protect`.
+Cross-platform MIR obfuscation, tiered bytecode virtualization, anti-tamper, and runtime hardening engine. Integrates directly into `ezc` via `--ezprot-profile <none|light|balanced|maximum>` or standalone via `ez-protect`.
 
 ## Problem It Solves
 Post-link binary packers break debug/unwind tables, trigger fragile heuristic false positives, and only protect one architecture/OS. Operating inside `EzMir` before backend lowering lets `EzProtector` apply mathematically sound obfuscation, selective function virtualization, and integrity networks cleanly across targets while preserving compiler correctness (verified on 250k+ LOC `sqlite3.c`).
@@ -12,7 +12,7 @@ Post-link binary packers break debug/unwind tables, trigger fragile heuristic fa
 ### 1. Core Policy, Determinism & Pipeline (`Core/`, `Pipeline/`)
 - **Problem:** Obfuscation must be reproducible for debugging/CI, configurable by security-vs-performance budget, and composable without corrupting IR invariants.
 - **How it works:**
-  - `ProtectionPolicy` & `ProtectionContext`: Maps profile presets (`light`, `balanced`, `aggressive`, `ultra`) to per-pass budgets, seed values, and exclusion rules.
+  - `ProtectionPolicy` & `ProtectionContext`: Maps profile presets (`none`, `light`, `balanced`, `maximum`, `custom`) to per-pass budgets, VM tiers (`Fast`, `Hardened`, `Ultra`), seed values, and exclusion rules.
   - `DeterministicRng`: Seeded PRNG ensuring identical inputs + seed produce identical protected binaries.
   - `ProtectionPipeline` / `ProtectionPassRegistry` / `IProtectionPass` / `ProtectionPhase`: Orchestrates ordered protection phases and records metrics in `ProtectionTelemetry` + `ProtectionDebugInfo`.
 
@@ -55,7 +55,8 @@ ezc --hosted -O2 --ezprot-profile light app.c -o app_protected.obj
 ## Tests
 - `tests/EzProtectorTestSuite` (10 GoogleTest binaries):
   `T_ProtectionCore`, `T_ProtectionPipeline`, `T_MirObfuscation`, `T_NonLinearMbaAndObf`, `T_VmBytecodeEngine`, `T_TieredVmAndCia`, `T_IntegrityAndVirtualizer`, `T_ProtectorRuntime`, `T_PlatformBackends`, `T_MemoryAndAntiHook`.
-- `SqliteAmalgamation_EzProtector`: Compiles the entire 250k+ LOC SQLite 3.54 amalgamation (`sqlite3.c`) with `ezc --hosted -O2 --ezprot-profile light`, links with GCC, and runs 10,000 SQLite verification iterations (~37–38 s).
+- `EzCompilerEndToEnd_EzProtector_Profile_{none,light,balanced,maximum}`: Compiles, links, and executes `test_protector_matrix.c` across all 4 presets, verifying identical deterministic output (`-L EzProtector`).
+- `SqliteAmalgamation_EzProtector`: Compiles the entire 250k+ LOC SQLite 3.54 amalgamation (`sqlite3.c`) with `ezc --hosted -O2 --ezprot-profile light`, links with GCC, and runs 10,000 SQLite verification iterations (~37–47 s).
 
 ```bash
 ctest --test-dir build -R "T_(Protection|MirObfuscation|NonLinearMba|VmBytecode|TieredVm|IntegrityAndVirtualizer|ProtectorRuntime|PlatformBackends|MemoryAndAntiHook)|SqliteAmalgamation_EzProtector" --output-on-failure
