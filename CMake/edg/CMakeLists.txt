@@ -61,6 +61,7 @@ list(TRANSFORM EDG_CORE_SOURCES PREPEND "${EDG_SRC_DIR}/")
 
 # 3. Build edg_frontend static library
 add_library(edg_frontend STATIC ${EDG_CORE_SOURCES} ${EDG_ERR_H_FILES})
+set_target_properties(edg_frontend PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_dependencies(edg_frontend edg_error_info)
 
 set_source_files_properties(${EDG_CORE_SOURCES} PROPERTIES LANGUAGE CXX)
