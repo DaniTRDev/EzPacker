@@ -546,42 +546,46 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
                 ++paramIdx;
             }
 
-            // Recursively bind local variables across lexical scopes.
-            std::function<void(a_scope_ptr)> collectScopeVars = [&](a_scope_ptr sc) {
-                if (!sc) return;
-                for (a_variable_ptr v = sc->variables; v != nullptr; v = v->next)
+            // Bind all lowered local variables (covers nested block scopes and -O0 stack slots).
+            std::unordered_set<const a_variable *> paramSet;
+            for (a_variable_ptr p = fnScope->variant.routine.parameters; p != nullptr; p = p->next)
+            {
+                paramSet.insert(p);
+            }
+            for (const auto &[v, localOp] : lowerer.getLocals())
+            {
+                if (!v || paramSet.contains(v))
                 {
-                    if (v->storage_class == sc_typedef || v->storage_class == sc_extern || v->storage_class == sc_static)
-                    {
-                        continue;
-                    }
-                    if (!v->source_corresp.name || v->source_corresp.name[0] == '\0')
-                    {
-                        continue;
-                    }
-                    MirDebugVarBinding vb;
-                    vb.funcName = fb.name;
-                    vb.varName = v->source_corresp.name;
-                    vb.typeId = registerEdgType(v->type);
-                    vb.isParameter = false;
-                    vb.declLoc = debugLocFromEdgPos(v->source_corresp.decl_position);
-                    MirOperand *localOp = lowerer.getLocalOperand(v);
-                    if (auto *ref = dynamic_cast<MirReference *>(localOp); ref && ref->isStackFrameObject())
-                    {
-                        vb.stackObjId = ref->getRefId();
-                    }
-                    else if (auto *reg = dynamic_cast<MirRegister *>(localOp))
-                    {
-                        vb.vregId = reg->getRef().getId();
-                    }
-                    debugMeta->varBindings.push_back(std::move(vb));
+                    continue;
                 }
-                for (a_scope_ptr child = sc->scopes; child != nullptr; child = child->next)
+                if (v->storage_class == sc_typedef || v->storage_class == sc_extern || v->storage_class == sc_static)
                 {
-                    collectScopeVars(child);
+                    continue;
                 }
-            };
-            collectScopeVars(fnScope);
+                if (!v->source_corresp.name || v->source_corresp.name[0] == '\0')
+                {
+                    continue;
+                }
+                MirDebugVarBinding vb;
+                vb.funcName = fb.name;
+                vb.varName = v->source_corresp.name;
+                vb.typeId = registerEdgType(v->type);
+                vb.isParameter = false;
+                vb.declLoc = debugLocFromEdgPos(v->source_corresp.decl_position);
+                if (auto stackId = lowerer.getLocalStackObjId(v); stackId.has_value())
+                {
+                    vb.stackObjId = *stackId;
+                }
+                else if (auto *ref = dynamic_cast<MirReference *>(localOp); ref && ref->isStackFrameObject())
+                {
+                    vb.stackObjId = ref->getRefId();
+                }
+                else if (auto *reg = dynamic_cast<MirRegister *>(localOp))
+                {
+                    vb.vregId = reg->getRef().getId();
+                }
+                debugMeta->varBindings.push_back(std::move(vb));
+            }
         }
     }
 

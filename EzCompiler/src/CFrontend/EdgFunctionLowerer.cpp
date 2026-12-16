@@ -538,10 +538,35 @@ MirOperand *EdgFunctionLowerer::getOrCreateLocalAlloca(const a_variable *var)
         }
     }
 
-    MirOperand *slot = emitAlloca(m_mirCtx, m_entryBlock, varTy);
-    if (varTy->isStruct() && m_mirFunc->getStackFrame())
+    MirOperand *slot = nullptr;
+    if (m_driverCtx.getOptions().optLevel == OptimizationLevel::O0 &&
+        m_driverCtx.getOptions().emitDebugInfo() &&
+        m_mirFunc && m_mirFunc->getStackFrame() && varTy)
     {
-        m_mirFunc->getStackFrame()->create(0, varTy, StackFrameObjectSource::Variable);
+        StackFrameObject *obj = m_mirFunc->getStackFrame()->createStaticStackObj(varTy);
+        MirOperandBuilder ob(&m_mirCtx);
+        MirType *ptrTy = m_mirCtx.getTypeTable()->getPtr(varTy);
+        slot = ob.buildVReg(ptrTy, "slot");
+        MirOperand *objRef = ob.buildRef(obj, nullptr);
+        if (m_entryBlock && !m_entryBlock->getInstructions().empty())
+        {
+            MirInstructionBuilder(&m_mirCtx, m_entryBlock, InsertionType::InsertBefore, m_entryBlock->getInstructions().begin())
+                .build(MirInstructionOpCode::MOV_ADDR, nullptr, { slot, objRef });
+        }
+        else if (m_entryBlock)
+        {
+            MirInstructionBuilder(&m_mirCtx, m_entryBlock, InsertionType::Append)
+                .build(MirInstructionOpCode::MOV_ADDR, nullptr, { slot, objRef });
+        }
+        m_localStackObjIds[var] = obj->m_id;
+    }
+    else
+    {
+        slot = emitAlloca(m_mirCtx, m_entryBlock, varTy);
+        if (varTy->isStruct() && m_mirFunc->getStackFrame())
+        {
+            m_mirFunc->getStackFrame()->create(0, varTy, StackFrameObjectSource::Variable);
+        }
     }
     m_locals[var] = slot;
     return slot;

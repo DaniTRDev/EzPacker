@@ -56,6 +56,18 @@ class EdgFunctionLowerer
         return it != m_locals.end() ? it->second : nullptr;
     }
 
+    std::optional<uint32_t> getLocalStackObjId(const edg::a_variable *var) const
+    {
+        auto it = m_localStackObjIds.find(var);
+        if (it != m_localStackObjIds.end())
+        {
+            return it->second;
+        }
+        return std::nullopt;
+    }
+
+    const std::unordered_map<const edg::a_variable *, MirOperand *> &getLocals() const { return m_locals; }
+
   private:
     MirBlock *createBlock(const std::string &hint = "");
     MirBlock *getOrCreateLabelBlock(const edg::a_label *lbl);
@@ -92,6 +104,7 @@ class EdgFunctionLowerer
     MirRegister *m_sretParam = nullptr;
     size_t m_sretSizeBytes = 0;
     std::unordered_map<const edg::a_variable *, MirOperand *> m_locals;
+    std::unordered_map<const edg::a_variable *, uint32_t> m_localStackObjIds;
     std::unordered_map<const edg::a_variable *, edg::a_constant *> m_localStaticInits;
     std::unordered_map<const edg::a_label *, MirBlock *> m_labels;
     std::unordered_map<const edg::a_statement *, MirBlock *> m_switchCaseBlocks;
