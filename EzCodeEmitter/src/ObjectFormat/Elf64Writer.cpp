@@ -651,7 +651,9 @@ std::vector<uint8_t> Elf64Writer::write(const std::pmr::unordered_map<SectionTyp
     ehdr.e_entry = 0;
     ehdr.e_phoff = 0;
     ehdr.e_shoff = shoff;
-    ehdr.e_flags = 0;
+    // RISC-V 64 backend targets the LP64D ABI (hardware double-float), which requires
+    // EF_RISCV_FLOAT_ABI_DOUBLE (0x0004) in e_flags so system linkers accept linking with LP64D libc.
+    ehdr.e_flags = (m_machine == EM_RISCV) ? 0x0004u : 0u;
     ehdr.e_ehsize = sizeof(Elf64_Ehdr);
     ehdr.e_phentsize = 0;
     ehdr.e_phnum = 0;

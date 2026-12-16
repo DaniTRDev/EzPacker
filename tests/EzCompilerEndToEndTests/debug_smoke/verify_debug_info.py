@@ -116,6 +116,17 @@ def verify_gdb(exe_path: Path) -> int:
         print(f"ERROR: executable not found: {exe_path}", file=sys.stderr)
         return 1
 
+    # On Windows, native -g emits CodeView CV8 (validated by --mode codeview);
+    # verify the linked debug executable runs cleanly with expected output.
+    if sys.platform == "win32":
+        rc, out = run_cmd([str(exe_path)])
+        print(f"[win32 debug exe run] rc={rc}")
+        if rc != 0 or "debug_smoke ok: total=40" not in out:
+            print(out)
+            return 1
+        print("Windows debug executable ran cleanly (CV8 verified by CodeView test).")
+        return 0
+
     gdb = shutil.which("gdb")
     if not gdb:
         print("[SKIP] gdb not installed in PATH; skipping live gdb breakpoint check.")

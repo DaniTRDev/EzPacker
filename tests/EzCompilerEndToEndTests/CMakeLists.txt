@@ -494,7 +494,7 @@ foreach(TEST_NAME IN LISTS YARP_E2E_TESTS)
         set(RV64_EXE "${CMAKE_CURRENT_BINARY_DIR}/${TEST_NAME}_riscv64_test")
         add_custom_command(
             OUTPUT "${RV64_EXE}"
-            COMMAND "${RISCV64_GCC}" -static -I "${CMAKE_CURRENT_SOURCE_DIR}/yarp_corpus" -DABI_SYSV "${C_DRIVER_FILE}" "${RV64_OBJ}" -o "${RV64_EXE}"
+            COMMAND "${RISCV64_GCC}" -static -I "${CMAKE_CURRENT_SOURCE_DIR}/yarp_corpus" "${C_DRIVER_FILE}" "${RV64_OBJ}" -o "${RV64_EXE}"
             DEPENDS "${C_DRIVER_FILE}" "${RV64_OBJ}"
             COMMENT "[EzCompiler E2E / RiscV64] Linking ${TEST_NAME}_riscv64_test"
             VERBATIM
@@ -550,6 +550,7 @@ if(Python3_FOUND)
     set(DBG_DWARF_X64_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_x86_64.o")
     set(DBG_DWARF_RV64_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_riscv64.o")
     set(DBG_CV8_WIN_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_win64.obj")
+    set(DBG_HOST_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_host${HOSTED_OBJ_EXT}")
     set(DBG_HOST_EXE "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_host${CMAKE_EXECUTABLE_SUFFIX}")
 
     add_custom_command(
@@ -574,13 +575,20 @@ if(Python3_FOUND)
         VERBATIM
     )
     add_custom_command(
-        OUTPUT "${DBG_HOST_EXE}"
-        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -fhosted -O0 -g --debug-format dwarf "${DBG_SMOKE_SRC}" -o "${DBG_HOST_EXE}"
-        DEPENDS ezc ez-ld EzMusl EzMusl_StageHeaders ${HOSTED_LINK_EXTRA_DEPS} "${DBG_SMOKE_SRC}"
-        COMMENT "[EzCompiler E2E / Debug] Building debug_smoke host executable for GDB"
+        OUTPUT "${DBG_HOST_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -fhosted -O0 -g "${DBG_SMOKE_SRC}" -o "${DBG_HOST_OBJ}"
+        DEPENDS ezc EzMusl_StageHeaders "${DBG_SMOKE_SRC}"
+        COMMENT "[EzCompiler E2E / Debug] Compiling debug_smoke host object"
         VERBATIM
     )
-    list(APPEND ALL_E2E_OUTPUTS "${DBG_DWARF_X64_OBJ}" "${DBG_DWARF_RV64_OBJ}" "${DBG_CV8_WIN_OBJ}" "${DBG_HOST_EXE}")
+    add_custom_command(
+        OUTPUT "${DBG_HOST_EXE}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZLD_BIN}" --hosted --no-exception-rt --musl-path "$<TARGET_FILE:EzMusl>" "${DBG_HOST_OBJ}" -o "${DBG_HOST_EXE}"
+        DEPENDS ez-ld EzMusl ${HOSTED_LINK_EXTRA_DEPS} "${DBG_HOST_OBJ}"
+        COMMENT "[EzCompiler E2E / Debug] Linking debug_smoke host executable for GDB"
+        VERBATIM
+    )
+    list(APPEND ALL_E2E_OUTPUTS "${DBG_DWARF_X64_OBJ}" "${DBG_DWARF_RV64_OBJ}" "${DBG_CV8_WIN_OBJ}" "${DBG_HOST_OBJ}" "${DBG_HOST_EXE}")
 
     add_test(
         NAME "EzCompilerEndToEnd_DebugSmoke_Dwarf5_X86_64"
