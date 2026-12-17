@@ -35,6 +35,16 @@ class SourceManager : public GenericSourceManager
     bool doesSourceNameExist(const std::string_view &sourceName) const override;
 
     /**
+     * Returns the 1-based source ID for a registered name/path in O(1), or std::nullopt if unregistered.
+     */
+    std::optional<size_t> findSourceId(const std::string_view &sourceName) const override;
+
+    /**
+     * O(1) index into the precomputed SourceFileEntry::m_lines table for a 1-based line number.
+     */
+    const SourceLineRange *getLineByNumber(size_t sourceId, size_t oneBasedLine) const override;
+
+    /**
      * Adds an in-memory source file with the specified name and content string view.
      * Computes line bounds and registers the entry. Returns the new 1-based ID, or 0 if name already exists.
      */

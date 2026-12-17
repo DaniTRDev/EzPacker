@@ -457,7 +457,8 @@ EdgFunctionLowerer::EdgFunctionLowerer(
         a_scope *bodyScope,
         EdgTypeMapper &typeMapper,
         const std::unordered_map<const a_variable *, MirGlobalVar *> &globalVars,
-        const std::unordered_map<const a_routine *, MirFunction *> &functions) :
+        const std::unordered_map<const a_routine *, MirFunction *> &functions,
+        std::unordered_map<const a_source_file *, size_t> *sourceFileIdCache) :
     m_driverCtx(driverCtx),
     m_mirCtx(mirCtx),
     m_mirFunc(mirFunc),
@@ -465,7 +466,8 @@ EdgFunctionLowerer::EdgFunctionLowerer(
     m_bodyScope(bodyScope),
     m_typeMapper(typeMapper),
     m_globalVars(globalVars),
-    m_functions(functions)
+    m_functions(functions),
+    m_sourceFileIds(sourceFileIdCache ? sourceFileIdCache : &m_localSourceFileIds)
 {
 }
 
@@ -931,39 +933,39 @@ void EdgFunctionLowerer::lowerStatement(const a_statement *stmt)
         if (file && file->file_name && line > 0)
         {
             auto *sm = m_driverCtx.getSourceManager();
-            SourceReference *probe = sm->createReference(0, 1, file->file_name);
-            if (!probe)
+            size_t fileId = 0;
+            auto cacheIt = m_sourceFileIds->find(file);
+            if (cacheIt != m_sourceFileIds->end())
             {
-                if (auto loadedId = sm->loadFile(file->file_name); loadedId.has_value())
-                {
-                    probe = sm->createReference(0, 1, *loadedId);
-                }
+                fileId = cacheIt->second;
             }
-            if (!probe && !m_driverCtx.getOptions().inputFilePath.empty())
+            else
             {
-                probe = sm->createReference(0, 1, m_driverCtx.getOptions().inputFilePath);
-                if (!probe)
+                if (auto existingId = sm->findSourceId(file->file_name); existingId.has_value())
                 {
-                    if (auto loadedId = sm->loadFile(m_driverCtx.getOptions().inputFilePath); loadedId.has_value())
+                    fileId = *existingId;
+                }
+                else if (auto loadedId = sm->loadFile(file->file_name); loadedId.has_value())
+                {
+                    fileId = *loadedId;
+                }
+                else if (!m_driverCtx.getOptions().inputFilePath.empty())
+                {
+                    if (auto inId = sm->findSourceId(m_driverCtx.getOptions().inputFilePath); inId.has_value())
                     {
-                        probe = sm->createReference(0, 1, *loadedId);
+                        fileId = *inId;
+                    }
+                    else if (auto loadedInId = sm->loadFile(m_driverCtx.getOptions().inputFilePath); loadedInId.has_value())
+                    {
+                        fileId = *loadedInId;
                     }
                 }
+                m_sourceFileIds->emplace(file, fileId);
             }
-            if (probe)
+            if (fileId != 0)
             {
-                const size_t fileId = probe->m_sourceFileId;
-                std::string_view content = sm->getSourceContent(fileId);
-                size_t offset = 0;
-                size_t curLine = 1;
-                while (curLine < static_cast<size_t>(line) && offset < content.size())
-                {
-                    if (content[offset] == '\n')
-                    {
-                        ++curLine;
-                    }
-                    ++offset;
-                }
+                const SourceLineRange *lr = sm->getLineByNumber(fileId, static_cast<size_t>(line));
+                const size_t offset = lr ? lr->m_beginOffset : 0;
                 stmtRef = sm->createReference(offset, 1, fileId);
             }
         }

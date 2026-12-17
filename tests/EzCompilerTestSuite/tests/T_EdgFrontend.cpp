@@ -9,7 +9,11 @@
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
 #include "EzTargetsX86_64Registration.h"
+#include "FrontendAdapter.h"
+#include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
 
 TEST(EdgFrontendTest, CompilesBasicCFunction)
@@ -291,4 +295,71 @@ TEST(EdgFrontendTest, CppReferencesAndDefaultArgs)
 
     EzCompiler::CompilationPipeline pipeline(ctx);
     EXPECT_TRUE(pipeline.runPipeline());
+}
+
+// Regression test for O(N^2) statement line-offset scanning & per-statement path canonicalization
+// introduced when mapping EDG statement sequence numbers to SourceManager byte offsets.
+TEST(EdgFrontendTest, LargeTranslationUnitStatementLineMappingIsLinearTime)
+{
+    EzTargets::X86_64::registerTarget();
+    namespace fs = std::filesystem;
+    const fs::path tempDir = fs::temp_directory_path() / "ezc_edg_line_map_regression";
+    fs::create_directories(tempDir);
+    const fs::path srcPath = tempDir / "large_line_map.c";
+
+    {
+        std::ofstream ofs(srcPath, std::ios::binary);
+        ASSERT_TRUE(ofs.is_open());
+        for (int i = 0; i < 25000; ++i)
+        {
+            ofs << "/* padding line to push statements deep into file */\n";
+        }
+        ofs << "int large_acc(int x) {\n";
+        for (int i = 0; i < 3000; ++i)
+        {
+            ofs << "    x += " << (i % 7 + 1) << ";\n";
+        }
+        ofs << "    return x;\n}\n";
+    }
+
+    // Use forward-slash path form to ensure non-canonical Windows path strings do not trigger
+    // repeated loadFile()/weakly_canonical() syscalls per statement.
+    EzCompiler::CommandLineOptions opts;
+    opts.freestanding = true;
+    opts.inputFilePath = srcPath.generic_string();
+    opts.optLevel = EzCompiler::OptimizationLevel::O0;
+
+    EzCompiler::DriverContext ctx(opts);
+    ASSERT_TRUE(ctx.initialize());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    EzCompiler::MirModuleLoader loader;
+    ASSERT_TRUE(loader.compileSourceToMir(ctx, opts.inputFilePath, *ctx.getBuilderContext()));
+    const double elapsedMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(elapsedMs, 3000.0) << "EDG statement line mapping regressed to quadratic latency";
+
+    size_t maxLineSeen = 0;
+    auto *sm = ctx.getSourceManager();
+    ASSERT_NE(sm, nullptr);
+    for (MirFunction *fn : ctx.getBuilderContext()->getFunctions())
+    {
+        for (MirBlock *bb : fn->getBlocks())
+        {
+            for (MirInstruction *inst : bb->getInstructions())
+            {
+                if (SourceReference *ref = inst->getSourceRef())
+                {
+                    if (const SourceLineRange *lr = sm->getReferenceLine(ref))
+                    {
+                        maxLineSeen = std::max(maxLineSeen, lr->m_lineNumber);
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(maxLineSeen, 27000U);
+
+    std::error_code ec;
+    fs::remove_all(tempDir, ec);
 }

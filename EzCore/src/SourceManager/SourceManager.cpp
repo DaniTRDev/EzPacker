@@ -60,6 +60,31 @@ bool SourceManager::doesSourceNameExist(const std::string_view &sourceName) cons
     return m_pathToIdMap.find(sourceName) != m_pathToIdMap.end();
 }
 
+std::optional<size_t> SourceManager::findSourceId(const std::string_view &sourceName) const
+{
+    auto it = m_pathToIdMap.find(sourceName);
+    if (it == m_pathToIdMap.end())
+    {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+const SourceLineRange *SourceManager::getLineByNumber(size_t sourceId, size_t oneBasedLine) const
+{
+    if (sourceId == 0 || sourceId >= m_sourceFiles.size() || oneBasedLine == 0)
+    {
+        return nullptr;
+    }
+    const SourceFileEntry *entry = m_sourceFiles[sourceId];
+    if (!entry || entry->m_lines.empty())
+    {
+        return nullptr;
+    }
+    const size_t idx = std::min(oneBasedLine - 1, entry->m_lines.size() - 1);
+    return &entry->m_lines[idx];
+}
+
 /**
  * Registers in-memory content under name, precomputes its line table and returns the new 1-based
  * ID, or 0 if the name is already registered. The entry and its strings are allocated in the arena.

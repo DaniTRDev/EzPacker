@@ -472,6 +472,7 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
         }
     }
 
+    std::unordered_map<const a_source_file *, size_t> sourceFileIdCache;
     for (a_routine_ptr r = primaryScope->routines; r != nullptr; r = r->next)
     {
         if (!r->defined || r->memory_region == NULL_region_number ||
@@ -490,7 +491,7 @@ bool EdgFrontendAdapter::lowerIlToMir(DriverContext &ctx, MirBuilderContext &out
             continue;
         }
         EdgFunctionLowerer lowerer(ctx, outMirCtx, it->second, r, fnScope,
-                                   typeMapper, globalVars, functions);
+                                   typeMapper, globalVars, functions, &sourceFileIdCache);
         if (!lowerer.lower())
         {
             return false;

@@ -25,6 +25,7 @@ struct a_dynamic_init;
 struct a_label;
 struct a_routine;
 struct a_scope;
+struct a_source_file;
 struct a_statement;
 struct a_variable;
 struct an_expr_node;
@@ -46,7 +47,8 @@ class EdgFunctionLowerer
                        edg::a_scope *bodyScope,
                        EdgTypeMapper &typeMapper,
                        const std::unordered_map<const edg::a_variable *, MirGlobalVar *> &globalVars,
-                       const std::unordered_map<const edg::a_routine *, MirFunction *> &functions);
+                       const std::unordered_map<const edg::a_routine *, MirFunction *> &functions,
+                       std::unordered_map<const edg::a_source_file *, size_t> *sourceFileIdCache = nullptr);
 
     bool lower();
 
@@ -111,6 +113,8 @@ class EdgFunctionLowerer
     std::unordered_map<const edg::an_expr_node *, MirOperand *> m_reusedValues;
     std::vector<MirBlock *> m_breakTargets;
     std::vector<MirBlock *> m_continueTargets;
+    std::unordered_map<const edg::a_source_file *, size_t> m_localSourceFileIds;
+    std::unordered_map<const edg::a_source_file *, size_t> *m_sourceFileIds = nullptr;
     uint32_t m_blockCounter = 0;
 };
 
