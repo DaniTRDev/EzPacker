@@ -29,7 +29,7 @@ Use Conventional Commits with a concise subject (`<= 72` chars) and a bulleted b
 - <key change 1>
 - <key change 2>
 - Bug found/fixed: <root cause + regression test name> (if applicable)
-- Verified: ctest 155/155 PASS, CheckTargetAbstractionLint 0 violations
+- Verified: ctest 169/169 PASS, CheckTargetAbstractionLint 0 violations
 ```
 
 Rules:
@@ -40,15 +40,15 @@ Rules:
 ## 3. Pushing & Pull Requests
 1. Re-verify tests before pushing:
    ```bash
-   ctest --test-dir build --output-on-failure --timeout 120 -j 8
-   cmake -P cmake/CheckTargetAbstractionLint.cmake
+   ctest --test-dir build --output-on-failure --timeout 180 -j 8
+   cmake -P CMake/CheckTargetAbstractionLint.cmake
    ```
 2. Push your branch:
    ```bash
    git push -u origin <branch-name>
    ```
-3. Open a PR targeting `main` with:
+3. Open a PR targeting `master` (full CI runs on pushes to `master` or manual `workflow_dispatch`) with:
    - **Summary**: what changed and why.
    - **Bugs Found & Regression Tests**: list every bug encountered and the regression test added.
-   - **Documentation Updated**: list updated subproject/root `README.md` files and internal comments.
+   - **Documentation Updated**: list updated subproject/root `README.md` files, internal comments, and `.agents/skills/project-overview/SKILL.md` (when applicable).
    - **Verification**: exact `ctest` pass count and benchmark delta (if perf-relevant).

@@ -132,6 +132,7 @@ Every subproject has its own standalone markdown guide with its design approach,
 
 AI agents working on EzPacker have project-scoped skills and rules — read them before editing or committing:
 
+- **[project-overview](.agents/skills/project-overview/SKILL.md)** — Auto-updating at-a-glance project resume (architecture, component map, binaries, invariants, CI/benchmark status) so agents understand EzPacker immediately without scanning files.
 - **[git-flow](.agents/skills/git-flow/SKILL.md)** — Local branch creation, Conventional Commits with bug/test reporting, and PR checklist.
 - **[edit-rules](.agents/skills/edit-rules/SKILL.md)** — Only change code when needed; report bugs in commits; add & document regression tests for every fix; sync internal and external docs on every code change.
 - **[graphify rule](.agents/rules/graphify.md)** & **[graphify workflow](.agents/workflows/graphify.md)** — Query `graphify-out/` before broad greps for architecture questions, and run `graphify update .` after code edits.
