@@ -135,6 +135,8 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
                                                                   mode.m_index,
                                                                   mode.m_scale,
                                                                   curr->getSourceRef());
+                            if (memOp)
+                            {
                             MirInstructionBuilder ib(ctx, m_currentBlock, InsertionType::Append);
                             ib.swapOperand(curr, memOp, addrOpIdx);
 
@@ -165,6 +167,7 @@ bool MirInstructionSelector::selectBlock(MirBuilderContext *ctx, MirBlock *block
                             }
                             onAddressingModeFolded(mode.m_foldedInstructions.size());
                             prev = curr->getPrev();
+                            }
                         }
                     }
                 }

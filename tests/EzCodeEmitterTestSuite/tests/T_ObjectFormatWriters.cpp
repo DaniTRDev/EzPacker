@@ -935,3 +935,31 @@ TEST_F(EzCodeEmitterTestSuite, TestCoffRelocationOverflowNrelocOvfl)
     EXPECT_EQ(ovflSym, 0u);
     EXPECT_EQ(ovflType, 0u);
 }
+
+// Regression test: RISC-V 64 ELF64 objects must set EF_RISCV_FLOAT_ABI_DOUBLE (0x0004)
+// so LP64D system linkers do not reject them as soft-float modules.
+TEST_F(EzCodeEmitterTestSuite, TestElf64RiscV64SetsLp64dFloatAbiFlag)
+{
+    std::pmr::unordered_map<SectionType, CodeSection *> sections(getAllocator());
+    Helpers::ObjectFormat::CreateElfSections(sections, getAllocator());
+    sections[SectionType::Text]->emit32(0x00008067u); // jalr x0, 0(ra) / ret
+    sections[SectionType::Text]->finalize();
+
+    Elf64Writer rvWriter;
+    rvWriter.setMachine(243); // EM_RISCV
+    std::vector<uint8_t> rvBytes = rvWriter.write(sections);
+    ASSERT_GE(rvBytes.size(), 64u);
+
+    uint32_t rvFlags = 0;
+    std::memcpy(&rvFlags, &rvBytes[48], 4); // Elf64_Ehdr::e_flags offset
+    EXPECT_EQ(rvFlags, 0x0004u);
+
+    Elf64Writer x64Writer;
+    x64Writer.setMachine(62); // EM_X86_64
+    std::vector<uint8_t> x64Bytes = x64Writer.write(sections);
+    ASSERT_GE(x64Bytes.size(), 64u);
+
+    uint32_t x64Flags = 0;
+    std::memcpy(&x64Flags, &x64Bytes[48], 4);
+    EXPECT_EQ(x64Flags, 0u);
+}

@@ -19,7 +19,7 @@
 namespace
 {
 
-constexpr size_t MaxSimplifyRounds = 16;
+constexpr size_t MaxSimplifyRounds = 6;
 
 bool hasEhInstruction(const MirBlock *block)
 {
@@ -46,14 +46,23 @@ MirInstructionFlags effectiveFlags(const MirInstruction *inst)
     return flags;
 }
 
+bool isConditionalFallthroughBranch(const MirInstruction *inst, MirInstructionFlags flags)
+{
+    if (!(flags & MirInstructionFlags::IsBranch))
+        return false;
+    if (inst->getOpCode() == MirInstructionOpCode::BR_COND)
+        return false;
+    return (flags & MirInstructionFlags::IsConditionalBranch) || (flags & MirInstructionFlags::ReadsCPUFlags);
+}
+
 bool isBlockTerminatorInst(const MirInstruction *inst)
 {
     const MirInstructionFlags flags = effectiveFlags(inst);
     if (flags & MirInstructionFlags::IsReturn)
         return true;
+    if (flags & MirInstructionFlags::IsBranch)
+        return !isConditionalFallthroughBranch(inst, flags);
     if (flags & MirInstructionFlags::IsTerminator)
-        return true;
-    if ((flags & MirInstructionFlags::IsBranch) && !(flags & MirInstructionFlags::ReadsCPUFlags))
         return true;
     return false;
 }
@@ -119,7 +128,7 @@ void collectBlockSuccessors(MirFunction *func, const MirBlock *block, std::vecto
                     }
                 }
             }
-            if (!(flags & MirInstructionFlags::ReadsCPUFlags))
+            if (!isConditionalFallthroughBranch(inst, flags))
             {
                 hasUnconditional = true;
                 break;
@@ -154,6 +163,7 @@ bool blockHasPhis(const MirBlock *block)
     {
         if (inst->getOpCode() == MirInstructionOpCode::PHI)
             return true;
+        break;
     }
     return false;
 }
@@ -488,6 +498,20 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
     MirBlockBuilder blockBuilder(m_ctx, func);
     std::vector<MirBlock *> succsScratch;
 
+    bool funcHasEh = false;
+    for (const MirBlock *b : func->getBlocks())
+    {
+        if (hasEhInstruction(b))
+        {
+            funcHasEh = true;
+            break;
+        }
+    }
+    auto blockHasEh = [funcHasEh](const MirBlock *b) -> bool
+    {
+        return funcHasEh && hasEhInstruction(b);
+    };
+
     for (size_t round = 0; round < MaxSimplifyRounds; ++round)
     {
         bool roundModified = false;
@@ -495,7 +519,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
         // 1. Constant BR_COND folding.
         for (MirBlock *block : func->getBlocks())
         {
-            if (hasEhInstruction(block))
+            if (blockHasEh(block))
                 continue;
 
             MirInstruction *term = getTerminatorInst(block);
@@ -560,7 +584,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
         // 2. Trivial PHI folding.
         for (MirBlock *block : func->getBlocks())
         {
-            if (hasEhInstruction(block))
+            if (blockHasEh(block))
                 continue;
 
             std::vector<MirInstruction *> phis;
@@ -569,8 +593,11 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
             {
                 if (inst->getOpCode() == MirInstructionOpCode::PHI)
                     phis.push_back(inst);
-                else if (!firstNonPhi)
+                else
+                {
                     firstNonPhi = inst;
+                    break;
+                }
             }
 
             for (MirInstruction *phi : phis)
@@ -667,7 +694,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
             std::vector<MirBlock *> unreachableBlocks;
             for (MirBlock *b : func->getBlocks())
             {
-                if (b != entry && reachable.find(b) == reachable.end() && !hasEhInstruction(b))
+                if (b != entry && reachable.find(b) == reachable.end() && !blockHasEh(b))
                 {
                     unreachableBlocks.push_back(b);
                 }
@@ -711,7 +738,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
 
         for (MirBlock *b : blockSnapshot)
         {
-            if (b == entry || b->getOwner() != func || hasEhInstruction(b))
+            if (b == entry || b->getOwner() != func || blockHasEh(b))
                 continue;
             if (b->getInstrCount() != 1)
                 continue;
@@ -725,7 +752,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
                 continue;
 
             MirBlock *c = func->getBlock(cRef->getRefId());
-            if (!c || c == b || hasEhInstruction(c))
+            if (!c || c == b || blockHasEh(c))
                 continue;
 
             const bool cHasPhis = blockHasPhis(c);
@@ -733,7 +760,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
 
             for (MirBlock *p : predsCopy)
             {
-                if (!p || p == b || p->getOwner() != func || hasEhInstruction(p))
+                if (!p || p == b || p->getOwner() != func || blockHasEh(p))
                     continue;
 
                 // Avoid conflicting duplicate predecessor in a C-PHI.
@@ -790,7 +817,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
 
         for (MirBlock *a : blockSnapshot)
         {
-            if (!a || a->getOwner() != func || hasEhInstruction(a))
+            if (!a || a->getOwner() != func || blockHasEh(a))
                 continue;
 
             collectBlockSuccessors(func, a, succsScratch);
@@ -798,7 +825,7 @@ MirPassResult MirCfgSimplifyPass::run(IntrusiveLinkedList<MirFunction>::const_it
                 continue;
 
             MirBlock *b = succsScratch[0];
-            if (!b || b == a || b == entry || b->getOwner() != func || hasEhInstruction(b))
+            if (!b || b == a || b == entry || b->getOwner() != func || blockHasEh(b))
                 continue;
 
             if (b->getPredecessors().size() != 1 || b->getPredecessors()[0] != a)

@@ -41,7 +41,13 @@ enum class TargetCodeRelocationType : uint8_t
     SecRel32,
 
     /** 16-bit section index (COFF IMAGE_REL_AMD64_SECTION = 0x000A). */
-    SectionIdx16
+    SectionIdx16,
+
+    /** Upper 20-bit split absolute address fixup (e.g., RISC-V R_RISCV_HI20 = 26). */
+    AbsHi20,
+
+    /** Lower 12-bit signed split absolute address fixup (e.g., RISC-V R_RISCV_LO12_I = 27). */
+    AbsLo12
 };
 
 /**

@@ -88,7 +88,10 @@ CommandLineParser::CommandLineParser() { setupArguments(); }
 // Registers every supported flag, option and positional argument with the argparse program.
 void CommandLineParser::setupArguments()
 {
-    m_program = std::make_unique<argparse::ArgumentParser>("EzDslCli", "1.0.0", argparse::default_arguments::help);
+#ifndef EZPACKER_VERSION_STRING
+#define EZPACKER_VERSION_STRING "1.0.0"
+#endif
+    m_program = std::make_unique<argparse::ArgumentParser>("EzDslCli", EZPACKER_VERSION_STRING, argparse::default_arguments::help);
 
     m_program->add_description("EzDSL Compiler Backend Driver & Code Generator Tool");
 
@@ -358,6 +361,6 @@ std::string CommandLineParser::getHelp() const
 }
 
 // Returns the static tool version banner.
-std::string CommandLineParser::getVersion() const { return "EzDslCli version 1.0.0 (EzPacker Compiler Suite)"; }
+std::string CommandLineParser::getVersion() const { return std::string("EzDslCli version ") + EZPACKER_VERSION_STRING + " (EzPacker Compiler Suite)"; }
 
 } // namespace Cli

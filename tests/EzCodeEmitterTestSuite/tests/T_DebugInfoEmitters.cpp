@@ -53,7 +53,13 @@ std::string runCommandAndCapture(const std::string &cmd, int &exitCode)
         output += buffer.data();
     }
     const int status = pclose(pipe);
+#if defined(_WIN32)
+    // The Windows CRT does not provide wait-status encoding macros (WIFEXITED/WEXITSTATUS);
+    // popen/pclose surface the child exit code directly, so use the raw status.
+    exitCode = status;
+#else
     exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
     return output;
 }
 
@@ -295,7 +301,11 @@ TEST_F(EzCodeEmitterTestSuite, TestDwarf5X86_64WithReadelf)
 
     int exitCode = -1;
     const std::string out = runCommandAndCapture(
+#ifdef _WIN32
+            "readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
             "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
     std::filesystem::remove(tmpObj);
 
     EXPECT_EQ(exitCode, 0) << out;
@@ -355,7 +365,11 @@ TEST_F(EzCodeEmitterTestSuite, TestDwarf5RiscV64WithReadelf)
 
     int exitCode = -1;
     const std::string out = runCommandAndCapture(
+#ifdef _WIN32
+            "readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
             "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
     std::filesystem::remove(tmpObj);
 
     EXPECT_EQ(exitCode, 0) << out;
@@ -564,7 +578,11 @@ TEST_F(EzCodeEmitterTestSuite, TestFunctionPointerBitfieldLeafAndRiscVCfa)
         }
         int exitCode = -1;
         const std::string out = runCommandAndCapture(
-                "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+    #ifdef _WIN32
+            "readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
+            "LC_ALL=C readelf --debug-dump=info,abbrev,line,str,frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
         std::filesystem::remove(tmpObj);
 
         EXPECT_EQ(exitCode, 0) << out;
@@ -635,7 +653,11 @@ TEST_F(EzCodeEmitterTestSuite, TestFunctionPointerBitfieldLeafAndRiscVCfa)
         }
         int exitCode = -1;
         const std::string out = runCommandAndCapture(
+#ifdef _WIN32
+                "readelf --debug-dump=frames " + tmpObj.string() + " 2>&1", exitCode);
+#else
                 "LC_ALL=C readelf --debug-dump=frames " + tmpObj.string() + " 2>&1", exitCode);
+#endif
         std::filesystem::remove(tmpObj);
 
         EXPECT_EQ(exitCode, 0) << out;

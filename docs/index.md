@@ -1,232 +1,138 @@
-# EzPacker: Modern C++20 Compiler Backend & Code Generation Framework
+# EzPacker Architecture & Design Manual
 
-Welcome to the comprehensive documentation for **EzPacker**.
+**Version:** `1.0.0`
 
-EzPacker is a modular, high-performance compiler backend, machine intermediate representation (MIR) framework, and binary code generation engine written in ISO C++20. It accepts strongly-typed, SSA-form machine intermediate representation and transforms it into native, relocatable machine code object files (**ELF64** for Linux; **PE/COFF** for Windows) targeting x86-64 (with SSE and AVX vector extensions) and native 64-bit RISC-V (**riscv64** with RV64GCV, Bitmanip Zba/Zbb/Zbc/Zbs, and 128/256-bit RVV 1.0 vector extensions).
-
----
-
-## 1. Global Architecture Overview
-
-EzPacker's end-to-end pipeline cleanly separates target-independent optimization and lowering stages from architecture-specific definitions:
-
-```mermaid
-flowchart TD
-    subgraph Frontend["1. Frontend & Input"]
-        InputMIR["Source MIR (.mir)"] --> Parser["MirLexer & MirParser"]
-        InputC["C Source (.c, .i)"] --> CFrontend["Standalone C11 Frontend\n(ChibiccWrapper, CFrontendTypeMapper,\nCFrontendFunctionLowerer, CFrontendAdapter)"]
-        Parser --> InMemMIR["In-Memory SSA MIR\n(MirFunction, MirBlock, MirInstruction)"]
-        CFrontend --> InMemMIR
-    end
-
-    subgraph MiddleEnd["2. Middle-End Analysis & Optimization"]
-        InMemMIR --> CFGPass["CodeFlowAnalysisPass\n(CFG, Dominance Tree)"]
-        CFGPass --> SSAPass["NonSsaToSsaPass\n(Phi Node Placement, Renaming)"]
-        SSAPass --> LivenessPass["LivenessAnalysisPass\n(Bit-Vector Dataflow, Live Intervals)"]
-        LivenessPass --> PeepholePass["MirPeepholePass (-O1/-O2/-Os)\n(Algebraic Identities, Self-Moves, Dead Code, Fall-Through)"]
-    end
-
-    subgraph Lowering["3. Target Lowering Pipeline (EzTriple)"]
-        PeepholePass --> Legalizer["MirLegalizerPass\n(3-Tier Legality Matrix: Widen, Narrow, Lower)"]
-        Legalizer --> ABILower["MirAbiLowererPass\n(Token Lowering, Parameter & Return Registers)"]
-        ABILower --> ISel["MirInstructionSelectorPass\n(Bottom-Up Maximal Munch, Load-Folding)"]
-        ISel --> RegAlloc["MirRegisterAllocatorPass\n(Chaitin-Briggs Coloring, Conservative Coalescing, Copy Removal)"]
-        RegAlloc --> FrameLower["MirFrameLowererPass\n(Prologue/Epilogue Insertion, Stack Layout)"]
-        FrameLower --> TargetPeephole["MirTargetPeepholePass (-O1/-O2/-Os)\n(Machine Move Removal, Spill Forwarding, Dead Stores)"]
-    end
-
-    subgraph Backend["4. Machine Code Emission (EzCodeEmitter)"]
-        TargetPeephole --> CodeEmitter["GenericCodeEmitter\n(X86_64InstructionEncoder, BranchRelaxer)"]
-        CodeEmitter --> Sections["CodeSection (.text, .data, .rodata) &\nRelocations (ObjectRelocEntry)"]
-        Sections --> ObjectWriter{"IObjectWriter\n(Format Dispatch)"}
-        ObjectWriter -->|Linux / BSD| ElfWriter["Elf64Writer\n(System V ELF64 .o)"]
-        ObjectWriter -->|Windows| CoffWriter["CoffWriter\n(Microsoft PE/COFF .obj)"]
-    end
-
-    subgraph Linking["5. Linking & Runtime (EzLinker / ez-ld)"]
-        ElfWriter --> Linker["EzLinkerDriver\n(Toolchain Detection & Command Synthesis)"]
-        CoffWriter --> Linker
-        Linker --> Runtime["Injected Runtimes:\n- Freestanding EzStd.mir (Standalone Standard Library)\n- Hosted EzMusl (Vendored musl 1.2.5 C11 Runtime & CRT)\n- Compiler Legalizer Helpers (compiler-rt / libgcc)\n- Freestanding EzExceptionRuntime (Custom SjLj & RTTI)"]
-        Runtime --> SystemLinker{"System Linker\n(lld, link.exe, ld, gcc)"}
-        SystemLinker --> FinalBin["Native Executable (.exe / ELF)\nor Shared Library (.dll / .so)"]
-    end
-```
-
-### The Declarative DSL Architecture (`EzDsl`)
-Instead of hand-coding thousands of lines of fragile C++ tables for hardware registers, instruction encodings, and calling conventions, EzPacker uses a suite of domain-specific languages:
-
-```mermaid
-flowchart LR
-    subgraph DSLInputs["Declarative DSL Sources"]
-        TDesc[".tdesc\n(Target Descriptors)"]
-        EZCC[".ezcc\n(Calling Conventions)"]
-        LAD[".lad\n(Legalization Actions)"]
-        LRD[".lrd\n(Rewrite Rules)"]
-        IDF[".idf\n(Instructions & Encodings)"]
-        ISF[".isf\n(Pattern Matching Trees)"]
-    end
-
-    subgraph Toolchain["EzDsl Meta-Compiler Toolchain"]
-        Lexer["EzDsl::Lexer\n(lexy combinators)"]
-        Sema["EzDsl::Sema\n(Type checking & dialects)"]
-        CodeGen["EzDsl::CodeGenerators\n(C++ synthesizers)"]
-    end
-
-    subgraph Runtime["Synthesized C++ Artifacts"]
-        Headers["Runtime Lookup Tables\n& Matcher Classes"]
-    end
-
-    DSLInputs --> Lexer --> Sema --> CodeGen --> Headers
-    Headers --> Lowering
-```
+This manual explains **what EzPacker does**, **why it is structured around a single in-place Intermediate Representation (`EzMir`)**, and **how every subsystem collaborates** from source parsing and build-time DSL code generation down to binary ELF64/PE-COFF emission, code virtualization, and cross-OS linking. Every diagram, pass sequence, and contract below is extracted directly from the C++20 source tree.
 
 ---
 
-## 2. Core Capabilities & Design Highlights
+## 1. System Overview & Layer Dependency Graph
 
-- **Pure C++20 Design**: Leverages concepts, `<format>`, ranges, and polymorphic memory resources (`std::pmr`) for memory efficiency and zero heap fragmentation during pass execution.
-- **Modular C11 Frontend (`chibicc`) & Hosted `musl` StdLib (`EzMusl`)**: Direct ingestion of C source files (`.c`) and preprocessed files (`.i`) using a clean, modular frontend (`ChibiccWrapper`, `CFrontendTypeMapper`, `CFrontendFunctionLowerer`, `CFrontendAdapter`). Supports both freestanding (`-ffreestanding`, default) and hosted (`-fhosted`) environments, bundling all 9 freestanding headers and vendored `musl` 1.2.5 ISO C11 headers (`include/musl`), lowering directly to SSA MIR with full GNU attribute support and cross-platform standard C runtime linking (`EzMusl`).
-- **Multi-Stage Optimization Pipeline**: Generic SSA peephole optimizer (`MirPeepholePass`), conservative copy/two-address register coalescing (George & Briggs criteria) with copy affinity coloring, redundant copy elimination, and post-frame machine peephole optimizer (`MirTargetPeepholePass`).
-- **Table-Driven 3-Tier Legalizer & Libcalls**: Dense primary matrix indexed by opcode and compact type provides $O(1)$ legality dispatch, combined with multi-slot signature matchers, compiler-rt runtime libcall mappings (`__multi3`, `__divti3`), and declarative algebraic strength reduction rules.
-- **Bottom-Up Maximal Munch Instruction Selection**: Tree-matching pattern matching that automatically synthesizes SIB addressing modes, performs opportunistic memory load-folding (`ADD64rm`), and prioritizes AVX over SSE via cost-ordered matching.
-- **Dual-Strategy Register Allocator (`IRegisterAllocationStrategy`)**: Fast O(N log N) **Linear-Scan** (`LinearScanStrategy`) at `-O0` for rapid compilation, and full **Chaitin-Briggs Graph-Coloring** (`GraphColoringStrategy`) at `-O1`/`-O2`/`-Os` with interference graph construction, optimistic simplification, spilling, and conservative coalescing across GPR and FPR/VR256 banks.
-- **Deterministic Parallel Backend (`-j` / `--jobs`)**: `EzCore::Concurrency::ThreadPool` and `parallelFor` execute the per-function MIR optimization, legalization, instruction selection, register allocation, and frame lowering pipeline concurrently using isolated per-worker PMR arenas, per-worker target pass instances, thread-local diagnostic buffers, and deterministic in-order telemetry merging.
-- **Dual Calling Convention & Binary Format Support**: Built-in support for **System V AMD64**, **Microsoft Win64**, and RISC-V **LP64D** calling conventions, with native emitters for **ELF64** (`.o`) and **PE/COFF** (`.obj`), including **DWARF v5** and **CodeView CV8 C13 / PDB** debug information (`-g`, `-g1`, `-g2`).
-- **Complete Vector Extension & VEX Support**: Implication-aware CPU feature tracking supporting SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, AVX, and AVX2 with dedicated 256-bit `VR256` YMM registers and table-driven 2-byte (`0xC5`) / 3-byte (`0xC4`) VEX prefix encoding.
-- **Modular Target Architecture**: `EzTargets` organized into clean architectural subsystems (`InstructionSelector`, `FrameLowerer`, `RegisterAllocator`, `Lowering`, `Descriptors`, `Relocation`, `CodeEmitter`, `BranchRelaxation`, `Encoding`) eliminating legacy fallback code.
+EzPacker is organized into **12 C++/C library and executable directories** plus verification, benchmarking, and visual inspection tooling:
 
----
+![EzPacker End-to-End Architecture](assets/architecture-overview.svg)
 
-## 3. Documentation Navigation
+### Strict Acyclic Layering
 
-### 📖 Essential Guides
-- **[First Steps & Quickstart](first_steps.md)**: Write your first MIR module, compile to native object code, inspect intermediate pipeline states, and link with host C/C++ toolchains.
-- **[Comprehensive Build Guide](build_guide.md)**: Toolchain requirements, CMake configuration options, step-by-step compilation on Windows and Linux, running test suites, web IDE setup, and generating docs.
-- **[Examples & Use Cases](examples.md)**: In-depth technical walkthrough of bundled MIR and C11 modules (arithmetic, control flow, ABI lowering, crypto hashing, load-folding, recursion, epilogues, exceptions, float conversions, vector SIMD/AVX, YARPGen C kernels, and hosted C11 telemetry pipelines).
-- **[How to Build a Target Architecture](how_to_build_a_target.md)**: Complete architectural tutorial on adding a new CPU architecture backend to EzPacker from first principles.
-- **[Debugging Information Guide](debug_information.md)**: End-to-end architecture and user guide for DWARF v5 (ELF64) and CodeView CV8 / PDB (PE/COFF) debug generation, CLI flags, and GDB/WinDbg workflows.
-- **[Web Developer Workbench Guide](web_workbench.md)**: Live interactive compiler explorer, fine-grained pass inspection with delta diffing, CFG/liveness analyzers, and COFF/ELF binary dissection.
-- **[YARPGen Differential Testing](yarpgen_differential_testing.md)**: Dual-mode testing infrastructure (bulk multi-file compilation + 3,600+ LOC single-file mega stress test) comparing EzPacker against GCC/Clang with automated reproducer triage.
-- **[Compiler Stage Performance Benchmarks](performance_benchmarks.md)**: Release-mode per-stage/per-pass timing breakdown, empirical scaling analysis, and comparisons against GCC and public compilers.
-- **[Technical TODOs & Optimization Roadmap](todos.md)**: Catalog of identified technical debt, incomplete runtime facilities, future middle-end optimization passes, and architecture expansions.
-
-### 🌐 Interactive Web Compiler Explorer (`web/`)
-EzPacker includes a full-stack, local-first web application featuring:
-- **Live Monaco Editor**: Syntax highlighting for both C11 source and EzPacker SSA MIR with auto-detection.
-- **Multi-Stage Pipeline Inspection**: Side-by-side inspection of Generic MIR, Legalized MIR, Lowered Machine MIR, and Native Assembly.
-- **Interactive CFG & Dataflow Viewers**: Rendered control flow graphs and live-interval liveness matrices for all compilation passes.
-- **Object Binary Dissector**: In-depth PE/COFF and ELF64 section, symbol, and relocation table inspection.
-- **Doxygen Documentation Bridge**: Interactive hovering over symbols to reveal docstrings, parameters, return types, and definitions extracted from Doxygen XML.
-
-To launch the web interface:
-```bash
-# Start the full-stack server (serves the pre-built web client at http://localhost:3001)
-npm start --prefix web/server
-```
-
-### 🏛️ Subproject Overviews
-Every non-vendored subproject in the repository is documented in detail:
-
-| Subproject | Description | Documentation |
-| :--- | :--- | :--- |
-| **`EzCore`** | Foundational utilities: PMR allocators, diagnostic engine, `FlexInt`/`FlexFloat`, `DenseBitSet`, `IntrusiveLinkedList`, `SourceManager`. | [EzCore Guide](projects/EzCore.md) |
-| **`EzMir`** | Machine Intermediate Representation: `MirFunction`, `MirBlock`, `MirInstruction`, `MirOperand`, `MirType`, SSA pass framework, parser, and printer. | [EzMir Guide](projects/EzMir.md) |
-| **`EzDsl`** | Meta-compiler toolkit: Lexer, Sema, CodeGenerators, and `EzDslCli` driver for all 10 DSL dialects. | [EzDsl Guide](projects/EzDsl.md) |
-| **`EzCodeEmitter`** | Binary code emission: section management, relocations, `Elf64Writer` (ELF64), and `CoffWriter` (PE/COFF). | [EzCodeEmitter Guide](projects/EzCodeEmitter.md) |
-| **`EzTriple`** | Target-independent backend lowering: Legalizer, ABI lowerer, instruction selector, register allocator, and frame lowerer. | [EzTriple Guide](projects/EzTriple.md) |
-| **`EzCompiler`** | Driver application: command-line parsing, `DriverContext`, target resolver, compilation pipeline, emission engine (`ezc`), and telemetry. | [EzCompiler Guide](projects/EzCompiler.md) |
-| **`EzTargets`** | Architecture backends: modular x86-64 and RISC-V 64-bit targets (synthesized `X86_64TargetDesc` and `RiscV64TargetDesc`, `VR256` registers, VEX prefix encoder, RV64GCV + Bitmanip `Zba`/`Zbb`/`Zbc`/`Zbs` table-driven encoder, 128/256-bit RVV SIMD with `vsetvli`/`vsetivli`, compiler-rt libcalls, `X86_64FrameLowerer`, `RiscV64FrameLowerer`, `BranchRelaxer`). | [EzTargets Guide](projects/EzTargets.md) |
-| **`EzMusl`** | Vendored `musl` 1.2.5 ISO C11 standard runtime library configured via `EzCMK`: complete `<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<math.h>`, `<ctype.h>`, `<assert.h>`, `<time.h>`, `<errno.h>`, CRT startup (`crt1.o` / `mainCRTStartup`), and Win32/Linux OS layers. | [EzMusl Guide](projects/EzMusl.md) |
-| **`EzLinker`** | System linker driver and freestanding runtime: automated toolchain detection (`lld`, `link.exe`), decoupled C stdlib, freestanding `EzStd.mir`, and custom assembly `EzExceptionRuntime` (`ez-ld`). | [EzLinker Guide](projects/EzLinker.md) |
-| **`web`** | Compiler Explorer & Web IDE: React/Vite client and Node.js bridge for live interactive compilation, CFG inspection, and Doxygen symbol exploration. | [Web Guide](web_workbench.md) |
-
-### 🔍 Complete API Reference
-- **[Generated Doxygen API Documentation](doxygen/index.html)**: Interactive class hierarchies, inheritance diagrams, member documentation, and source code cross-references. Generate locally on demand via:
-  ```bash
-  cmake --build <build-dir> --target doxygen
-  # or
-  cmake --build <build-dir> --target docs
-  ```
+| Tier | Subprojects | Allowed Internal Dependencies | Key Architectural Rule |
+| :---: | :--- | :--- | :--- |
+| **0** | `LibBf` (`LibBF` target) | *None* (pure C99) | Host-independent arbitrary-precision IEEE-754 soft-float backing `FlexFloat`. |
+| **1** | `EzCore` | `LibBF` (+ vendored `EzLib`, `libtommath`) | Shared PMR memory, containers, numbers, diagnostics, `TargetTriple`, format-neutral `DebugInfo`, `ThreadPool`. |
+| **2** | `EzMir` | `EzCore` (+ `foonathan::lexy`, generated tables) | **Hard Firewall:** Must **never** link or `#include` `EzTriple` or `EzTargets`, nor contain target/ABI literals (`CheckTargetAbstractionLint.cmake`). |
+| **2 (Build)** | `EzDsl` (`EzDslCli`) | `EzCore`, `foonathan::lexy`, target `*Dsl` plugins | Runs at CMake build time to generate C++20 `constexpr` tables for `EzMir` and `EzTargets`. |
+| **3** | `EzCodeEmitter` | `EzMir`, `EzCore` | Format writers (`Elf64Writer`, `CoffWriter`), debug emitters (`Dwarf5Emitter`, `CodeViewEmitter`), and `CodeSection` streams. |
+| **3** | `EzProtector` | `EzCodeEmitter`, `EzMir`, `EzCore` | Kahn-scheduled SSA obfuscation, tiered VM bytecode compiler, and C/ASM runtime (`EzProtectorRuntime`). |
+| **4** | `EzTriple` | `EzMir`, `EzCore`, `EzCodeEmitter` | Shared backend passes (`Legalizer`, `AbiLowerer`, `InstructionSelector`, `RegisterAllocator`, `FrameLowerer`, `BlockLayout`, `TargetPeephole`) + `TargetTransformInfoAdapter`. |
+| **5** | `EzTargets` (`X86_64`, `RiscV64`) | `EzTriple`, `EzCodeEmitter`, `EzMir`, `EzCore` | Concrete DSL specs (`targets/<arch>/*`) + thin C++ target hooks (addressing modes, encoders, branch relaxers, relocations). |
+| **6** | `EzCompiler` (`ezc`) | `EzTargets`, `EzTriple`, `EzProtector`, `EzCodeEmitter`, `EzMir`, `EzCore`, `edg_frontend` | Top-level driver, in-process EDG C11/C++20* lowerer, LPT `-j N` parallel pipeline, `ProtectorRuntimeBuilder`, JSON telemetry. |
+| **6** | `EzLinker` (`ez-ld`) & `EzMusl` | `EzCore` | Cross-OS system-linker discovery/invocation, SjLj `EzExceptionRuntime`, and bundled `musl` 1.2.5 (`libEzMusl.a` / `EzMusl.lib`). |
 
 ---
 
-## 4. Quick Taste of EzPacker
+## 2. How the Single Unified IR (`EzMir`) Lowers In Place
 
-### 4.1 Native Machine Intermediate Representation (MIR)
+Most production compilers maintain two distinct IR trees (e.g., LLVM IR vs. MachineIR, or GCC GIMPLE vs. RTL) and pay a full translation/allocation tax when crossing the middle-end/backend boundary. EzPacker avoids that translation cost by designing `EzMir` to hold **both** high-level target-agnostic operations and low-level physical machine instructions inside the same intrusive `MirFunction` container:
 
-```mir
-// compute.mir
-fn @dot3(i32 %x1, i32 %y1, i32 %x2, i32 %y2) -> i32 {
-entry:
-    %p1 = IMUL i32 %x1, %y1;
-    %p2 = IMUL i32 %x2, %y2;
-    %dot = ADD i32 %p1, %p2;
-    RET i32 %dot;
-}
-```
+![Unified In-Place IR Progression](assets/unified-ir-progression.svg)
 
-Compile directly to an assembly listing:
-```bash
-EzCompiler compute.mir --emit-asm
-```
+### State Transitions Across Pipeline Stages
 
-Generated x86-64 Assembly (Linux System V AMD64):
-```nasm
-dot3:
-    push    rbp
-    mov     rbp, rsp
-    imul    edi, esi
-    imul    edx, ecx
-    add     edi, edx
-    mov     eax, edi
-    mov     rsp, rbp
-    pop     rbp
-    ret
-```
+| Aspect | Stage 1: Raw MIR (`EDG` / `MirParser`) | Stage 2: Middle-End SSA (`--emit-mir`) | Stage 3: Legalized MIR (`--emit-legalized-mir`) | Stage 4: Lowered MIR (`--emit-lowered-mir` / `-S`) | Stage 5: Binary Object (`-o`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Instructions** | Generic `MirInstructionOpCode` (`ALLOC`, `LOAD`, `STORE`, `ADD`, `CMP_*`, `BR_COND`) | Generic opcodes + `PHI` nodes | Target-legal generic opcodes + `PUSH_ARG`/`POP_ARG` + libcall `CALL`s | `MirTargetInstructionDesc` bound (`ADD64rr`, `ADDI64ri`, etc.) | Encoded machine bytes inside `CodeSection` |
+| **Registers** | Non-SSA virtual registers (`MirRegisterRef`) | Pruned SSA virtual registers | Legal-width virtual registers | Physical CPU registers (`rax`, `xmm0`, `x10`/`a0`, `v0`) | Hardware encoding bits (REX/VEX/ModRM or RV64 `rd`/`rs1`/`rs2`) |
+| **PHI Nodes** | None (or explicit if parsed from `.mir`) | Inserted by `NonSsaToSsaPass` | Preserved (widened if needed via `.lad`) | **Eliminated inside `MirInstructionSelectorPass`** via critical-edge splitting & cycle-free parallel edge copies | Gone |
+| **Local Stack** | `ALLOC` creates `StackFrameObject` slots | `-O1/-O2/-Os`: promoted by `MirMem2RegPass`<br>`-O0`: kept on stack for `-g` | Additional `StackFrameObject`s added for ABI stack args/SRET | Spill slots allocated by RA; `MirFrameLowererPass` resolves `%stack[N]` to `[FP/SP + disp]` | Concrete stack displacements + `.eh_frame` / `.pdata` / `DW_OP_fbreg` |
 
-### 4.2 Standalone Freestanding C11 (Microcontrollers & Kernels)
+---
 
-EzPacker's embedded modular C frontend compiles pure standalone C11 with **zero dependencies on hosted libc**:
+## 3. Exact Optimization & Lowering Pass Matrix (`CompilationPipeline.cpp`)
 
-```c
-// gpio_driver.c (Freestanding Baremetal MMIO)
-#include <stdint.h>
-#define GPIO_ODR (*(volatile uint32_t *)0x40020014UL)
+The table below reflects the **exact** execution order in `EzCompiler/src/CompilationPipeline.cpp`:
 
-void toggle_pin(uint8_t pin) {
-    GPIO_ODR ^= (1UL << pin);
-}
-```
+| Order | Stage | Pass | `-O0` | `-O1` | `-Os` | `-O2` | Notes |
+| ---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | Module | `MirInlinerPass` | — | **Yes** (25/100) | — | **Yes** (45/180/800) | Bottom-up direct-call inliner + dead internal function pruning; skipped at `-Os` to prevent code bloat. |
+| 2 | Verify | `MirVerifierPass` | **Yes** | **Yes** | **Yes** | **Yes** | Checks arity, bitwidths, terminators, and CFG invariants per function. |
+| 3 | Middle-End | `CodeFlowAnalysisPass` | **Yes** | **Yes** | **Yes** | **Yes** | Builds preds/succs, RPO, Cooper-Harvey-Kennedy dominators, and natural loops (`MirAliasAnalysisPass` also registered). |
+| 4 | Middle-End | `MirMem2RegPass` | — | **Yes** | **Yes** | **Yes** | Promotes non-escaping scalar `ALLOC` slots prior to SSA renaming. Skipped at `-O0` so `-g` preserves local stack slots. |
+| 5 | Middle-End | `NonSsaToSsaPass` | **Yes** | **Yes** | **Yes** | **Yes** | Pruned SSA construction (dominance-frontier `PHI` placement + renaming). |
+| 6 | Middle-End | `MirCfgSimplifyPass` | — | **Yes** | **Yes** | **Yes** | Folds constant branches, threads jumps, merges linear blocks, removes unreachable blocks. |
+| 7 | Middle-End | `MirGvnPass` | — | **Yes** | **Yes** | **Yes** | Dominator-scoped GVN/CSE, constant/copy propagation, local load forwarding, worklist DCE. |
+| 8 | Middle-End | `MirLicmPass` | — | — | — | **Yes** | Innermost-first loop-invariant code motion; queries `IMirTargetTransformInfo::isLegalImmediate` to avoid hoisting cheap rematerializable constants. |
+| 9 | Middle-End | `MirGvnPass` *(post-LICM)* | — | — | — | **Cond** | Runs only when `MirLicmPass` modified the function; preserves cached CFG analysis. |
+| 10 | Middle-End | `MirLoopRotatePass` | — | — | — | **Yes** | Rotates top-tested `while` loops into guarded bottom-tested `do-while` loops (1 branch/iter). |
+| 11 | Middle-End | `MirIndVarStrengthReducePass` | — | — | — | **Yes** | Rewrites affine `iv * stride` multiplies into additive latch `PHI` accumulators using `FlexInt`. |
+| 12 | Middle-End | `MirPeepholePass` | — | **Yes** | **Yes** | **Yes** | Algebraic identities, `FlexInt`/`FlexFloat` folding, TTI-guarded pow2 div/rem shifts, redundant move/jump cleanup. |
+| 13 | Middle-End | `MirCfgSimplifyPass` *(cleanup)* | — | **Cond** | **Cond** | **Cond** | Runs if GVN, loop passes, or Peephole mutated the function, followed by `CodeFlowAnalysisPass` + `LivenessAnalysisPass`. |
+| *Barrier* | *Protection* | *`EzProtector::ProtectionPipeline`* | *Opt* | *Opt* | *Opt* | *Opt* | *Runs only when `--ezprot-profile` or `--ezprot_debug` is set (serial module barrier).* |
+| 14 | Legalize | `MirFunctionSignatureLegalizerPass` | **Yes** | **Yes** | **Yes** | **Yes** | Lowers function entry/return signatures (`SRET` hidden pointer for `>8B` structs, `POP_ARG`/`END_ARG`). |
+| 15 | Legalize | `MirLegalizerPass` | **Yes** | **Yes** | **Yes** | **Yes** | Worklist legalization driven by `.lad` action tables, `.lrd` rewrite rules, and `TargetLibcallRegistry`. |
+| 16 | Lowering | `MirAbiLowererPass` | **Yes** | **Yes** | **Yes** | **Yes** | Maps args/returns/varargs onto `.ezcc` pre-colored physical registers and `%stack[N]` slots (`Win64`, `SysV_AMD64`, `LP64D`). |
+| 17 | Lowering | `MirInstructionSelectorPass` | **Yes** | **Yes** | **Yes** | **Yes** | Eliminates `PHI`s (critical-edge split + parallel copy cycle breaking), runs maximal-munch `.isf` matching + target C++ selectors (x86 SIB folding, RVV `vsetvli` caching). |
+| 18 | Lowering | `MirRegisterAllocatorPass` | **LinScan** | **Color+Coal** | **Color+Coal** | **Color+Coal** | `-O0`: `LinearScanStrategy` (no coalescing). `-O1/-O2/-Os`: Chaitin-Briggs `GraphColoringStrategy` + integrated George/Briggs coalescing. |
+| 19 | Lowering | `MirFrameLowererPass` | **Yes** | **Yes** | **Yes** | **Yes** | Finalizes aligned stack layout, lowers `ALLOC`/`DALLOC`, emits prologue/epilogue, resolves `%stack[N]` to `[FP/SP + disp]`. |
+| 20 | Lowering | `MirBlockLayoutPass` | — | **Yes** | **Yes** | **Yes** | Orders basic blocks to maximize fall-through branches. |
+| 21 | Lowering | `MirTargetPeepholePass` | — | **Yes** | **Yes** | **Yes** | Eliminates post-RA identity moves and target machine redundancies. |
 
-```bash
-# Compile directly to native object code
-ezc -O2 gpio_driver.c -o gpio_driver.o
-```
+---
 
-### 4.3 Hosted ISO C11 with `musl` Runtime (`EzMusl`)
+## 4. Build-Time DSL Meta-Compilation (`EzDsl`)
 
-EzPacker can compile standard hosted C11 code, automatically resolving staged `musl` C11 headers and linking against the vendored `EzMusl` runtime:
+`EzDsl` replaces macro-heavy code generation with **8 dedicated Lexy grammars** (plus 2 embedded sub-grammars: `register_bank` inside `.tdesc` and `ENCODING` inside `.idf`) feeding **10 specialized C++ emitters**:
 
-```c
-// hello_hosted.c
-#include <stdio.h>
-#include <stdlib.h>
-#include <assert.h>
+![EzDsl Meta-Compiler Matrix](assets/dsl-codegen-matrix.svg)
 
-int main(void) {
-    int *data = (int *)malloc(4 * sizeof(int));
-    assert(data != NULL);
-    for (int i = 0; i < 4; i++) data[i] = (i + 1) * 10;
-    printf("Result: %d, %d, %d, %d\n", data[0], data[1], data[2], data[3]);
-    free(data);
-    return 0;
-}
-```
+Because `.tdesc` and `.lad` capture pointer width, register banks, displacement types, and per-opcode/type legality, `EzTriple::TargetTransformInfoAdapter` exposes that generated metadata through `EzMir::IMirTargetTransformInfo` automatically — zero hand-written middle-end target hooks are needed when adding a new CPU backend.
 
-```bash
-# Compile with hosted musl C11 headers enabled
-ezc -fhosted -O2 hello_hosted.c -o hello_hosted.o
+---
 
-# Automatically link with EzMusl and CRT startup code
-ez-ld --hosted hello_hosted.o -o hello_hosted.exe
-```
+## 5. Deterministic Multi-Core Compilation (`-j N`)
+
+Large single-file C projects (like the 250k+ LOC `sqlite3.c` amalgamation) contain thousands of functions with heavily skewed sizes. `CompilationPipeline` parallelizes compilation without sacrificing deterministic binary output:
+
+![Deterministic Parallel Pipeline](assets/parallel-pipeline.svg)
+
+---
+
+## 6. IR-Level Protection & Self-Protected Runtime (`EzProtector`)
+
+Rather than packing stripped binaries post-link (which corrupts unwind tables and requires per-OS binary rewriting), `EzProtector` transforms SSA `EzMir` at a module barrier right before backend legalization:
+
+![EzProtector Architecture](assets/ezprotector-architecture.svg)
+
+- **`ezc --ezprot-profile <light|balanced|maximum>`** runs the full compile -> protect -> lower -> runtime self-protection -> `ez-ld` link workflow and outputs a **linked protected executable**.
+- **`ez-protect`** is a standalone inspection utility (`--list-passes`, `--describe-platform`, `--plan`) for auditing policies, topological schedules, and OS anti-debug probes without compiling source files.
+
+---
+
+## 7. Compile-Time vs. Link-Time Runtime Contract
+
+A frequent source of confusion in compiler codebases is where runtime helper symbols originate versus where their machine code lives:
+
+| Mechanism | Subproject | Phase | What It Actually Does |
+| :--- | :--- | :--- | :--- |
+| **`TargetLibcallRegistry`** | `EzTriple/Libcall/` | Compile time (Legalizer) | **Metadata only.** Maps `LibcallKind` (e.g. `i128` division, software FP, bulk memory ops) + target ABI to external symbol names (`__divti3`, `memcpy`, etc.) so `LegalizeLibcallAction` can emit `CALL` instructions. |
+| **`EzMusl` (`libEzMusl.a` / `EzMusl.lib`)** | `EzMusl/` | Compile headers + Link time | Stages pure-CMake `musl` 1.2.5 headers (+ `compat_include/stdarg.h`) for `ezc --hosted`, and provides the static C11/POSIX archive + Linux `crt1.o` or Win32 `kernel32.dll` shims for `ez-ld --hosted`. |
+| **`EzExceptionRuntime`** | `EzLinker/runtime/` | Link time (default unless `--no-exception-rt`) | Thread-local SjLj frame stack (`__ez_setjmp`/`__ez_longjmp` in Win64, SysV x86_64, and RV64GC assembly) + `EzCore::RttiTypeDescriptor` matching (`__ez_throw`, `__ez_catch_matches`). |
+| **`EzProtectorRuntime`** | `EzProtector/runtime/` | Link time (`ezc --ezprot-profile` or `ez-ld --ezprot`) | Freestanding C + Win32/Linux assembly runtime providing SplitMix64/Xoshiro256**, CRC32C/FNV-1a/SHA-256 guard networks, polymorphic string decryptors, Fast/Hardened VM interpreters, Win32 indirect syscalls/VEH, and Linux anti-DBI checks. |
+| **`EzStd.mir`** | `EzLinker/runtime/EzStd.mir` | Source reference | Pure-MIR freestanding implementations of `@memcpy`, `@memset`, `@bzero`, `@memmove`, `@memcmp`, `@abort`, `@exit` (reference `.mir` module; not auto-archived by CMake). |
+
+---
+
+## 8. 1.0 Scope & Honest Implementation Boundaries
+
+- **ISO C11 (Production-Ready):** Full freestanding and hosted (`EzMusl`) C11 support — structs/unions/bitfields, `<8B` register returns and `>8B` hidden `__sret` returns, VLAs/`__builtin_alloca` (`DALLOC`), GNU statement expressions, sparse array initializers, and `-g` DWARF v5 / CodeView CV8 debug info. Verified against YARPGen differential fuzzing, 20 hosted `EzMusl` suites, live `qemu-riscv64` execution, `gdb` breakpoint/locals inspection, and 250k+ LOC SQLite 3.54.
+- **C++20 (Experimental in `1.0.0`):** EDG runs in `--c++20 --g++` mode and lowers POD classes, namespaces, `constexpr`, references, default arguments, and `extern "C"`. Full Itanium/MSVC vtables, RAII destructors, and C++ exception lowering are scheduled for `1.1.x`.
+- **MIR Exception Lowering (`TRY`/`THROW`/`CATCH`):** `EzExceptionRuntime` implements the full SjLj runtime and ISel lowers `THROW` -> `__ez_throw` and `CATCH` -> `__ez_get_current_exception`; however, `selectTRY` on `X86_64` and `RiscV64` currently emits a direct jump into `%try_body` without auto-emitting `__ez_try_enter`/`__ez_setjmp` setup (tracked for `1.1.x` C++ EH completion).
+
+---
+
+## 9. Component Guides & API Reference
+
+- **Foundation:** [EzCore](../EzCore/README.md) · [LibBf](../LibBf/README.md)
+- **IR & Meta-Compiler:** [EzMir](../EzMir/README.md) · [EzDsl](../EzDsl/README.md)
+- **Backends & Binary Emission:** [EzTriple](../EzTriple/README.md) · [EzTargets](../EzTargets/README.md) · [EzCodeEmitter](../EzCodeEmitter/README.md)
+- **Drivers, Security & Runtimes:** [EzCompiler](../EzCompiler/README.md) · [EzProtector](../EzProtector/README.md) · [EzLinker](../EzLinker/README.md) · [EzMusl](../EzMusl/README.md)
+- **Verification, Benchmarks & UI:** [tests](../tests/README.md) · [tools](../tools/README.md) · [web](../web/README.md)
+- **Doxygen C++ API Docs:** Run `cmake --build build --target docs` (when Doxygen is installed) to regenerate `docs/doxygen/index.html` from `docs/Doxyfile`.

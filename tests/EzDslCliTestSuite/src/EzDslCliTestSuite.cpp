@@ -260,12 +260,21 @@ int EzDslCliTestSuite::runCliProcess(const std::vector<std::string> &args, std::
     return pclose(pipe);
 }
 
+#ifdef _WIN32
+#include <process.h>
+#define EZ_GETPID() _getpid()
+#else
+#include <unistd.h>
+#define EZ_GETPID() getpid()
+#endif
+
 // GoogleTest SetUp hook: initializes the suite and creates an isolated temp directory.
 void EzDslCliTestSuiteAsGtest::SetUp()
 {
     Test::SetUp();
     EzDslCliTestSuite::create();
-    m_testTempDir = std::filesystem::temp_directory_path() / std::format("ezdsl_cli_test_{}", ++s_testCounter);
+    m_testTempDir = std::filesystem::temp_directory_path() /
+                    std::format("ezdsl_cli_test_{}_{}", EZ_GETPID(), ++s_testCounter);
     std::filesystem::create_directories(m_testTempDir);
 }
 

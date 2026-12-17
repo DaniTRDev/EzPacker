@@ -108,6 +108,7 @@ void CppCallingConvGenerator::emitHeader(CppSourceEmitter &emitter,
             emitter.emitLine("MirRegisterRef getStackPointerReg() const override;");
             emitter.emitLine("size_t getStackAlignment() const override;");
             emitter.emitLine("size_t getShadowSpaceSize() const override;");
+            emitter.emitLine("std::vector<MirRegisterRef> getArgumentRegisters() const override;");
             emitter.emitLine("size_t getRedZoneSize() const override;");
             emitter.emitLine("std::optional<MirRegisterRef> getLinkRegister() const override;");
             emitter.emitLine("bool consumesSretSlot() const override;");
@@ -382,6 +383,47 @@ void CppCallingConvGenerator::emitSource(CppSourceEmitter &emitter,
                          "func->getStackFrame()->getAllocatedObjectCount() > 0) || "
                          "(func->getAnalysisData() && func->getAnalysisData()->m_hasDynamicAllocs)); }}",
                          className);
+        emitter.emitBlankLine();
+
+        // getArgumentRegisters
+        emitter.emitLine("std::vector<MirRegisterRef> {}::getArgumentRegisters() const", className);
+        {
+            auto body = emitter.enterBlock();
+            emitter.emitLine("std::vector<MirRegisterRef> regs;");
+            if (!file.m_arguments.m_unifiedSlots.empty())
+            {
+                for (const auto &slot : file.m_arguments.m_unifiedSlots)
+                {
+                    for (const auto &b : slot.m_bindings)
+                    {
+                        bool isFp = (b.m_abiClass.m_node == "sse" || b.m_abiClass.m_node == "float");
+                        emitter.emitLine("regs.push_back(resolveReg(\"{}\", {}, nullptr, {}));",
+                                         b.m_register.m_node,
+                                         findRegId(b.m_register.m_node).value_or(0),
+                                         isFp ? "true" : "false");
+                    }
+                }
+            }
+            else if (!file.m_arguments.m_rules.empty())
+            {
+                for (const auto &rule : file.m_arguments.m_rules)
+                {
+                    if (std::holds_alternative<DSL::Ast::CallingConvDef::RegisterSequence>(rule.m_source))
+                    {
+                        bool isFp = (rule.m_abiClass.m_node == "sse" || rule.m_abiClass.m_node == "float");
+                        const auto &seq = std::get<DSL::Ast::CallingConvDef::RegisterSequence>(rule.m_source);
+                        for (const auto &r : seq.m_registers)
+                        {
+                            emitter.emitLine("regs.push_back(resolveReg(\"{}\", {}, nullptr, {}));",
+                                             r.m_node,
+                                             findRegId(r.m_node).value_or(0),
+                                             isFp ? "true" : "false");
+                        }
+                    }
+                }
+            }
+            emitter.emitLine("return regs;");
+        }
         emitter.emitBlankLine();
 
         // canReturnInRegs

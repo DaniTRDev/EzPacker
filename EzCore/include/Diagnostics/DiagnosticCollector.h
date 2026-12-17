@@ -12,7 +12,7 @@
  * This class is the responsible of creating diagnostic builders to emit messages into scopes and later handle the
  * action of each one. It's thread-safe by default.
  */
-class DiagnosticCollector
+class EZ_CORE_API DiagnosticCollector
 {
   public:
     /**

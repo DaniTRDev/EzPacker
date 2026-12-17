@@ -746,6 +746,12 @@ bool LinearScanStrategy::allocate(MirFunction *func,
 
         // Spill: prefer spilling lower-weight (outer) intervals over deeply nested loop intervals,
         // breaking ties by choosing the active interval that ends latest.
+        auto spillDensity = [](const LiveInterval *iv) -> double
+        {
+            const double len = static_cast<double>(iv->end >= iv->start ? (iv->end - iv->start + 1) : 1);
+            return iv->spillCost / len;
+        };
+
         LiveInterval *spillCandidate = nullptr;
         for (LiveInterval *a : active)
         {
@@ -759,16 +765,16 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             if (isFixedConflict(bank, a->assignedPhys.getId(), cur->start, cur->end))
                 continue;
             if (!spillCandidate ||
-                a->spillCost < spillCandidate->spillCost ||
-                (a->spillCost == spillCandidate->spillCost && a->end > spillCandidate->end))
+                spillDensity(a) < spillDensity(spillCandidate) ||
+                (spillDensity(a) == spillDensity(spillCandidate) && a->end > spillCandidate->end))
             {
                 spillCandidate = a;
             }
         }
 
         if (spillCandidate &&
-            (spillCandidate->spillCost < cur->spillCost ||
-             (spillCandidate->spillCost == cur->spillCost && spillCandidate->end > cur->end)))
+            (spillDensity(spillCandidate) < spillDensity(cur) ||
+             (spillDensity(spillCandidate) == spillDensity(cur) && spillCandidate->end > cur->end)))
         {
             cur->assignedPhys = spillCandidate->assignedPhys;
             allocatedVRegs[cur->reg] = cur->assignedPhys;
@@ -826,8 +832,7 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                         bool isFpr = false;
                         if (physRef.getClass() && physRef.getClass()->getBank())
                         {
-                            std::string_view bankName = physRef.getClass()->getBank()->getName();
-                            isFpr = (bankName.find("FPR") != std::string_view::npos);
+                            isFpr = (physRef.getClass()->getBank()->getKind() == MirRegisterBankKind::FPR);
                         }
                         analysisData->m_vregToLocation[ref.getId()] = {
                             .isSpill = false,
@@ -904,8 +909,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
             uint64_t slotKey;
             StackFrameObject *slot;
         };
-        std::vector<ActiveSlot> activeSlots;
-        std::unordered_map<uint64_t, std::vector<StackFrameObject *>> freeSlotsByKey;
+        std::pmr::vector<ActiveSlot> activeSlots(&scratch);
+        std::pmr::unordered_map<uint64_t, std::pmr::vector<StackFrameObject *>> freeSlotsByKey(&scratch);
 
         for (const auto &item : spillItems)
         {
@@ -985,20 +990,33 @@ bool LinearScanStrategy::allocate(MirFunction *func,
         size_t allocCursor = 0;
         size_t fixedCursor = 0;
 
-        // Reused per-instruction scratch containers (cleared per instruction, never leaking into PMR arena)
-        std::unordered_map<MirRegisterBank *, std::vector<size_t>> busyPhysByBank;
+        // Reused per-instruction scratch containers (bitmask per bank, zero heap allocations per instruction).
+        std::pmr::vector<std::pair<MirRegisterBank *, uint64_t>> busyPhysByBank(&scratch);
+        busyPhysByBank.reserve(4);
         auto markBusy = [&](MirRegisterBank *bank, size_t physId)
         {
-            auto &vec = busyPhysByBank[bank];
-            if (std::find(vec.begin(), vec.end(), physId) == vec.end())
-                vec.push_back(physId);
+            if (physId >= 64)
+                return;
+            for (auto &[b, mask] : busyPhysByBank)
+            {
+                if (b == bank)
+                {
+                    mask |= (uint64_t{ 1 } << physId);
+                    return;
+                }
+            }
+            busyPhysByBank.emplace_back(bank, uint64_t{ 1 } << physId);
         };
         auto isBusy = [&](MirRegisterBank *bank, size_t physId) -> bool
         {
-            auto bIt = busyPhysByBank.find(bank);
-            if (bIt == busyPhysByBank.end())
+            if (physId >= 64)
                 return false;
-            return std::find(bIt->second.begin(), bIt->second.end(), physId) != bIt->second.end();
+            for (const auto &[b, mask] : busyPhysByBank)
+            {
+                if (b == bank)
+                    return (mask & (uint64_t{ 1 } << physId)) != 0;
+            }
+            return false;
         };
 
         uint32_t curInstPos = 0;
@@ -1101,8 +1119,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                 }
 
                 // Collect physical register IDs used by this instruction OR live across curInstPos.
-                for (auto &[_, vec] : busyPhysByBank)
-                    vec.clear();
+                for (auto &[_, mask] : busyPhysByBank)
+                    mask = 0;
 
                 inst->getUsedRegisters(uses);
                 for (const auto &u : uses)
@@ -1135,8 +1153,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     bool reloaded{ false };
                     bool spilled{ false };
                 };
-                std::vector<DeferredSpill> postSpills;
-                std::unordered_map<MirRegisterRef, SpillTempState> reloadedTemps;
+                std::pmr::vector<DeferredSpill> postSpills(&scratch);
+                std::pmr::vector<std::pair<MirRegisterRef, SpillTempState>> reloadedTemps(&scratch);
                 bool spillFailed = false;
 
                 auto pickScratchPhys = [&](MirRegister *origReg, bool isRead, bool isWrite) -> MirRegister *
@@ -1149,7 +1167,9 @@ bool LinearScanStrategy::allocate(MirFunction *func,
                     if (!isRead && !isWrite)
                         return nullptr;
 
-                    auto cached = reloadedTemps.find(ref);
+                    auto cached = std::find_if(reloadedTemps.begin(),
+                                               reloadedTemps.end(),
+                                               [&ref](const auto &kv) { return kv.first == ref; });
                     if (cached == reloadedTemps.end())
                     {
                         MirRegisterClass *cls = ref.getClass();
@@ -1195,7 +1215,8 @@ bool LinearScanStrategy::allocate(MirFunction *func,
 
                         MirRegister *scratchReg = opBuilder.buildPhysReg(
                                 origReg->getMirType(), chosenDesc->m_id, chosenDesc->m_name, cls, srcRef);
-                        cached = reloadedTemps.emplace(ref, SpillTempState{ scratchReg, false, false }).first;
+                        reloadedTemps.emplace_back(ref, SpillTempState{ scratchReg, false, false });
+                        cached = std::prev(reloadedTemps.end());
                     }
 
                     SpillTempState &state = cached->second;

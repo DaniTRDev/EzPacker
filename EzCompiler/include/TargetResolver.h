@@ -27,7 +27,7 @@ struct ResolvedTarget
  * The factory fully encapsulates architecture-specific target, calling convention and
  * binary descriptor selection so TargetResolver stays target-agnostic.
  */
-using TargetFactory = std::function<ResolvedTarget(const TargetTriple &,
+using TargetFactory = std::function<ResolvedTarget(const EzCore::TargetTriple &,
                                                    MirBuilderContext *,
                                                    bool isPositionIndependent,
                                                    const std::vector<std::string> &features)>;
@@ -53,7 +53,7 @@ class TargetResolver
      * @param isPositionIndependent Forwards the driver's -fPIC request to the target factory.
      * @param features              List of feature modifiers (e.g. "+avx", "-sse").
      */
-    static ResolvedTarget resolve(const TargetTriple &triple,
+    static ResolvedTarget resolve(const EzCore::TargetTriple &triple,
                                   MirBuilderContext *mirCtx,
                                   bool isPositionIndependent,
                                   const std::vector<std::string> &features = {});

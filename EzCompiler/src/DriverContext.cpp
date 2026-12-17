@@ -81,6 +81,12 @@ bool DriverContext::initialize()
         m_builderCtx->setDefaultCallingConvention(m_resolved.m_callingConv);
     }
 
+    // Wire the DSL-generated target transform info (from .tdesc, LegalizerInfo, and ISel) into EzMir.
+    if (const IMirTargetTransformInfo *tti = m_resolved.m_targetDesc->getTargetTransformInfo())
+    {
+        m_builderCtx->setTargetTransformInfo(tti);
+    }
+
     return true;
 }
 
@@ -90,7 +96,7 @@ void DriverContext::ensureWorkerArenas(size_t workerCount)
 {
     while (m_workerArenas.size() < workerCount)
     {
-        m_workerArenas.push_back(std::make_unique<std::pmr::monotonic_buffer_resource>(64 * 1024));
+        m_workerArenas.push_back(std::make_unique<std::pmr::monotonic_buffer_resource>(1024 * 1024));
     }
 }
 

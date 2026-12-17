@@ -13,7 +13,7 @@ namespace EzTargets::RiscV64
 
 void registerTarget()
 {
-    auto factory = [](const EzCompiler::TargetTriple &triple,
+    auto factory = [](const EzCore::TargetTriple &triple,
                       MirBuilderContext *mirCtx,
                       bool isPositionIndependent,
                       const std::vector<std::string> &features) -> EzCompiler::ResolvedTarget

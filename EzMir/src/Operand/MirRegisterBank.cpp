@@ -4,7 +4,22 @@
 /**
  * Initializes a new register bank with a symbolic bank name and memory allocator.
  */
-MirRegisterBank::MirRegisterBank(const char *name, std::pmr::memory_resource *alloc) : m_name(name), m_classes(alloc) {}
+MirRegisterBank::MirRegisterBank(const char *name, std::pmr::memory_resource *alloc, MirRegisterBankKind kind) :
+    m_name(name), m_classes(alloc), m_kind(kind)
+{
+    if (m_kind == MirRegisterBankKind::Unknown && m_name != nullptr)
+    {
+        std::string_view sv(m_name);
+        if (sv.find("GPR") != std::string_view::npos)
+            m_kind = MirRegisterBankKind::GPR;
+        else if (sv.find("FPR") != std::string_view::npos)
+            m_kind = MirRegisterBankKind::FPR;
+        else if (sv.find("VR") != std::string_view::npos)
+            m_kind = MirRegisterBankKind::VR;
+        else if (sv.find("CCR") != std::string_view::npos)
+            m_kind = MirRegisterBankKind::CCR;
+    }
+}
 
 /**
  * Adds a register class to this bank if it is not already present.

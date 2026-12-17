@@ -408,7 +408,7 @@ bool encodeAluImmForm(const EncodingDesc &desc, std::span<const ResolvedOperand>
     std::vector<uint8_t> modrm;
     modrm.push_back(InstructionEncoder::encodeModRM(3, desc.m_digit, low3(rmOp->m_reg)));
 
-    bool forceRex = (sizeBytes == 1 && desc.m_byteRex && low4(rmOp->m_reg) >= 4);
+    bool forceRex = (sizeBytes == 1 && low4(rmOp->m_reg) >= 4);
 
     emitLegacyPrefixes(out, desc.m_prefixes, sizeBytes == 2);
     if (rex.isNeeded() || forceRex)
@@ -581,7 +581,7 @@ bool encodeUnaryForm(const EncodingDesc &desc, std::span<const ResolvedOperand> 
     rex.b = extBit(regOp->m_reg);
     rex.w = rexWanted(desc.m_rexW, sizeBytes);
 
-    bool forceRex = (sizeBytes == 1 && desc.m_byteRex && low4(regOp->m_reg) >= 4);
+    bool forceRex = (sizeBytes == 1 && low4(regOp->m_reg) >= 4);
 
     emitLegacyPrefixes(out, desc.m_prefixes, sizeBytes == 2);
     if (rex.isNeeded() || forceRex)
@@ -608,7 +608,7 @@ bool encodeShiftForm(const EncodingDesc &desc, std::span<const ResolvedOperand> 
     rex.b = extBit(regOp->m_reg);
     rex.w = rexWanted(desc.m_rexW, sizeBytes);
 
-    bool forceRex = (sizeBytes == 1 && desc.m_byteRex && low4(regOp->m_reg) >= 4);
+    bool forceRex = (sizeBytes == 1 && low4(regOp->m_reg) >= 4);
 
     emitLegacyPrefixes(out, desc.m_prefixes, sizeBytes == 2);
     if (rex.isNeeded() || forceRex)

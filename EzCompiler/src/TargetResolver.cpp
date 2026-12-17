@@ -21,7 +21,7 @@ void TargetResolver::registerTarget(std::string_view arch, TargetFactory factory
     targetRegistry().add(arch, std::move(factory));
 }
 
-ResolvedTarget TargetResolver::resolve(const TargetTriple &triple,
+ResolvedTarget TargetResolver::resolve(const EzCore::TargetTriple &triple,
                                       MirBuilderContext *mirCtx,
                                       bool isPositionIndependent,
                                       const std::vector<std::string> &features)

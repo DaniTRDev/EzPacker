@@ -11,6 +11,7 @@
 #include "Instruction/MirInstructionBuilder.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
+#include "Operand/MirRegisterBank.h"
 #include "Type/MirType.h"
 #include "Type/MirTypeTable.h"
 #include <string_view>
@@ -340,7 +341,7 @@ bool MirAbiLowerer::processCallBlock(CallingConvDesc *cc,
     MirOperandBuilder oBuilder(m_ctx);
 
     // Track state of used physical registers & stack offsets during parameter assignment
-    CallLoweringState callState(cc, m_ctx, func);
+    CallLoweringState callState(cc, m_ctx, func, true);
 
     /*
      * If the called function returns a value indirectly (e.g., large struct), the caller must allocate space on its
@@ -348,14 +349,19 @@ bool MirAbiLowerer::processCallBlock(CallingConvDesc *cc,
      * is to transform the actual PUSH_ARG bind, largetType %largeTypePtr into a mov arg0, largePtr.
      */
 
+    std::vector<ArgumentLocationDesc> argLocs;
+    argLocs.reserve(pushArgs.size());
     for (size_t argIdx = 0; argIdx < pushArgs.size(); ++argIdx)
+    {
+        MirOperand *argVal = pushArgs[argIdx]->getOperands()[1];
+        argLocs.push_back(cc->getArgLoc(argVal->getMirType(), &callState));
+    }
+
+    auto emitArg = [&](size_t argIdx) -> bool
     {
         MirInstruction *pushArgInstr = pushArgs[argIdx];
         MirOperand *argVal = pushArgInstr->getOperands()[1];
-        MirType *argType = argVal->getMirType();
-
-        // Query Calling Convention for parameter placement
-        ArgumentLocationDesc argLoc = cc->getArgLoc(argType, &callState);
+        ArgumentLocationDesc &argLoc = argLocs[argIdx];
 
         AbiAssignSpec spec;
         spec.m_iBuilder = &iBuilder;
@@ -388,6 +394,24 @@ bool MirAbiLowerer::processCallBlock(CallingConvDesc *cc,
         {
             m_ctx->getDiagCollector()->builder(Diag_Error, "AbiLowerer")
                     << pushArgInstr->getSourceRef() << "Unsupported argument location strategy requested.";
+            return false;
+        }
+        return true;
+    };
+
+    // Emit stack/indirect/split arguments before register arguments so scratch
+    // registers (e.g. for materializing immediates) cannot clobber arg0..arg3.
+    for (size_t argIdx = 0; argIdx < pushArgs.size(); ++argIdx)
+    {
+        if (argLocs[argIdx].getType() != ArgLocationType::Register && !emitArg(argIdx))
+        {
+            return false;
+        }
+    }
+    for (size_t argIdx = 0; argIdx < pushArgs.size(); ++argIdx)
+    {
+        if (argLocs[argIdx].getType() == ArgLocationType::Register && !emitArg(argIdx))
+        {
             return false;
         }
     }
@@ -492,8 +516,15 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
     MirInstructionBuilder iBuilder(m_ctx, targetBlock, InsertionType::InsertBefore, it);
 
     // Insert parameter lowering instructions at the very top of the function's entry block
+    MirFunctionAnalysisData *ad = func->getAnalysisData();
     if (popArgs.empty())
     {
+        if (ad && ad->m_isVariadic)
+        {
+            ad->m_vaFixedGpCount = 0;
+            ad->m_vaFixedFpCount = 0;
+            ad->m_vaOverflowOffset = cc->getVariadicOverflowBaseOffset();
+        }
         iBuilder.erase(*it);
         return true;
     }
@@ -501,6 +532,13 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
 
     // Track state of physical register allocations and incoming stack slot offsets
     CallLoweringState callState(cc, m_ctx, func);
+
+    uint32_t vaGpCount = 0;
+    uint32_t vaFpCount = 0;
+    size_t vaStackArgBytes = 0;
+    auto isFpClass = [](MirRegisterClass *cls) -> bool {
+        return cls && cls->getBank() && cls->getBank()->getKind() == MirRegisterBankKind::FPR;
+    };
 
     for (size_t argIdx = 0; argIdx < popArgs.size(); ++argIdx)
     {
@@ -510,6 +548,40 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
 
         // Query calling convention for parameter location
         ArgumentLocationDesc argLoc = cc->getArgLoc(argType, &callState);
+
+        if (ad && ad->m_isVariadic)
+        {
+            switch (argLoc.getType())
+            {
+                case ArgLocationType::Register:
+                    if (isFpClass(argLoc.getReg().m_ref.getClass()))
+                        ++vaFpCount;
+                    else
+                        ++vaGpCount;
+                    break;
+                case ArgLocationType::Split:
+                    for (const auto &piece : argLoc.getSplit().m_parts)
+                    {
+                        if (isFpClass(piece.m_reg.getClass()))
+                            ++vaFpCount;
+                        else
+                            ++vaGpCount;
+                    }
+                    break;
+                case ArgLocationType::Indirect:
+                    ++vaGpCount;
+                    break;
+                case ArgLocationType::Stack:
+                {
+                    size_t sz = std::max<size_t>(8, (argType->getTotalSizeInBits() + 7) / 8);
+                    sz = (sz + 7) & ~size_t(7);
+                    vaStackArgBytes += sz;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
 
         AbiAssignSpec spec;
         spec.m_iBuilder = &iBuilder;
@@ -542,6 +614,20 @@ bool MirAbiLowerer::processFunctionArguments(CallingConvDesc *cc,
                     << popArgInstr->getSourceRef() << "Unsupported function argument location strategy.";
             return false;
         }
+    }
+
+    if (ad && ad->m_isVariadic)
+    {
+        if (std::string_view(cc->getName()) == "Win64")
+        {
+            ad->m_vaFixedGpCount = static_cast<uint32_t>(callState.getSlotIndex());
+        }
+        else
+        {
+            ad->m_vaFixedGpCount = vaGpCount;
+        }
+        ad->m_vaFixedFpCount = vaFpCount;
+        ad->m_vaOverflowOffset = cc->getVariadicOverflowBaseOffset() + vaStackArgBytes;
     }
 
     iBuilder.erase(*it);

@@ -1,5 +1,15 @@
 cmake_minimum_required(VERSION 3.27)
-project(EzPacker)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+    message(FATAL_ERROR "In-source CMake builds are not allowed (clobbers the source tree). Use an out-of-source build directory such as: cmake -B build")
+endif()
+project(EzPacker VERSION 1.0.0)
+set(EZPACKER_VERSION_PRERELEASE "")
+if(EZPACKER_VERSION_PRERELEASE)
+    set(EZPACKER_VERSION_STRING "${PROJECT_VERSION}-${EZPACKER_VERSION_PRERELEASE}")
+else()
+    set(EZPACKER_VERSION_STRING "${PROJECT_VERSION}")
+endif()
+add_compile_definitions(EZPACKER_VERSION_STRING="${EZPACKER_VERSION_STRING}")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
@@ -47,9 +57,40 @@ add_subdirectory(EzCore)
 add_subdirectory(EzMir)
 add_subdirectory(EzDsl)
 add_subdirectory(EzCodeEmitter)
+add_subdirectory(EzProtector)
 add_subdirectory(EzTriple)
 add_subdirectory(EzCompiler)
 add_subdirectory(EzTargets)
+
+if (MSVC)
+    set(EZPROT_RT_PROTECTED_OBJ "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected.obj")
+    set(EZPROT_RT_PROTECTED_LIB "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected.lib")
+    add_custom_target(EzProtectorRuntimeProtected
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
+        COMMAND $<TARGET_FILE:ezc> -ffreestanding -O1 --ezprot-profile light
+                "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+                -o "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_AR} /NOLOGO "/OUT:${EZPROT_RT_PROTECTED_LIB}" "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${EZPROT_RT_PROTECTED_OBJ}"
+        DEPENDS ezc "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+        COMMENT "[EzProtector] Compiling & archiving self-protected static library EzProtectorRuntime_protected.lib"
+        VERBATIM
+    )
+else ()
+    set(EZPROT_RT_PROTECTED_OBJ "${CMAKE_BINARY_DIR}/lib/EzProtectorRuntime_protected.o")
+    set(EZPROT_RT_PROTECTED_LIB "${CMAKE_BINARY_DIR}/lib/libEzProtectorRuntime_protected.a")
+    add_custom_target(EzProtectorRuntimeProtected
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/lib"
+        COMMAND $<TARGET_FILE:ezc> -ffreestanding -O1 --ezprot-profile light
+                "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+                -o "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_AR} rcs "${EZPROT_RT_PROTECTED_LIB}" "${EZPROT_RT_PROTECTED_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${EZPROT_RT_PROTECTED_OBJ}"
+        DEPENDS ezc "${CMAKE_SOURCE_DIR}/EzProtector/runtime/EzProtectorRuntime.c"
+        COMMENT "[EzProtector] Compiling & archiving self-protected static library libEzProtectorRuntime_protected.a"
+        VERBATIM
+    )
+endif ()
 add_subdirectory(EzLinker)
 add_subdirectory(EzMusl)
 
@@ -81,6 +122,7 @@ if (EZPACKER_BUILD_TESTS)
     add_subdirectory(tests/EzCompilerTestSuite)
     add_subdirectory(tests/EzCompilerEndToEndTests)
     add_subdirectory(tests/EzLinkerTestSuite)
+    add_subdirectory(tests/EzProtectorTestSuite)
     add_subdirectory(tests/YarpgenDifferentialTests)
     add_subdirectory(tests/SqliteTestHarness)
 
@@ -97,4 +139,9 @@ if (TARGET EzPacker_CopyStandardLibraries)
     if (TARGET EzDslCli)
         add_dependencies(EzDslCli EzPacker_CopyStandardLibraries)
     endif ()
+    if (TARGET ez-protect)
+        add_dependencies(ez-protect EzPacker_CopyStandardLibraries)
+    endif ()
 endif ()
+
+include("CMake/InstallRules.cmake")

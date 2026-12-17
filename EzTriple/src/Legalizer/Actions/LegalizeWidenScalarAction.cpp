@@ -38,6 +38,13 @@ LegalizationResult LegalizeWidenScalar(LegalizeCtx &ctx, size_t operandSlot, Mir
 {
     MirBuilderContext *builderCtx = ctx.m_ctx;
     MirInstruction *instr = *ctx.m_it;
+    if (!instr || instr->getOpCode() == MirInstructionOpCode::PHI)
+    {
+        // PHI incoming operands are evaluated on predecessor edges, not in the PHI's owning block;
+        // inserting ZEXT/SEXT before a PHI breaks SSA dominance. Instruction selection handles
+        // narrow PHI moves natively in each predecessor block.
+        return LegalizationResult::NotModified;
+    }
     MirOperandBuilder ob(builderCtx);
     MirInstructionBuilder ib(builderCtx, instr->getOwner(), InsertionType::InsertBefore, ctx.m_it);
 

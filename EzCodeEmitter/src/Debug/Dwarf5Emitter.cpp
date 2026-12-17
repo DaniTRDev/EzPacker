@@ -682,9 +682,10 @@ ObjectFormat::ExtraObjectSection buildDebugFrameSection(const EzCore::Debug::Deb
         {
             for (const auto &saved : fn.savedRegs)
             {
-                const uint16_t dreg =
-                        isRiscV ? EzCore::Debug::mapRiscV64ToDwarfReg(saved.regId, saved.isFpr)
-                                : EzCore::Debug::mapX86_64ToDwarfReg(saved.regId, saved.isFpr);
+                const uint16_t dreg = cu.debugInfo.mapDwarfRegFn
+                                              ? cu.debugInfo.mapDwarfReg(saved.regId, saved.isFpr)
+                                              : (isRiscV ? EzCore::Debug::mapRiscV64ToDwarfReg(saved.regId, saved.isFpr)
+                                                         : EzCore::Debug::mapX86_64ToDwarfReg(saved.regId, saved.isFpr));
                 if (dreg == 0xFFFF || saved.cfaOffset >= 0)
                 {
                     continue;

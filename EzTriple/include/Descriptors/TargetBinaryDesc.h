@@ -2,6 +2,7 @@
 #define EZTRIPLE_TARGET_BINARY_DESC_H
 
 #include "EzTripleCommon.h"
+#include "CodeEmitterContext.h"
 
 // Forward declaration
 enum class SectionType : uint8_t;
@@ -63,6 +64,25 @@ class TargetBinaryDesc
      * PADDING (NOPS, INT3, ...).
      */
     virtual size_t getFunctionAlignment() const = 0;
+
+    /**
+     * Returns the object-file machine ID (e.g. ELF e_machine or COFF Machine), or 0 if unspecified.
+     */
+    virtual uint16_t getObjectMachineId() const { return 0; }
+
+    /**
+     * Returns the padding byte used for executable code sections (e.g. 0x90 NOP for x86-64, 0x00 for RISC-V).
+     */
+    virtual uint8_t getTextPadByte() const { return 0x00; }
+
+    /**
+     * Translates a target-agnostic relocation kind into the object-format relocation type ID.
+     */
+    virtual uint32_t mapObjectRelocationType(TargetCodeRelocationType type) const
+    {
+        (void)type;
+        return 0;
+    }
 
     /**
      * Initializes the binary descriptor and creates the needed structures.

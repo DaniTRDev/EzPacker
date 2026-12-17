@@ -2,7 +2,7 @@
 #include "x86_64TargetInstructionTable.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
-#include "InstructionSelector/MirAddressingModeMatcher.h"
+#include "InstructionSelector/X86AddressingModeMatcher.h"
 #include "Operand/MirOperands.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirRegisterClass.h"
@@ -891,8 +891,16 @@ bool X86_64TargetInstructionSelector::selectCMP(MirBuilderContext *ctx, MirInstr
                     uint64_t rawU64 = op->isOfType<MirFloat>()
                         ? op->get<MirFloat>()->getValue().bitcastToFlexInt().getU64()
                         : op->get<MirInteger>()->getValue().getU64();
-                    MirType *intTy = is64 ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32();
                     MirType *fpTy = is64 ? ctx->getTypeTable()->f64() : ctx->getTypeTable()->f32();
+                    if (rawU64 == 0)
+                    {
+                        MirRegister *fprTmp = ob.buildVReg(fpTy, "fcmp_zero", inst->getSourceRef(), findClass(fprClass));
+                        ib.buildTarget(x86_64TargetInst::getTargetDesc(is64 ? x86_64TargetInst::XORPDrr : x86_64TargetInst::XORPSrr),
+                                       inst->getSourceRef(),
+                                       { fprTmp, fprTmp, fprTmp });
+                        return fprTmp;
+                    }
+                    MirType *intTy = is64 ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32();
                     std::string_view gprCls = is64 ? "GPR64" : "GPR32";
                     MirRegister *gprTmp = ob.buildVReg(intTy, "fcmp_bits", inst->getSourceRef(), findClass(gprCls));
                     MirOperand *immOp = ob.buildInt(intTy, is64
@@ -1563,6 +1571,14 @@ bool X86_64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInstr
                 uint64_t rawU64 = src->isOfType<MirFloat>()
                     ? src->get<MirFloat>()->getValue().bitcastToFlexInt().getU64()
                     : src->get<MirInteger>()->getValue().getU64();
+                if (rawU64 == 0)
+                {
+                    ib.buildTarget(x86_64TargetInst::getTargetDesc(isDouble ? x86_64TargetInst::XORPDrr : x86_64TargetInst::XORPSrr),
+                                   inst->getSourceRef(),
+                                   { dst, dst, dst });
+                    inst->eraseFromOwner();
+                    return true;
+                }
                 MirType *intTy = isDouble ? ctx->getTypeTable()->i64() : ctx->getTypeTable()->i32();
                 std::string_view gprCls = isDouble ? "GPR64" : "GPR32";
                 MirRegister *gprTmp = ob.buildVReg(intTy, "fimm_bits", inst->getSourceRef(), findClass(gprCls));

@@ -119,6 +119,7 @@ void CppTargetDescGenerator::emitHeader(CppSourceEmitter &emitter,
     emitter.emitBlankLine();
 
     emitter.emitInclude("Descriptors/TargetDesc.h");
+    emitter.emitInclude("Descriptors/TargetTransformInfoAdapter.h");
     emitter.emitInclude("Libcall/TargetLibcallRegistry.h");
     emitter.emitInclude("Operand/MirRegisterReference.h");
     emitter.emitBlankLine();
@@ -228,8 +229,8 @@ void CppTargetDescGenerator::emitHeader(CppSourceEmitter &emitter,
         emitter.emitBlankLine();
 
         const bool isX86 = (m_targetName == "X86_64" || m_targetName == "x86_64" || m_targetName == "x86-64" || m_targetName == "AMD64");
-        const bool hasElf = isX86 || hasObjectFormat(decl, "ELF");
-        const bool hasCoff = isX86 || hasObjectFormat(decl, "COFF");
+        const bool hasElf = hasObjectFormat(decl, "ELF");
+        const bool hasCoff = hasObjectFormat(decl, "COFF");
 
         emitter.emitComment("Concrete target descriptor generated from the .tdesc manifest.");
         {
@@ -262,6 +263,31 @@ void CppTargetDescGenerator::emitHeader(CppSourceEmitter &emitter,
             emitter.emitLine("MirRegisterRef getInstructionPtrReg() const override;");
             emitter.emitLine("size_t getStackSlotSize() const override {{ return {}; }}",
                              decl && decl->m_stackSlot.has_value() ? decl->m_stackSlot->m_node : 8);
+            size_t ptrBits = 64;
+            if (decl && decl->m_pointerSize.has_value())
+            {
+                const size_t rawPtr = static_cast<size_t>(decl->m_pointerSize->m_node);
+                ptrBits = rawPtr <= 16 ? rawPtr * 8 : rawPtr;
+            }
+            size_t gprCount = 16;
+            if (decl)
+            {
+                for (const auto &bank : decl->m_registerBanks)
+                {
+                    if (bank.m_name.m_node == "GPR" && !bank.m_registers.empty())
+                    {
+                        gprCount = bank.m_registers.size();
+                        break;
+                    }
+                }
+            }
+            emitter.emitLine("size_t getPointerBitWidth() const override {{ return {}; }}", ptrBits);
+            emitter.emitLine("size_t getNumAllocatableGprs() const override {{ return {}; }}", gprCount);
+            if (isX86)
+            {
+                emitter.emitLine("bool hasFreeScaledAddressing(int64_t scale) const override { return scale == 1 || scale == 2 || scale == 4 || scale == 8; }");
+            }
+            emitter.emitLine("const IMirTargetTransformInfo *getTargetTransformInfo() override { return &m_tti; }");
             emitter.emitLine("void initialize() override;");
             emitter.emitLine("std::string_view getLibcallStr(uint8_t symId) override;");
             emitter.emitLine("TargetLibcallRegistry *getLibcallRegistry() override {{ return &m_libcallRegistry; }}");
@@ -342,6 +368,7 @@ void CppTargetDescGenerator::emitHeader(CppSourceEmitter &emitter,
             emitter.emitLine("std::pmr::vector<MirRegisterBank *> m_banks;");
             emitter.emitLine("std::pmr::vector<CallingConvDesc *> m_convs;");
             emitter.emitLine("std::pmr::vector<TargetBinaryDesc *> m_binaries;");
+            emitter.emitLine("TargetTransformInfoAdapter m_tti{ this };");
             emitter.dedent();
         }
     }
@@ -412,7 +439,7 @@ void CppTargetDescGenerator::emitSource(CppSourceEmitter &emitter,
     emitter.emitInclude(std::format("{}TargetInstructionSelector.h", ns));
     if (isX86)
     {
-        emitter.emitInclude("InstructionSelector/MirAddressingModeMatcher.h");
+        emitter.emitInclude("InstructionSelector/X86AddressingModeMatcher.h");
     }
     emitter.emitInclude(std::format("{}RelocationResolver.h", ns));
     emitter.emitInclude(std::format("{}CodeEmitter.h", ns));

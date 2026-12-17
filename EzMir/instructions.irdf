@@ -87,7 +87,7 @@ ir_inst SELECT(Register:dst OUT, Register:cond IN, AnyValue:trueVal IN, AnyValue
 ir_inst LOAD(Register:dst OUT, AddressSource:src IN) {
     CATEGORY(Memory);
     TIER(HighLevel);
-    FLAGS(ReadsMemory);
+    FLAGS(ReadsMemory, MayTrap);
 }
 
 // Stores value into memory at address [dst]: *dst = src.
@@ -201,35 +201,35 @@ ir_inst IMUL(Register:dst OUT, Register:lhs IN, RegImm:rhs IN) {
 ir_inst DIV(Register:dst OUT, Register:lhs IN, RegImm:rhs IN) {
     CATEGORY(Arithmetic);
     TIER(HighLevel);
-    FLAGS(SizeMatch);
+    FLAGS(SizeMatch, MayTrap);
 }
 
 // Signed Integer Division: dst = lhs / rhs.
 ir_inst IDIV(Register:dst OUT, Register:lhs IN, RegImm:rhs IN) {
     CATEGORY(Arithmetic);
     TIER(HighLevel);
-    FLAGS(SizeMatch, TreatAsSigned);
+    FLAGS(SizeMatch, TreatAsSigned, MayTrap);
 }
 
 // Signed Integer Division (alias): dst = lhs / rhs.
 ir_inst SDIV(Register:dst OUT, Register:lhs IN, RegImm:rhs IN) {
     CATEGORY(Arithmetic);
     TIER(HighLevel);
-    FLAGS(SizeMatch, TreatAsSigned);
+    FLAGS(SizeMatch, TreatAsSigned, MayTrap);
 }
 
 // Unsigned Integer Division (alias): dst = lhs / rhs.
 ir_inst UDIV(Register:dst OUT, Register:lhs IN, RegImm:rhs IN) {
     CATEGORY(Arithmetic);
     TIER(HighLevel);
-    FLAGS(SizeMatch);
+    FLAGS(SizeMatch, MayTrap);
 }
 
 // Integer Remainder / Modulo: dst = lhs % rhs.
 ir_inst REM(Register:dst OUT, Register:lhs IN, RegIntImm:rhs IN) {
     CATEGORY(Arithmetic);
     TIER(HighLevel);
-    FLAGS(SizeMatch);
+    FLAGS(SizeMatch, MayTrap);
 }
 
 // Unary Arithmetic Negation (Two's complement): dst = -src.
@@ -412,7 +412,7 @@ ir_inst JMP(Reference:target IN) {
 ir_inst BR_COND(Register:cond IN, Reference:trueBlock IN, Reference:falseBlock IN) {
     CATEGORY(ControlFlow);
     TIER(HighLevel);
-    FLAGS(IsTerminator, IsBranch);
+    FLAGS(IsTerminator, IsBranch, IsConditionalBranch);
 }
 
 // Function Call: dst = call target(args...).
@@ -664,7 +664,7 @@ ir_inst VHSUB(Register:dst OUT, Register:src1 IN, Register:src2 IN) {
 ir_inst VLOAD(Register:dst OUT, AddressSource:src IN) {
     CATEGORY(Vector);
     TIER(HighLevel);
-    FLAGS(ReadsMemory);
+    FLAGS(ReadsMemory, MayTrap);
 }
 
 // Vector Memory Store: stores vector [src] to memory address [dst]

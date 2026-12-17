@@ -461,6 +461,162 @@ set_tests_properties("EzCompilerEndToEnd_Neg_HostedSyntaxError" PROPERTIES
     LABELS "E2E;Negative;Hosted;EzCompiler"
 )
 
+# =========================================================================
+# TIER 4: RISC-V 64 ELF Validation & Optional QEMU Live Execution
+# =========================================================================
+find_program(RISCV64_GCC NAMES riscv64-linux-gnu-gcc)
+find_program(QEMU_RISCV64 NAMES qemu-riscv64)
+
+foreach(TEST_NAME IN LISTS YARP_E2E_TESTS)
+    set(C_SRC_FILE "${CMAKE_CURRENT_SOURCE_DIR}/yarp_corpus/${TEST_NAME}.c")
+    set(C_DRIVER_FILE "${CMAKE_CURRENT_SOURCE_DIR}/yarp_corpus/${TEST_NAME}_driver.c")
+    set(RV64_OBJ "${CMAKE_CURRENT_BINARY_DIR}/${TEST_NAME}_riscv64.o")
+
+    add_custom_command(
+        OUTPUT "${RV64_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -O2 --target riscv64-unknown-linux-gnu "${C_SRC_FILE}" -o "${RV64_OBJ}"
+        DEPENDS ezc "${C_SRC_FILE}"
+        COMMENT "[EzCompiler E2E / RiscV64] Compiling ${TEST_NAME}.c -> ${TEST_NAME}_riscv64.o"
+        VERBATIM
+    )
+    list(APPEND ALL_E2E_OUTPUTS "${RV64_OBJ}")
+
+    add_test(
+        NAME "EzCompilerEndToEnd_${TEST_NAME}_RiscV64_ElfValidate"
+        COMMAND elf_validator "${RV64_OBJ}"
+    )
+    set_tests_properties("EzCompilerEndToEnd_${TEST_NAME}_RiscV64_ElfValidate" PROPERTIES
+        ENVIRONMENT_MODIFICATION "${HOSTED_RUN_ENV}"
+        LABELS "E2E;RiscV64;ElfValidate;EzCompiler"
+    )
+
+    if(RISCV64_GCC AND QEMU_RISCV64)
+        set(RV64_EXE "${CMAKE_CURRENT_BINARY_DIR}/${TEST_NAME}_riscv64_test")
+        add_custom_command(
+            OUTPUT "${RV64_EXE}"
+            COMMAND "${RISCV64_GCC}" -static -I "${CMAKE_CURRENT_SOURCE_DIR}/yarp_corpus" "${C_DRIVER_FILE}" "${RV64_OBJ}" -o "${RV64_EXE}"
+            DEPENDS "${C_DRIVER_FILE}" "${RV64_OBJ}"
+            COMMENT "[EzCompiler E2E / RiscV64] Linking ${TEST_NAME}_riscv64_test"
+            VERBATIM
+        )
+        list(APPEND ALL_E2E_OUTPUTS "${RV64_EXE}")
+
+        add_test(
+            NAME "EzCompilerEndToEnd_${TEST_NAME}_RiscV64_Qemu"
+            COMMAND "${QEMU_RISCV64}" "${RV64_EXE}"
+        )
+        set_tests_properties("EzCompilerEndToEnd_${TEST_NAME}_RiscV64_Qemu" PROPERTIES
+            LABELS "E2E;RiscV64;Qemu;EzCompiler"
+        )
+    endif()
+endforeach()
+
+# =========================================================================
+# TIER 5: EzProtector Multi-Profile Live Runtime Matrix (none/light/balanced/maximum)
+# =========================================================================
+set(EZPROT_MATRIX_SRC "${CMAKE_CURRENT_SOURCE_DIR}/protector_profiles/test_protector_matrix.c")
+foreach(PROT_PROFILE IN ITEMS none light balanced maximum)
+    set(PROT_EXE "${CMAKE_CURRENT_BINARY_DIR}/test_protector_matrix_${PROT_PROFILE}${CMAKE_EXECUTABLE_SUFFIX}")
+    add_custom_command(
+        OUTPUT "${PROT_EXE}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" --hosted -O2 --ezprot-profile "${PROT_PROFILE}"
+            "${EZPROT_MATRIX_SRC}" -o "${PROT_EXE}"
+        DEPENDS ezc ez-ld EzMusl EzMusl_StageHeaders EzProtectorRuntime ${HOSTED_LINK_EXTRA_DEPS} "${EZPROT_MATRIX_SRC}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        COMMENT "[EzCompiler E2E / EzProtector] Building test_protector_matrix (${PROT_PROFILE})"
+        VERBATIM
+    )
+    list(APPEND ALL_E2E_OUTPUTS "${PROT_EXE}")
+
+    add_test(
+        NAME "EzCompilerEndToEnd_EzProtector_Profile_${PROT_PROFILE}"
+        COMMAND "${PROT_EXE}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    )
+    set_tests_properties("EzCompilerEndToEnd_EzProtector_Profile_${PROT_PROFILE}" PROPERTIES
+        ENVIRONMENT_MODIFICATION "${HOSTED_RUN_ENV}"
+        PASS_REGULAR_EXPRESSION "protector_matrix ok:"
+        LABELS "E2E;EzProtector;Hosted;EzCompiler"
+    )
+endforeach()
+
+# =========================================================================
+# TIER 6: Real-Debugger -g Smoke Tests (DWARF v5, CodeView CV8, GDB)
+# =========================================================================
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    set(DBG_SMOKE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/debug_smoke/debug_smoke.c")
+    set(DBG_VERIFY_PY "${CMAKE_CURRENT_SOURCE_DIR}/debug_smoke/verify_debug_info.py")
+    set(DBG_DWARF_X64_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_x86_64.o")
+    set(DBG_DWARF_RV64_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_riscv64.o")
+    set(DBG_CV8_WIN_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_win64.obj")
+    set(DBG_HOST_OBJ "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_host${HOSTED_OBJ_EXT}")
+    set(DBG_HOST_EXE "${CMAKE_CURRENT_BINARY_DIR}/debug_smoke_host${CMAKE_EXECUTABLE_SUFFIX}")
+
+    add_custom_command(
+        OUTPUT "${DBG_DWARF_X64_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -fhosted -O0 -g --debug-format dwarf --target x86_64-linux-gnu "${DBG_SMOKE_SRC}" -o "${DBG_DWARF_X64_OBJ}"
+        DEPENDS ezc EzMusl_StageHeaders "${DBG_SMOKE_SRC}"
+        COMMENT "[EzCompiler E2E / Debug] Compiling debug_smoke.c (x86_64 DWARF5)"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${DBG_DWARF_RV64_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -fhosted -O0 -g --debug-format dwarf --target riscv64-unknown-linux-gnu "${DBG_SMOKE_SRC}" -o "${DBG_DWARF_RV64_OBJ}"
+        DEPENDS ezc EzMusl_StageHeaders "${DBG_SMOKE_SRC}"
+        COMMENT "[EzCompiler E2E / Debug] Compiling debug_smoke.c (riscv64 DWARF5)"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${DBG_CV8_WIN_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -fhosted -O0 -g --debug-format codeview --target x86_64-pc-windows-coff "${DBG_SMOKE_SRC}" -o "${DBG_CV8_WIN_OBJ}"
+        DEPENDS ezc EzMusl_StageHeaders "${DBG_SMOKE_SRC}"
+        COMMENT "[EzCompiler E2E / Debug] Compiling debug_smoke.c (x86_64 CodeView CV8)"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${DBG_HOST_OBJ}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZC_BIN}" -fhosted -O0 -g "${DBG_SMOKE_SRC}" -o "${DBG_HOST_OBJ}"
+        DEPENDS ezc EzMusl_StageHeaders "${DBG_SMOKE_SRC}"
+        COMMENT "[EzCompiler E2E / Debug] Compiling debug_smoke host object"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${DBG_HOST_EXE}"
+        COMMAND ${CMAKE_COMMAND} -E env ${HOSTED_ENV} "${EZLD_BIN}" --hosted --no-exception-rt --musl-path "$<TARGET_FILE:EzMusl>" "${DBG_HOST_OBJ}" -o "${DBG_HOST_EXE}"
+        DEPENDS ez-ld EzMusl ${HOSTED_LINK_EXTRA_DEPS} "${DBG_HOST_OBJ}"
+        COMMENT "[EzCompiler E2E / Debug] Linking debug_smoke host executable for GDB"
+        VERBATIM
+    )
+    list(APPEND ALL_E2E_OUTPUTS "${DBG_DWARF_X64_OBJ}" "${DBG_DWARF_RV64_OBJ}" "${DBG_CV8_WIN_OBJ}" "${DBG_HOST_OBJ}" "${DBG_HOST_EXE}")
+
+    add_test(
+        NAME "EzCompilerEndToEnd_DebugSmoke_Dwarf5_X86_64"
+        COMMAND "${Python3_EXECUTABLE}" "${DBG_VERIFY_PY}" --mode dwarf5 --obj "${DBG_DWARF_X64_OBJ}"
+    )
+    add_test(
+        NAME "EzCompilerEndToEnd_DebugSmoke_Dwarf5_RiscV64"
+        COMMAND "${Python3_EXECUTABLE}" "${DBG_VERIFY_PY}" --mode dwarf5 --obj "${DBG_DWARF_RV64_OBJ}"
+    )
+    add_test(
+        NAME "EzCompilerEndToEnd_DebugSmoke_CodeView_Win64"
+        COMMAND "${Python3_EXECUTABLE}" "${DBG_VERIFY_PY}" --mode codeview --obj "${DBG_CV8_WIN_OBJ}"
+    )
+    add_test(
+        NAME "EzCompilerEndToEnd_DebugSmoke_Gdb"
+        COMMAND "${Python3_EXECUTABLE}" "${DBG_VERIFY_PY}" --mode gdb --exe "${DBG_HOST_EXE}"
+    )
+    set_tests_properties(
+        "EzCompilerEndToEnd_DebugSmoke_Dwarf5_X86_64"
+        "EzCompilerEndToEnd_DebugSmoke_Dwarf5_RiscV64"
+        "EzCompilerEndToEnd_DebugSmoke_CodeView_Win64"
+        "EzCompilerEndToEnd_DebugSmoke_Gdb"
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION "${HOSTED_RUN_ENV}"
+            LABELS "E2E;DebugInfo;EzCompiler"
+    )
+endif()
+
 # Master CMake target for the end-to-end test suite
 add_custom_target(EzCompilerEndToEndTests ALL
     DEPENDS ${ALL_E2E_OUTPUTS} elf_validator

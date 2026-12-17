@@ -8,7 +8,10 @@ namespace EzCompiler
 
 void CommandLineParser::setupArguments()
 {
-    m_program = std::make_unique<argparse::ArgumentParser>("ezc", "1.0.0", argparse::default_arguments::help);
+#ifndef EZPACKER_VERSION_STRING
+#define EZPACKER_VERSION_STRING "1.0.0"
+#endif
+    m_program = std::make_unique<argparse::ArgumentParser>("ezc", EZPACKER_VERSION_STRING, argparse::default_arguments::help);
     m_program->add_description("EzPacker Ahead-Of-Time Compiler Driver");
 
     m_program->add_argument("input")
@@ -69,6 +72,11 @@ void CommandLineParser::setupArguments()
 
     m_program->add_argument("--time-passes")
             .help("Report execution time per compiler pass")
+            .default_value(false)
+            .implicit_value(true);
+
+    m_program->add_argument("--inst-stats")
+            .help("Report produced instruction counts grouped by kind")
             .default_value(false)
             .implicit_value(true);
 
@@ -166,6 +174,15 @@ void CommandLineParser::setupArguments()
             .help("Do not use or link against standard libraries")
             .default_value(false)
             .implicit_value(true);
+
+    m_program->add_argument("--ezprot_debug")
+            .help("Enable EzProtector debug info generation to catch protection-generated code bugs")
+            .default_value(false)
+            .implicit_value(true);
+
+    m_program->add_argument("--ezprot-profile")
+            .help("Enable EzProtector protection pipeline with preset (light|balanced|maximum)")
+            .default_value(std::string(""));
 
     m_program->add_argument("-j", "--jobs")
             .help("Number of parallel worker threads (0 = auto-detect hardware concurrency, 1 = serial [default])")
@@ -289,11 +306,11 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
     std::string targetStr = m_program->get<std::string>("--target");
     if (!targetStr.empty())
     {
-        outOptions.target = TargetTriple::parse(targetStr);
+        outOptions.target = EzCore::TargetTriple::parse(targetStr);
     }
     else
     {
-        outOptions.target = TargetTriple::getHostTriple();
+        outOptions.target = EzCore::TargetTriple::getHostTriple();
     }
 
     // Output path
@@ -380,6 +397,7 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
     outOptions.verbose = m_program->get<bool>("-v");
     outOptions.printPasses = m_program->get<bool>("--print-passes");
     outOptions.timePasses = m_program->get<bool>("--time-passes");
+    outOptions.instStats = m_program->get<bool>("--inst-stats");
     outOptions.isPositionIndependent = m_program->get<bool>("-fPIC");
 
     // RTTI settings: default is enabled unless --no-rtti or -fno-rtti is explicitly passed
@@ -503,6 +521,8 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
         outOptions.noStdLib = m_program->get<bool>("-nostdlib");
     }
 
+    outOptions.ezprotDebug = m_program->get<bool>("--ezprot_debug");
+    outOptions.ezprotProfile = m_program->get<std::string>("--ezprot-profile");
     outOptions.jobs = m_program->get<size_t>("-j");
 
     return true;
@@ -510,7 +530,7 @@ bool CommandLineParser::parse(const std::vector<std::string> &args,
 
 void CommandLineParser::printVersion() const
 {
-    std::cout << "ezc (EzPacker Compiler Suite) 1.0.0\n";
+    std::cout << "ezc (EzPacker Compiler Suite) " << EZPACKER_VERSION_STRING << "\n";
     std::cout << "Copyright (C) 2026 DaniTRDev / EzPacker Project\n";
 }
 

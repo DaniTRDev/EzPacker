@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="feGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a8a"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="mirGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#065f46"/>
+      <stop offset="100%" stop-color="#064e3b"/>
+    </linearGradient>
+    <linearGradient id="protGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#7c2d12"/>
+      <stop offset="100%" stop-color="#431407"/>
+    </linearGradient>
+    <linearGradient id="beGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4c1d95"/>
+      <stop offset="100%" stop-color="#2e1065"/>
+    </linearGradient>
+    <linearGradient id="emitGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#155e75"/>
+      <stop offset="100%" stop-color="#164e63"/>
+    </linearGradient>
+    <linearGradient id="dslGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#713f12"/>
+      <stop offset="100%" stop-color="#422006"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrowOrange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0" y="0" width="1120" height="700" rx="14" fill="url(#bgGrad)" stroke="#334155" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="36" y="42" fill="#f8fafc" font-family="Segoe UI, Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="22" font-weight="700">EzPacker End-to-End Compiler, Protector &amp; Linker Architecture</text>
+  <text x="36" y="65" fill="#94a3b8" font-family="Segoe UI, Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13">Single unified IR (EzMir), zero external assembler, build-time DSL code generation (EzDsl), and strict target-abstraction firewall</text>
+
+  <!-- BUILD-TIME DSL BAND (Left Column) -->
+  <rect x="30" y="92" width="235" height="486" rx="10" fill="url(#dslGrad)" stroke="#eab308" stroke-width="1.5"/>
+  <text x="46" y="118" fill="#fef08a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">BUILD-TIME META-COMPILER</text>
+  <text x="46" y="136" fill="#fde047" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="600">EzDsl (EzDslCli)</text>
+
+  <rect x="44" y="152" width="207" height="78" rx="6" fill="#1e293b" stroke="#ca8a04" stroke-width="1"/>
+  <text x="56" y="172" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Core MIR Specs (EzMir/)</text>
+  <text x="56" y="191" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">types.tyf       -&gt; MirTypeTable</text>
+  <text x="56" y="209" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">instructions.irdf -&gt; OpCodeDefs</text>
+
+  <rect x="44" y="244" width="207" height="156" rx="6" fill="#1e293b" stroke="#ca8a04" stroke-width="1"/>
+  <text x="56" y="264" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Per-Target Specs (6 files/arch)</text>
+  <text x="56" y="284" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">*.tdesc -&gt; RegInfo + TargetDesc</text>
+  <text x="56" y="302" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">*.ezcc  -&gt; CallingConvDesc</text>
+  <text x="56" y="320" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">*.idf   -&gt; InstTable + Encodings</text>
+  <text x="56" y="338" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">*.lad   -&gt; LegalizerActionTable</text>
+  <text x="56" y="356" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">*.lrd   -&gt; LegalizerRules</text>
+  <text x="56" y="374" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="11">*.isf   -&gt; InstructionSelector</text>
+
+  <rect x="44" y="416" width="207" height="72" rx="6" fill="#064e3b" stroke="#34d399" stroke-width="1.2"/>
+  <text x="56" y="437" fill="#a7f3d0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">Auto-Wired TTI Bridge</text>
+  <text x="56" y="455" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">TargetTransformInfoAdapter</text>
+  <text x="56" y="472" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Implements IMirTargetTransformInfo</text>
+
+  <text x="46" y="516" fill="#fde68a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Lexer (Lexy) -&gt; Sema -&gt; 10 C++</text>
+  <text x="46" y="532" fill="#fde68a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">constexpr table &amp; matcher emitters.</text>
+  <text x="46" y="554" fill="#fef08a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">Zero runtime DSL parsing cost.</text>
+
+  <!-- STAGE 1: FRONTENDS -->
+  <rect x="300" y="92" width="380" height="104" rx="10" fill="url(#feGrad)" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="316" y="116" fill="#bfdbfe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">1. FRONTENDS (EzCompiler / EzMir)</text>
+
+  <rect x="316" y="126" width="175" height="58" rx="6" fill="#0f172a" stroke="#3b82f6" stroke-width="1"/>
+  <text x="326" y="145" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">.c / .cpp Source</text>
+  <text x="326" y="162" fill="#93c5fd" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">In-process EDG (C11 / C++20*)</text>
+  <text x="326" y="176" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Freestanding or EzMusl headers</text>
+
+  <rect x="503" y="126" width="161" height="58" rx="6" fill="#0f172a" stroke="#3b82f6" stroke-width="1"/>
+  <text x="513" y="145" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">.mir Text Modules</text>
+  <text x="513" y="162" fill="#93c5fd" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">EzMir::MirParser (Lexy)</text>
+  <text x="513" y="176" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Generic or target MIR</text>
+
+  <!-- STAGE 2: EZMIR MIDDLE-END -->
+  <rect x="300" y="218" width="380" height="132" rx="10" fill="url(#mirGrad)" stroke="#34d399" stroke-width="1.8"/>
+  <text x="316" y="242" fill="#a7f3d0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">2. UNIFIED IR &amp; MIDDLE-END (EzMir)</text>
+  <text x="316" y="261" fill="#ecfdf5" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">Module: MirInlinerPass (-O1/-O2) | Verify: MirVerifierPass</text>
+  <text x="316" y="279" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">CFG -&gt; [Mem2Reg] -&gt; NonSsaToSsa -&gt; [CfgSimplify -&gt; GVN]</text>
+  <text x="316" y="296" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">[-O2: LICM -&gt; GVN -&gt; LoopRotate -&gt; IVSR] -&gt; [Peephole -&gt; Liveness]</text>
+  <rect x="316" y="309" width="348" height="28" rx="5" fill="#022c22" stroke="#10b981" stroke-dasharray="4,3" stroke-width="1"/>
+  <text x="326" y="327" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">FIREWALL: Zero target headers/strings (CheckTargetAbstractionLint)</text>
+
+  <!-- OPTIONAL EZPROTECTOR SIDE/BARRIER -->
+  <rect x="720" y="218" width="370" height="132" rx="10" fill="url(#protGrad)" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="736" y="242" fill="#fed7aa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">2b. OPTIONAL IR PROTECTION (EzProtector)</text>
+  <text x="736" y="261" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="11">--ezprot-profile &lt;light|balanced|maximum&gt;</text>
+  <text x="736" y="280" fill="#fdba74" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">PostSsaMir: HotLoop excl., String/Const encrypt, non-linear</text>
+  <text x="736" y="297" fill="#fdba74" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">MBA, Bi-Opaque predicates, SVP Anti-DSE, CFF, InstMutate</text>
+  <text x="736" y="315" fill="#fed7aa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">PreLoweringMir: Tiered Fast / Hardened / Ultra Bytecode VM</text>
+  <text x="736" y="333" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">(ez-protect CLI inspects policies, probes &amp; pass schedules)</text>
+
+  <!-- STAGE 3: EZTRIPLE + EZTARGETS -->
+  <rect x="300" y="374" width="490" height="118" rx="10" fill="url(#beGrad)" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="316" y="398" fill="#ddd6fe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">3. SHARED LOWERING &amp; CPU BACKENDS (EzTriple + EzTargets)</text>
+  <text x="316" y="418" fill="#ede9fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">Legalize: FuncSigLegalizer -&gt; MirLegalizer (.lad/.lrd + LibcallRegistry)</text>
+  <text x="316" y="436" fill="#ede9fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">Lowering: AbiLowerer -&gt; InstructionSelector (PHI elim + .isf + SIB/RVV)</text>
+  <text x="316" y="454" fill="#ede9fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">RegAlloc: -O0 LinearScan | -O1/-O2/-Os GraphColoring + Coalescing</text>
+  <text x="316" y="472" fill="#c4b5fd" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">Finalize: FrameLowerer -&gt; [BlockLayout -&gt; TargetPeephole] | x86_64 &amp; riscv64</text>
+
+  <!-- TELEMETRY & WEB WORKBENCH -->
+  <rect x="820" y="374" width="270" height="118" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="836" y="398" fill="#bae6fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">WEB EXPLORER (web/)</text>
+  <text x="836" y="418" fill="#7dd3fc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">--dump-pipeline-json / --time-passes</text>
+  <text x="836" y="438" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">Express/TS + React 18 + Monaco:</text>
+  <text x="836" y="455" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Pass MIR diffs, CFG, Liveness, Stack,</text>
+  <text x="836" y="472" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">ELF/COFF Object &amp; Doxygen XML views</text>
+
+  <!-- STAGE 4: EZCODEEMITTER -->
+  <rect x="300" y="514" width="380" height="86" rx="10" fill="url(#emitGrad)" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="316" y="537" fill="#a5f3fc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">4. DIRECT BINARY EMISSION (EzCodeEmitter)</text>
+  <text x="316" y="556" fill="#ecfeff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">In-memory CodeSection nodes + Target BranchRelaxer (no external as)</text>
+  <text x="316" y="574" fill="#67e8f9" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">Elf64Writer (.o) + Dwarf5Emitter | CoffWriter (.obj) + CodeViewEmitter</text>
+  <text x="316" y="590" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Parallel per-function CodeSection encoding when -j &gt;= 2</text>
+
+  <!-- STAGE 5: EZLINKER + RUNTIMES -->
+  <rect x="720" y="514" width="370" height="86" rx="10" fill="#1e293b" stroke="#f472b6" stroke-width="1.5"/>
+  <text x="736" y="537" fill="#fbcfe8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">5. LINKER &amp; RUNTIMES (EzLinker + EzMusl)</text>
+  <text x="736" y="556" fill="#fce7f3" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">ez-ld -&gt; lld-link / link.exe / ld.lld / ld / clang / gcc</text>
+  <text x="736" y="574" fill="#f9a8d4" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2">+ EzMusl 1.2.5 (Linux crt1 / Win32 kernel32 shims)</text>
+  <text x="736" y="590" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">+ EzExceptionRuntime (SjLj) + Self-Protected EzProtectorRuntime</text>
+
+  <!-- FOUNDATION BAR (Bottom) -->
+  <rect x="30" y="618" width="1060" height="58" rx="10" fill="#0f172a" stroke="#64748b" stroke-width="1.5"/>
+  <text x="48" y="642" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">FOUNDATION LAYER: EzCore + LibBF</text>
+  <text x="315" y="642" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11">PMR Arenas | IntrusiveLinkedList | DenseBitSet | FlexInt (libtommath) | FlexFloat (Bellard LibBF)</text>
+  <text x="48" y="662" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11">SourceManager | DiagnosticCollector | TargetTriple | Format-Neutral DebugInfo | RttiTypeDescriptor | ThreadPool &amp; parallelFor</text>
+
+  <!-- ARROWS -->
+  <!-- DSL to EzMir & EzTriple/EzTargets -->
+  <line x1="251" y1="190" x2="298" y2="250" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arrowGold)"/>
+  <line x1="251" y1="330" x2="298" y2="415" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arrowGold)"/>
+  <path d="M 251 452 Q 282 452 282 320 L 298 320" fill="none" stroke="#34d399" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrowTeal)"/>
+
+  <!-- Main Vertical Spine -->
+  <line x1="490" y1="196" x2="490" y2="216" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="490" y1="350" x2="490" y2="372" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="490" y1="492" x2="490" y2="512" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- EzMir <-> EzProtector barrier -->
+  <line x1="680" y1="268" x2="718" y2="268" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arrowOrange)"/>
+  <path d="M 720 315 L 696 315 L 696 372" fill="none" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arrowOrange)"/>
+
+  <!-- Pipeline -> Web Explorer -->
+  <line x1="790" y1="433" x2="818" y2="433" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+
+  <!-- Emitter -> Linker -->
+  <line x1="680" y1="557" x2="718" y2="557" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

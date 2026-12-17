@@ -138,4 +138,18 @@ EzPacker_AddTest(
         ""
         "tests/T_MirLicmPass.cpp"
 )
+
+EzPacker_AddTest(
+        "T_MirInlinerPass"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirInlinerPass.cpp"
+)
+
+EzPacker_AddTest(
+        "T_MirTargetAbstractionRegression"
+        "EzMirTestSuite"
+        ""
+        "tests/T_MirTargetAbstractionRegression.cpp"
+)
 

@@ -3,6 +3,7 @@
 #include "Diagnostics/DiagnosticCollector.h"
 #include "Function/MirFunction.h"
 #include "Instruction/MirInstruction.h"
+#include "Instruction/MirInstructionSet.h"
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "MirPasses/MirPassManager.h"
 #include "MirPasses/Passes/CodeFlowAnalysisPass.h"
@@ -298,11 +299,15 @@ MirPassResult CodeFlowAnalysisPass::run(IntrusiveLinkedList<MirFunction>::const_
                     log << "Branch instruction lacks a valid Target Basic Block reference layout frame.";
                 }
 
-                // If it's an unconditional branch (does NOT read CPU flags), no subsequent
-                // instructions in this block can execute.
+                // If it's an unconditional branch (neither IsConditionalBranch nor ReadsCPUFlags),
+                // no subsequent instructions in this block can execute.
                 // Note: BR_COND explicitly maps BOTH true and false blocks as operands, so it
                 // satisfies the CFG topology exclusively via its operands and does not need fallthrough.
-                if ((flags & MirInstructionFlags::ReadsCPUFlags) == 0)
+                const bool isConditional =
+                        (flags & MirInstructionFlags::IsConditionalBranch) ||
+                        (flags & MirInstructionFlags::ReadsCPUFlags);
+                const bool isExplicitTwoWayBranch = (inst->getOpCode() == MirInstructionOpCode::BR_COND);
+                if (!isConditional || isExplicitTwoWayBranch)
                 {
                     hasUnconditionalJump = true;
                     break;

@@ -225,6 +225,40 @@ bool RiscV64TargetInstructionSelector::select(MirBuilderContext *ctx, MirInstruc
         return true;
     }
 
+    // 1b. Typed-pointer ADD/SUB (e.g. i64* + i64 or ptr - ptr) cannot match i64-only DSL patterns
+    if ((inst->getOpCode() == MirInstructionOpCode::ADD || inst->getOpCode() == MirInstructionOpCode::SUB) &&
+        inst->getOperandCount() >= 3)
+    {
+        auto *op0 = inst->getOperand(0);
+        auto *op1 = inst->getOperand(1);
+        auto *op2 = inst->getOperand(2);
+        auto isPtr = [](MirOperand *op) {
+            return op && op->isOfType<MirRegister>() && op->getMirType() &&
+                   op->getMirType()->getKind() == MirTypeKind::Pointer;
+        };
+        auto isPtrOrI64Reg = [&](MirOperand *op) {
+            if (!op || !op->isOfType<MirRegister>() || !op->getMirType())
+                return false;
+            return op->getMirType()->getKind() == MirTypeKind::Pointer ||
+                   op->getMirType()->getTotalSizeInBits() == 64;
+        };
+        if (isPtrOrI64Reg(op0) && isPtrOrI64Reg(op1) && isPtrOrI64Reg(op2) &&
+            (isPtr(op0) || isPtr(op1) || isPtr(op2)))
+        {
+            auto *gpr64 = findClass("GPR64");
+            if (auto *r = op0->get<MirRegister>()) r->setClass(gpr64);
+            if (auto *r = op1->get<MirRegister>()) r->setClass(gpr64);
+            if (auto *r = op2->get<MirRegister>()) r->setClass(gpr64);
+            const auto targetOp = (inst->getOpCode() == MirInstructionOpCode::ADD)
+                                      ? riscv64TargetInst::ADD64rr
+                                      : riscv64TargetInst::SUB64rr;
+            MirInstructionBuilder ib(ctx, inst, InsertionType::InsertBefore);
+            ib.buildTarget(riscv64TargetInst::getTargetDesc(targetOp), inst->getSourceRef(), { op0, op1, op2 });
+            inst->eraseFromOwner();
+            return true;
+        }
+    }
+
     switch (inst->getOpCode())
     {
         case MirInstructionOpCode::MOV:
@@ -1470,10 +1504,14 @@ bool RiscV64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInst
             inst->eraseFromOwner();
             return true;
         }
-        // Global or function reference: addi dst, zero, ref
+        // Global or function reference: LUI %hi(sym) + ADDI %lo(sym) (medlow 2-insn pair)
+        MirOperand *hiTmp = ob.buildVReg(ctx->getTypeTable()->i64(), "hi20", nullptr, findClass("GPR64"));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::LUI),
+                       inst->getSourceRef(),
+                       { hiTmp, src });
         ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
-                           inst->getSourceRef(),
-                           { dst, zeroReg, src });
+                       inst->getSourceRef(),
+                       { dst, hiTmp, src });
         inst->eraseFromOwner();
         return true;
     }
@@ -1498,9 +1536,13 @@ bool RiscV64TargetInstructionSelector::selectMOV(MirBuilderContext *ctx, MirInst
             fn = fb.declare(ctx->getTypeTable()->_void(), std::initializer_list<MirType*>{}, symName, MirLinkage::External);
         }
         MirOperand *ref = ob.buildRef(fn);
+        MirOperand *hiTmp = ob.buildVReg(ctx->getTypeTable()->i64(), "hi20", nullptr, findClass("GPR64"));
+        ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::LUI),
+                       inst->getSourceRef(),
+                       { hiTmp, ref });
         ib.buildTarget(riscv64TargetInst::getTargetDesc(riscv64TargetInst::ADDI64ri),
                        inst->getSourceRef(),
-                       { dst, zeroReg, ref });
+                       { dst, hiTmp, ref });
         inst->eraseFromOwner();
         return true;
     }

@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/MirLicmPass.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Block/MirBlock.h"
 #include "Block/MirBlockBuilder.h"
 #include "Builder/MirBuilderContext.h"
@@ -50,6 +51,15 @@ MirInstructionFlags effectiveFlags(const MirInstruction *inst)
     return flags;
 }
 
+bool isConditionalFallthroughBranch(const MirInstruction *inst, MirInstructionFlags flags)
+{
+    if (!(flags & MirInstructionFlags::IsBranch))
+        return false;
+    if (inst->getOpCode() == MirInstructionOpCode::BR_COND)
+        return false;
+    return (flags & MirInstructionFlags::IsConditionalBranch) || (flags & MirInstructionFlags::ReadsCPUFlags);
+}
+
 MirInstruction *getTerminatorInst(MirBlock *block)
 {
     if (!block)
@@ -57,8 +67,9 @@ MirInstruction *getTerminatorInst(MirBlock *block)
     for (MirInstruction *inst : block->getInstructions())
     {
         const MirInstructionFlags flags = effectiveFlags(inst);
-        if ((flags & MirInstructionFlags::IsReturn) || (flags & MirInstructionFlags::IsTerminator) ||
-            ((flags & MirInstructionFlags::IsBranch) && !(flags & MirInstructionFlags::ReadsCPUFlags)))
+        if ((flags & MirInstructionFlags::IsReturn) ||
+            ((flags & MirInstructionFlags::IsBranch) && !isConditionalFallthroughBranch(inst, flags)) ||
+            ((flags & MirInstructionFlags::IsTerminator) && !(flags & MirInstructionFlags::IsBranch)))
         {
             return inst;
         }
@@ -83,6 +94,9 @@ bool isNeverHoistableOpcode(MirInstructionOpCode op)
         case MirInstructionOpCode::END_ARG:
         case MirInstructionOpCode::PUSH_REGS:
         case MirInstructionOpCode::POP_REGS:
+        case MirInstructionOpCode::CALL:
+        case MirInstructionOpCode::STORE:
+        case MirInstructionOpCode::VSTORE:
         case MirInstructionOpCode::SYSCALL:
         case MirInstructionOpCode::THROW:
         case MirInstructionOpCode::TARGET_INST:
@@ -309,13 +323,39 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                     }
                     if (!operandsOk)
                         continue;
+                    // Check whether this instruction may trap or fault.
+                    // Pure, non-trapping instructions can be safely hoisted from any block in the loop;
+                    // trapping instructions (LOAD/VLOAD/DIV/REM/FDIV/VDIV) require must-execute safety
+                    // (in header, with no preceding CALL/HasSideEffect/MayTrap in header).
+                    const bool instMayTrap =
+                            (flags & (MirInstructionFlags::MayTrap | MirInstructionFlags::ReadsMemory)) ||
+                            op == MirInstructionOpCode::FDIV || op == MirInstructionOpCode::VDIV;
+                    bool precededByCallOrTrap = false;
+                    if (instMayTrap && blk == header)
+                    {
+                        for (const MirInstruction *prev : header->getInstructions())
+                        {
+                            if (prev == inst)
+                                break;
+                            if (!prev || prev->isErased())
+                                continue;
+                            const MirInstructionFlags prevFlags = effectiveFlags(prev);
+                            if (prevFlags & (MirInstructionFlags::IsCall | MirInstructionFlags::HasSideEffect |
+                                             MirInstructionFlags::MayTrap))
+                            {
+                                precededByCallOrTrap = true;
+                                break;
+                            }
+                        }
+                    }
 
                     // Strict trap & speculation safety.
+                    const IMirTargetTransformInfo *tti = m_ctx->getTargetTransformInfo();
                     if (op == MirInstructionOpCode::DIV || op == MirInstructionOpCode::IDIV ||
                         op == MirInstructionOpCode::SDIV || op == MirInstructionOpCode::UDIV ||
                         op == MirInstructionOpCode::REM)
                     {
-                        bool safeDiv = (blk == header);
+                        bool safeDiv = (!tti->doesIntDivTrap()) || (blk == header && !precededByCallOrTrap);
                         if (!safeDiv && inst->getOperandCount() >= 3 && inst->getOperand(2) &&
                             inst->getOperand(2)->getType() == MirOperandType::Integer)
                         {
@@ -323,11 +363,12 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                             const size_t bits = divImm->getValue().getBitSize();
                             if (!divImm->getValue().isZero())
                             {
-                                if (op == MirInstructionOpCode::UDIV)
+                                const bool isSignedDiv = (flags & MirInstructionFlags::TreatAsSigned);
+                                if (!isSignedDiv)
                                 {
                                     safeDiv = true;
                                 }
-                                else if (bits > 0)
+                                else if (bits > 0 && bits <= 64)
                                 {
                                     FlexInt s = divImm->getValue();
                                     s.extend(bits, true);
@@ -343,12 +384,12 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
                     }
                     else if (op == MirInstructionOpCode::FDIV || op == MirInstructionOpCode::VDIV)
                     {
-                        if (blk != header)
+                        if (blk != header || precededByCallOrTrap)
                             continue;
                     }
                     else if (op == MirInstructionOpCode::LOAD || op == MirInstructionOpCode::VLOAD)
                     {
-                        if (blk != header || !aaPass || inst->getOperandCount() < 2)
+                        if (blk != header || precededByCallOrTrap || !aaPass || inst->getOperandCount() < 2)
                             continue;
 
                         const MirOperand *dstOp = inst->getOperand(0);
@@ -381,6 +422,76 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
             }
         }
 
+        // Prune cheap rematerializable integer-constant MOVs unless consumed by another hoisted instruction:
+        // hoisting a small immediate extends its live range across the loop, increasing register pressure /
+        // stack spills and preventing immediate-operand folding during instruction selection.
+        auto isCheapRematImmMov = [](const MirInstruction *inst) -> bool
+        {
+            if (!inst || inst->getOpCode() != MirInstructionOpCode::MOV || inst->getOperandCount() != 2)
+                return false;
+            const MirOperand *src = inst->getOperand(1);
+            if (!src || src->getType() != MirOperandType::Integer)
+                return false;
+            const auto *imm = src->get<MirInteger>();
+            if (!imm)
+                return false;
+            const size_t bits = imm->getValue().getBitSize();
+            if (bits <= 32)
+                return true;
+            if (bits == 64)
+            {
+                const int64_t v = imm->getValue().getI64();
+                return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();
+            }
+            return false;
+        };
+
+        if (!orderedToHoist.empty())
+        {
+            std::unordered_set<MirId> usedByHoisted;
+            for (const MirInstruction *inst : orderedToHoist)
+            {
+                if (isCheapRematImmMov(inst))
+                    continue;
+                for (size_t i = 0; i < inst->getOperandCount(); ++i)
+                {
+                    MirOperand *opnd = inst->getOperand(i);
+                    if (!opnd)
+                        continue;
+                    MirInstruction::visitOperandRegisters(
+                            opnd,
+                            inst->getOperandFlag(i),
+                            [&](MirRegister *reg, MirOperandFlag effFlag)
+                            {
+                                if (reg && reg->isVirtual() && (effFlag & MirOperandFlag::Read))
+                                {
+                                    usedByHoisted.insert(reg->getRegId());
+                                }
+                            });
+                }
+            }
+
+            std::vector<MirInstruction *> filtered;
+            filtered.reserve(orderedToHoist.size());
+            for (MirInstruction *inst : orderedToHoist)
+            {
+                if (isCheapRematImmMov(inst))
+                {
+                    const MirOperand *dst = inst->getOperand(0);
+                    const MirRegister *dstReg = (dst && dst->getType() == MirOperandType::Register)
+                                                        ? dst->get<MirRegister>()
+                                                        : nullptr;
+                    if (!dstReg || usedByHoisted.find(dstReg->getRegId()) == usedByHoisted.end())
+                    {
+                        invariantSet.erase(inst);
+                        continue;
+                    }
+                }
+                filtered.push_back(inst);
+            }
+            orderedToHoist = std::move(filtered);
+        }
+
         if (orderedToHoist.empty())
             continue;
 
@@ -401,27 +512,38 @@ MirPassResult MirLicmPass::run(IntrusiveLinkedList<MirFunction>::const_iterator 
             // Redirect every outsidePred from header -> preheader.
             for (MirBlock *pred : outsidePreds)
             {
-                MirInstruction *pTerm = getTerminatorInst(pred);
-                if (pTerm)
+                MirInstructionBuilder pBuilder(m_ctx, pred, InsertionType::Append);
+                bool hasUnconditionalTerm = false;
+                for (MirInstruction *pInst : pred->getInstructions())
                 {
-                    MirInstructionBuilder pBuilder(m_ctx, pred, InsertionType::Append);
-                    for (size_t opIdx = 0; opIdx < pTerm->getOperandCount(); ++opIdx)
+                    const MirInstructionFlags pFlags = effectiveFlags(pInst);
+                    if (!(pFlags & (MirInstructionFlags::IsBranch | MirInstructionFlags::IsTerminator |
+                                    MirInstructionFlags::IsReturn)))
                     {
-                        MirOperand *opnd = pTerm->getOperand(opIdx);
+                        continue;
+                    }
+                    if ((pFlags & MirInstructionFlags::IsReturn) ||
+                        ((pFlags & MirInstructionFlags::IsBranch) && !isConditionalFallthroughBranch(pInst, pFlags)) ||
+                        ((pFlags & MirInstructionFlags::IsTerminator) && !(pFlags & MirInstructionFlags::IsBranch)))
+                    {
+                        hasUnconditionalTerm = true;
+                    }
+                    for (size_t opIdx = 0; opIdx < pInst->getOperandCount(); ++opIdx)
+                    {
+                        MirOperand *opnd = pInst->getOperand(opIdx);
                         if (opnd && opnd->getType() == MirOperandType::Reference)
                         {
                             if (const auto *ref = opnd->get<MirReference>();
                                 ref && ref->getRefId() == header->getId())
                             {
                                 pBuilder.setOperand(
-                                        pTerm, opIdx, opBuilder.buildRef(preheader, opnd->getSourceRef()));
+                                        pInst, opIdx, opBuilder.buildRef(preheader, opnd->getSourceRef()));
                             }
                         }
                     }
                 }
-                else if (pred->getNext() == header)
+                if (!hasUnconditionalTerm && pred->getNext() == header)
                 {
-                    MirInstructionBuilder pBuilder(m_ctx, pred, InsertionType::Append);
                     pBuilder.JMP(pred->getSourceRef(), opBuilder.buildRef(preheader, pred->getSourceRef()));
                 }
             }

@@ -92,13 +92,10 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
             }
         };
 
-        if (cc->hasFramePointer(func))
+        MirRegisterRef fpReg = cc->getFramePointerReg();
+        if (fpReg.isPhysical())
         {
-            MirRegisterRef fpReg = cc->getFramePointerReg();
-            if (fpReg.isPhysical())
-            {
-                reserveBankReg(fpReg);
-            }
+            reserveBankReg(fpReg);
         }
 
         MirRegisterRef spReg = cc->getStackPointerReg();
@@ -248,6 +245,34 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                                 });
                     }
                 }
+                if (cc && !uses.empty())
+                {
+                    const auto argRegs = cc->getArgumentRegisters();
+                    if (!argRegs.empty())
+                    {
+                        for (const MirRegisterRef &useRegRef : uses)
+                        {
+                            if (!useRegRef.isVirtual())
+                            {
+                                continue;
+                            }
+                            auto *useBank = useRegRef.getClass() ? useRegRef.getClass()->getBank() : nullptr;
+                            uint32_t useId = addNode(useRegRef, ctx);
+                            for (const auto &argReg : argRegs)
+                            {
+                                auto *argBank = argReg.getClass() ? argReg.getClass()->getBank() : nullptr;
+                                if (!useBank || !argBank || useBank == argBank)
+                                {
+                                    uint32_t argId = addNode(argReg, ctx);
+                                    if (argId != useId)
+                                    {
+                                        ctx->addEdge(argId, useId);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Add nodes and interference edges for DEFs
@@ -285,6 +310,20 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                         uint32_t srcId = addNode(srcReg, ctx);
                         ctx->addEdge(defId, srcId);
                     }
+                    else if (inst->getOperand(i) && inst->getOperand(i)->isOfType<MirMemory>())
+                    {
+                        MirMemory *mem = inst->getOperand(i)->get<MirMemory>();
+                        if (mem->hasBaseReg() && mem->getBase())
+                        {
+                            uint32_t baseId = addNode(mem->getBase()->getRef(), ctx);
+                            ctx->addEdge(defId, baseId);
+                        }
+                        if (mem->hasIndexReg() && mem->getIndex())
+                        {
+                            uint32_t idxId = addNode(mem->getIndex()->getRef(), ctx);
+                            ctx->addEdge(defId, idxId);
+                        }
+                    }
                 }
             }
 
@@ -304,6 +343,16 @@ bool MirRegisterAllocator::buildInterferenceGraph(LivenessResult *liveness, Regi
                 uint32_t useId = addNode(useRegRef, ctx);
                 live.resize(s.m_adjCapacity);
                 live.set(useId);
+            }
+
+            if (isCall && cc)
+            {
+                for (const auto &argReg : cc->getArgumentRegisters())
+                {
+                    uint32_t argId = addNode(argReg, ctx);
+                    live.resize(s.m_adjCapacity);
+                    live.set(argId);
+                }
             }
         }
     }
@@ -456,6 +505,23 @@ bool MirRegisterAllocator::coalesce(RegisterAllocatorCtx *ctx)
             if (ctx->hasEdgeNodes(u, v))
             {
                 continue;
+            }
+
+            if (uRef.isPhysical())
+            {
+                bool aliasesInterferingPhys = false;
+                for (uint32_t t : s.m_adjList[v])
+                {
+                    if (isSamePhysReg(s.m_idToReg[t], uRef))
+                    {
+                        aliasesInterferingPhys = true;
+                        break;
+                    }
+                }
+                if (aliasesInterferingPhys)
+                {
+                    continue;
+                }
             }
 
             bool canCoalesce = false;
@@ -1080,8 +1146,7 @@ void MirRegisterAllocator::rewriteColors(RegisterAllocatorCtx *ctx)
                             bool isFpr = false;
                             if (physRef.getClass() && physRef.getClass()->getBank())
                             {
-                                std::string_view bankName = physRef.getClass()->getBank()->getName();
-                                isFpr = (bankName.find("FPR") != std::string_view::npos);
+                                isFpr = (physRef.getClass()->getBank()->getKind() == MirRegisterBankKind::FPR);
                             }
                             func->getAnalysisData()->m_vregToLocation[regRef.getId()] = {
                                 .isSpill = false,

@@ -98,8 +98,10 @@ enum class IrInstFlag : uint32_t
     IsCommutative = 1 << 10,  // Operands may be reordered.
     ReadsCPUFlags = 1 << 11,  // Consumes condition/status flags.
     WritesCPUFlags = 1 << 12, // Produces condition/status flags.
-    TreatAsSigned = 1 << 13,  // Signed interpretation of operands.
-    VariadicArgs = 1 << 14    // Accepts a variadic argument list.
+    TreatAsSigned = 1 << 13,       // Signed interpretation of operands.
+    VariadicArgs = 1 << 14,        // Accepts a variadic argument list.
+    IsConditionalBranch = 1 << 20, // Conditional control-flow branch that may fall through.
+    MayTrap = 1 << 21              // Instruction may raise a hardware trap/fault.
 };
 
 /**

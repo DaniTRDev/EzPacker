@@ -151,7 +151,14 @@ enum class MirInstructionFlags : uint32_t
     WritesCPUFlags = 1 << 12, // Instruction modifies hardware status flags
     TreatAsSigned = 1 << 13,  // Arithmetic or comparison treats operands as signed integers
     VariadicArgs = 1 << 14,   // Instruction accepts variable number of operands (e.g. CALL, PHI)
-    IsMove = 1 << 15          // Instruction is a register-to-register or direct value move
+    IsMove = 1 << 15,         // Instruction is a register-to-register or direct value move
+    IsSignExtending = 1 << 16,         // Result sign-extends a narrower source value; identity forms on the
+                                       // destination are not value-preserving (e.g. RISC-V addiw / sext.w)
+    IsPureImmediate = 1 << 17,         // Pure immediate load (e.g. RISC-V LI/LUI)
+    SetsUnorderedFloatFlags = 1 << 18, // Unordered FP compare setting NaN/PF flags (e.g. UCOMISS/UCOMISD)
+    ZeroesUpperBits = 1 << 19,         // 32-bit write that implicitly zeroes upper 32 bits (e.g. x86 MOV32rr)
+    IsConditionalBranch = 1 << 20,     // Conditional control-flow branch that may fall through
+    MayTrap = 1 << 21                  // Instruction may raise a hardware trap/fault (e.g. LOAD, DIV, REM)
 };
 
 /**

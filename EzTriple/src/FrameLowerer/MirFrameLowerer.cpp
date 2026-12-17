@@ -40,6 +40,12 @@ void MirFrameLowerer::calculateFrameLayout(FrameLowererCtx &ctx)
 
     for (StackFrameObject *obj : func->getStackFrame()->getObjects())
     {
+        if (obj->m_source == StackFrameObjectSource::OutgoingArg)
+        {
+            // Outgoing call argument slots already carry their concrete SP-relative offset.
+            continue;
+        }
+
         if (obj->m_source == StackFrameObjectSource::Parameter)
         {
             size_t objSize = std::max<size_t>(1, (obj->m_type->getTotalSizeInBits() + 7) / 8);
@@ -112,6 +118,8 @@ void MirFrameLowerer::lowerStackObjectReferences(FrameLowererCtx &ctx)
     // Determine the base register designated by the ABI (FP if enabled, otherwise SP)
     MirRegisterRef baseRegRef = cc->hasFramePointer(func) ? cc->getFramePointerReg() : cc->getStackPointerReg();
     MirRegister *baseReg = opBuilder.buildPhysReg(ptrType, baseRegRef.getId(), "", baseRegRef.getClass());
+    MirRegisterRef spRegRef = cc->getStackPointerReg();
+    MirRegister *spReg = opBuilder.buildPhysReg(ptrType, spRegRef.getId(), "", spRegRef.getClass());
 
     for (MirBlock *block : func->getBlocks())
     {
@@ -153,7 +161,9 @@ void MirFrameLowerer::lowerStackObjectReferences(FrameLowererCtx &ctx)
                     // Get the concrete offset computed during calculateFrameLayout
                     MirInteger *imm = opBuilder.buildInt(targetDesc->getMemOperandDisplacementType(),
                                                          FlexInt(stackObj->m_offset));
-                    MirMemory *memOp = opBuilder.buildMem(ref->getMirType(), baseReg, imm);
+                    MirRegister *objBaseReg =
+                            (stackObj->m_source == StackFrameObjectSource::OutgoingArg) ? spReg : baseReg;
+                    MirMemory *memOp = opBuilder.buildMem(ref->getMirType(), objBaseReg, imm);
 
                     // Replace abstract stack reference with concrete memory operand
                     builder.swapOperand(inst, memOp, i);

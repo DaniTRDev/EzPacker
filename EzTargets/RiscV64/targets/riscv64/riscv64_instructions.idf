@@ -51,6 +51,7 @@ target_inst ADD32rr(GPR32:dst OUT, GPR32:src1 IN, GPR32:src2 IN) {
 
 target_inst ADDI32ri(GPR32:dst OUT, GPR32:src1 IN, i32:imm IN) {
     MNEMONIC("addiw");
+    FLAGS(IsSignExtending);
     ENCODING {
         form: i_type;
         opcode: [0x1B];
@@ -709,7 +710,7 @@ target_inst FSW(FPR32:src IN, GPR64:base IN, i64:disp IN) {
 
 target_inst BEQ(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
     MNEMONIC("beq");
-    FLAGS(IsBranch);
+    FLAGS(IsBranch, IsConditionalBranch);
     ENCODING {
         form: b_type;
         opcode: [0x63];
@@ -720,7 +721,7 @@ target_inst BEQ(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
 
 target_inst BNE(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
     MNEMONIC("bne");
-    FLAGS(IsBranch);
+    FLAGS(IsBranch, IsConditionalBranch);
     ENCODING {
         form: b_type;
         opcode: [0x63];
@@ -731,7 +732,7 @@ target_inst BNE(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
 
 target_inst BLT(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
     MNEMONIC("blt");
-    FLAGS(IsBranch);
+    FLAGS(IsBranch, IsConditionalBranch);
     ENCODING {
         form: b_type;
         opcode: [0x63];
@@ -742,7 +743,7 @@ target_inst BLT(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
 
 target_inst BGE(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
     MNEMONIC("bge");
-    FLAGS(IsBranch);
+    FLAGS(IsBranch, IsConditionalBranch);
     ENCODING {
         form: b_type;
         opcode: [0x63];
@@ -753,7 +754,7 @@ target_inst BGE(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
 
 target_inst BLTU(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
     MNEMONIC("bltu");
-    FLAGS(IsBranch);
+    FLAGS(IsBranch, IsConditionalBranch);
     ENCODING {
         form: b_type;
         opcode: [0x63];
@@ -764,7 +765,7 @@ target_inst BLTU(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
 
 target_inst BGEU(GPR64:src1 IN, GPR64:src2 IN, i64:target IN) {
     MNEMONIC("bgeu");
-    FLAGS(IsBranch);
+    FLAGS(IsBranch, IsConditionalBranch);
     ENCODING {
         form: b_type;
         opcode: [0x63];

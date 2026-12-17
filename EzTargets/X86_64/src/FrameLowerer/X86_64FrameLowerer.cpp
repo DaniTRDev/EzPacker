@@ -1,6 +1,7 @@
 #include "X86_64FrameLowerer.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
+#include "Descriptors/TargetDesc.h"
 #include "Function/CallingConvDesc.h"
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionStackFrame.h"
@@ -9,10 +10,15 @@
 #include "Instruction/MirTargetInstructionDesc.h"
 #include "Operand/MirOperandBuilder.h"
 #include "Operand/MirOperands.h"
+#include "Operand/MirRegisterBank.h"
+#include "Operand/MirRegisterClass.h"
 #include "Type/MirType.h"
 #include "Type/MirTypeTable.h"
 #include "FlexNumber/FlexInt.h"
 #include "x86_64TargetInstructionTable.h"
+#include <algorithm>
+#include <array>
+#include <string_view>
 
 namespace EzTargets::X86_64
 {
@@ -169,7 +175,9 @@ void X86_64FrameLowerer::insertPrologue(FrameLowererCtx &ctx)
                                           ? static_cast<size_t>(setup.m_analysisData->m_totalFrameSize)
                                           : 0U;
     const size_t totalPrologueBytes = (setup.m_hasFP ? 8U : 0U) + frameSizeBytes + (pushedCalleeCount * 8U);
-    if (totalPrologueBytes > 0)
+    const bool needsCallAlign =
+            (totalPrologueBytes > 0) || (setup.m_analysisData && setup.m_analysisData->m_hasCalls);
+    if (needsCallAlign)
     {
         const size_t misalign = (totalPrologueBytes + 8U) % 16U;
         if (misalign != 0)
@@ -177,6 +185,126 @@ void X86_64FrameLowerer::insertPrologue(FrameLowererCtx &ctx)
             const size_t alignPad = 16U - misalign;
             MirInteger *padImm = opBuilder.buildInt(setup.m_i64, FlexInt(static_cast<int64_t>(alignPad)));
             builder.buildTarget(setup.m_descSub, srcRef, { setup.m_spReg, setup.m_spReg, padImm });
+        }
+    }
+
+    // 4b. Reserve 16-byte aligned outgoing call argument area at [%rsp + 0 .. outgoingArea - 1].
+    size_t rawOutgoingBytes = setup.m_analysisData ? setup.m_analysisData->m_maxOutgoingArgBytes : 0U;
+    if (setup.m_analysisData && setup.m_analysisData->m_hasCalls && setup.m_cc)
+    {
+        rawOutgoingBytes = std::max<size_t>(rawOutgoingBytes, setup.m_cc->getShadowSpaceSize());
+    }
+    const size_t outgoingAreaBytes = (rawOutgoingBytes + 15U) & ~size_t(15U);
+    if (outgoingAreaBytes > 0)
+    {
+        MirInteger *outImm = opBuilder.buildInt(setup.m_i64, FlexInt(static_cast<int64_t>(outgoingAreaBytes)));
+        builder.buildTarget(setup.m_descSub, srcRef, { setup.m_spReg, setup.m_spReg, outImm });
+    }
+
+    // 5. Populate the 136-byte `__va_area__` for variadic functions.
+    if (setup.m_hasFP && setup.m_analysisData && setup.m_analysisData->m_isVariadic &&
+        setup.m_analysisData->m_vaAreaStackObjId != static_cast<size_t>(-1))
+    {
+        StackFrameObject *vaObj =
+                setup.m_func->getStackFrame()->getObjectFromId(setup.m_analysisData->m_vaAreaStackObjId);
+        if (vaObj)
+        {
+            const int64_t vaBase = vaObj->m_offset;
+            MirType *i32Type = ctx.m_ctx->getTypeTable()->i32();
+            MirType *f64Type = ctx.m_ctx->getTypeTable()->f64();
+            MirRegisterClass *gpr64 = setup.m_fpRef.getClass();
+            MirRegisterClass *gpr32 = (gpr64 && gpr64->getBank()) ? gpr64->getBank()->getClass("GPR32") : nullptr;
+            MirRegisterClass *fpr64 = nullptr;
+            if (ctx.m_targetDesc)
+            {
+                for (MirRegisterBank *bank : ctx.m_targetDesc->getAvailableRegisterBanks())
+                {
+                    if (bank && std::string_view(bank->getName()) == "FPR")
+                    {
+                        fpr64 = bank->getClass("FPR64");
+                        break;
+                    }
+                }
+            }
+
+            const auto *descMov32ri =
+                    EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::MOV32ri);
+            const auto *descStore32 =
+                    EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::STORE32);
+            const auto *descStore64 =
+                    EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::STORE64);
+            const auto *descLea64r =
+                    EzTargets::X86_64::x86_64TargetInst::getTargetDesc(EzTargets::X86_64::x86_64TargetInst::LEA64r);
+
+            MirRegister *r11d = opBuilder.buildPhysReg(i32Type, 11, "r11d", gpr32);
+            MirRegister *r11 = opBuilder.buildPhysReg(setup.m_ptrType, 11, "r11", gpr64);
+
+            std::string_view ccName(setup.m_cc->getName());
+            if (ccName == "SysV_AMD64")
+            {
+                const uint32_t gpOffset = std::min<uint32_t>(setup.m_analysisData->m_vaFixedGpCount, 6U) * 8U;
+                const uint32_t fpOffset = 48U + std::min<uint32_t>(setup.m_analysisData->m_vaFixedFpCount, 8U) * 8U;
+                const int64_t overflowOffset = static_cast<int64_t>(setup.m_analysisData->m_vaOverflowOffset);
+
+                builder.buildTarget(descMov32ri, srcRef, { r11d, opBuilder.buildInt(i32Type, FlexInt(static_cast<int64_t>(gpOffset))) });
+                builder.buildTarget(descStore32, srcRef, { opBuilder.buildMem(i32Type, setup.m_fpReg, FlexInt(vaBase + 0)), r11d });
+
+                builder.buildTarget(descMov32ri, srcRef, { r11d, opBuilder.buildInt(i32Type, FlexInt(static_cast<int64_t>(fpOffset))) });
+                builder.buildTarget(descStore32, srcRef, { opBuilder.buildMem(i32Type, setup.m_fpReg, FlexInt(vaBase + 4)), r11d });
+
+                builder.buildTarget(descLea64r, srcRef, { r11, opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(overflowOffset)) });
+                builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(vaBase + 8)), r11 });
+
+                builder.buildTarget(descLea64r, srcRef, { r11, opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(vaBase + 24)) });
+                builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(vaBase + 16)), r11 });
+
+                struct GpRegInfo { uint32_t id; const char *name; };
+                constexpr std::array<GpRegInfo, 6> kSysVGpArgs = {{
+                    {7, "rdi"}, {6, "rsi"}, {2, "rdx"}, {1, "rcx"}, {8, "r8"}, {9, "r9"}
+                }};
+                for (size_t i = 0; i < kSysVGpArgs.size(); ++i)
+                {
+                    MirRegister *gpArg = opBuilder.buildPhysReg(setup.m_i64, kSysVGpArgs[i].id, kSysVGpArgs[i].name, gpr64);
+                    builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(setup.m_i64, setup.m_fpReg, FlexInt(vaBase + 24 + static_cast<int64_t>(i * 8))), gpArg });
+                }
+
+                if (fpr64)
+                {
+                    constexpr std::array<const char *, 8> kXmmNames = {
+                        "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"
+                    };
+                    for (size_t i = 0; i < kXmmNames.size(); ++i)
+                    {
+                        MirRegister *fpArg = opBuilder.buildPhysReg(f64Type, static_cast<uint32_t>(i), kXmmNames[i], fpr64);
+                        builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(f64Type, setup.m_fpReg, FlexInt(vaBase + 72 + static_cast<int64_t>(i * 8))), fpArg });
+                    }
+                }
+            }
+            else if (ccName == "Win64")
+            {
+                struct GpRegInfo { uint32_t id; const char *name; };
+                constexpr std::array<GpRegInfo, 4> kWin64GpArgs = {{
+                    {1, "rcx"}, {2, "rdx"}, {8, "r8"}, {9, "r9"}
+                }};
+                for (size_t i = 0; i < kWin64GpArgs.size(); ++i)
+                {
+                    MirRegister *gpArg = opBuilder.buildPhysReg(setup.m_i64, kWin64GpArgs[i].id, kWin64GpArgs[i].name, gpr64);
+                    builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(setup.m_i64, setup.m_fpReg, FlexInt(16 + static_cast<int64_t>(i * 8))), gpArg });
+                }
+
+                const int64_t overflowOffset = 16 + static_cast<int64_t>(setup.m_analysisData->m_vaFixedGpCount) * 8;
+                builder.buildTarget(descMov32ri, srcRef, { r11d, opBuilder.buildInt(i32Type, FlexInt(static_cast<int64_t>(48))) });
+                builder.buildTarget(descStore32, srcRef, { opBuilder.buildMem(i32Type, setup.m_fpReg, FlexInt(vaBase + 0)), r11d });
+
+                builder.buildTarget(descMov32ri, srcRef, { r11d, opBuilder.buildInt(i32Type, FlexInt(static_cast<int64_t>(112))) });
+                builder.buildTarget(descStore32, srcRef, { opBuilder.buildMem(i32Type, setup.m_fpReg, FlexInt(vaBase + 4)), r11d });
+
+                builder.buildTarget(descLea64r, srcRef, { r11, opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(overflowOffset)) });
+                builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(vaBase + 8)), r11 });
+
+                builder.buildTarget(descLea64r, srcRef, { r11, opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(vaBase + 24)) });
+                builder.buildTarget(descStore64, srcRef, { opBuilder.buildMem(setup.m_ptrType, setup.m_fpReg, FlexInt(vaBase + 16)), r11 });
+            }
         }
     }
 
@@ -267,8 +395,23 @@ void X86_64FrameLowerer::insertEpilogue(FrameLowererCtx &ctx)
             }
             else
             {
+                size_t rawOutgoingBytes = setup.m_analysisData ? setup.m_analysisData->m_maxOutgoingArgBytes : 0U;
+                if (setup.m_analysisData && setup.m_analysisData->m_hasCalls && setup.m_cc &&
+                    std::string_view(setup.m_cc->getName()) == "Win64")
+                {
+                    rawOutgoingBytes = std::max<size_t>(rawOutgoingBytes, 32U);
+                }
+                const size_t outgoingAreaBytes = (rawOutgoingBytes + 15U) & ~size_t(15U);
+                if (outgoingAreaBytes > 0)
+                {
+                    MirInteger *outImm = opBuilder.buildInt(setup.m_i64, FlexInt(static_cast<int64_t>(outgoingAreaBytes)));
+                    epilogueBuilder.buildTarget(setup.m_descAdd, srcRef, { setup.m_spReg, setup.m_spReg, outImm });
+                }
+
                 const size_t totalPrologueBytes = (setup.m_hasFP ? 8U : 0U) + frameSizeBytes + (pushedCalleeCount * 8U);
-                if (totalPrologueBytes > 0)
+                const bool needsCallAlign =
+                        (totalPrologueBytes > 0) || (setup.m_analysisData && setup.m_analysisData->m_hasCalls);
+                if (needsCallAlign)
                 {
                     const size_t misalign = (totalPrologueBytes + 8U) % 16U;
                     if (misalign != 0)

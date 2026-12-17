@@ -270,6 +270,42 @@ pattern Select_UDIV32rr [cost = 1] {
     };
 };
 
+pattern Select_IDIV64rr [cost = 1] {
+    match {
+        IDIV i64:$dst, i64:$src1, i64:$src2;
+    };
+    select {
+        DIV64rr GPR64:$dst, GPR64:$src1, GPR64:$src2;
+    };
+};
+
+pattern Select_IDIV32rr [cost = 1] {
+    match {
+        IDIV i32:$dst, i32:$src1, i32:$src2;
+    };
+    select {
+        DIV32rr GPR32:$dst, GPR32:$src1, GPR32:$src2;
+    };
+};
+
+pattern Select_DIV64rr [cost = 1] {
+    match {
+        DIV i64:$dst, i64:$src1, i64:$src2;
+    };
+    select {
+        DIVU64rr GPR64:$dst, GPR64:$src1, GPR64:$src2;
+    };
+};
+
+pattern Select_DIV32rr [cost = 1] {
+    match {
+        DIV i32:$dst, i32:$src1, i32:$src2;
+    };
+    select {
+        DIVU32rr GPR32:$dst, GPR32:$src1, GPR32:$src2;
+    };
+};
+
 pattern Select_REM64rr [cost = 1] {
     match {
         REM i64:$dst, i64:$src1, i64:$src2;

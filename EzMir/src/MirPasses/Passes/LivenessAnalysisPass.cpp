@@ -1,4 +1,5 @@
 #include "MirPasses/Passes/LivenessAnalysisPass.h"
+#include "Operand/MirRegisterClass.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -215,6 +216,69 @@ bool LivenessAnalysisPass::computeGlobalLiveness(MirFunction *func, CodeFlowResu
 
     const size_t totalRegs = tempRegUniverse.size();
 
+    // 2b. Build physical sub-register / super-register alias lists (zero-cost when no physical regs exist).
+    // If physical register P contains sub-parts S (e.g. ARM32 D0 -> {S0, S1}, Q0 -> {D0, D1}):
+    //   - Defining P defines P and all its sub-parts S present in tempRegUniverse.
+    //   - Using S marks S and all enclosing super-registers P present in tempRegUniverse as used.
+    //   - Using P marks P and all its sub-parts S present in tempRegUniverse as used.
+    std::pmr::vector<std::pmr::vector<uint32_t>> physDefAliases(&scratchArena);
+    std::pmr::vector<std::pmr::vector<uint32_t>> physUseAliases(&scratchArena);
+    bool hasAnyPhysAliases = false;
+
+    for (uint32_t idx = 0; idx < totalRegs; ++idx)
+    {
+        const MirRegisterRef &reg = tempRegUniverse[idx];
+        if (reg.isVirtual() || !reg.getClass())
+            continue;
+
+        const MirRegisterDescriptor *desc = nullptr;
+        for (const auto &[name, d] : reg.getClass()->getRegs())
+        {
+            if (d && d->m_id == reg.getId())
+            {
+                desc = d;
+                break;
+            }
+        }
+        if (!desc || desc->m_subParts.empty())
+            continue;
+
+        // Recursively collect all sub-part descriptors present in tempRegUniverse.
+        std::pmr::vector<const MirRegisterDescriptor *> stack(&scratchArena);
+        for (const MirRegisterDescriptor *sub : desc->m_subParts)
+        {
+            if (sub)
+                stack.push_back(sub);
+        }
+        while (!stack.empty())
+        {
+            const MirRegisterDescriptor *cur = stack.back();
+            stack.pop_back();
+            if (cur->m_owner)
+            {
+                const MirRegisterRef subRef(cur->m_owner, cur->m_id);
+                if (auto it = tempRegToIdx.find(subRef); it != tempRegToIdx.end() && it->second != idx)
+                {
+                    if (!hasAnyPhysAliases)
+                    {
+                        physDefAliases.resize(totalRegs, std::pmr::vector<uint32_t>(&scratchArena));
+                        physUseAliases.resize(totalRegs, std::pmr::vector<uint32_t>(&scratchArena));
+                        hasAnyPhysAliases = true;
+                    }
+                    const uint32_t subIdx = it->second;
+                    physDefAliases[idx].push_back(subIdx);
+                    physUseAliases[idx].push_back(subIdx);
+                    physUseAliases[subIdx].push_back(idx);
+                }
+            }
+            for (const MirRegisterDescriptor *sub : cur->m_subParts)
+            {
+                if (sub)
+                    stack.push_back(sub);
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 3. Compute Block-Local Def / Upward-Exposed Use BitSets (No unordered_set)
     // -------------------------------------------------------------------------
@@ -245,6 +309,17 @@ bool LivenessAnalysisPass::computeGlobalLiveness(MirFunction *func, CodeFlowResu
                     useBits.set(rIdx);
                     isCrossBlock.set(rIdx);
                 }
+                if (hasAnyPhysAliases)
+                {
+                    for (uint32_t aliasIdx : physUseAliases[rIdx])
+                    {
+                        if (!defBits.test(aliasIdx))
+                        {
+                            useBits.set(aliasIdx);
+                            isCrossBlock.set(aliasIdx);
+                        }
+                    }
+                }
             }
 
             instr->getDefinedRegisters(writtenRegs);
@@ -252,6 +327,13 @@ bool LivenessAnalysisPass::computeGlobalLiveness(MirFunction *func, CodeFlowResu
             {
                 const uint32_t rIdx = tempRegToIdx.at(reg);
                 defBits.set(rIdx);
+                if (hasAnyPhysAliases)
+                {
+                    for (uint32_t subIdx : physDefAliases[rIdx])
+                    {
+                        defBits.set(subIdx);
+                    }
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 #define EZCORE_DEBUG_INFO_H
 
 #include "Rtti/RttiDescriptor.h"
+#include "Debug/TargetDebugInfo.h"
 
 #include <cstdint>
 #include <string>
@@ -234,7 +235,10 @@ struct DebugCompileUnit
         AArch64  ///< 64-bit ARM (AArch64) architecture.
     };
 
-    std::string producer{ "EzPacker ezc 1.0.0" };   ///< Producer identification string.
+#ifndef EZPACKER_VERSION_STRING
+#define EZPACKER_VERSION_STRING "1.0.0"
+#endif
+    std::string producer{ "EzPacker ezc " EZPACKER_VERSION_STRING };   ///< Producer identification string.
     DebugLanguage language{ DebugLanguage::C11 };   ///< Primary source language.
     DebugLevel level{ DebugLevel::Full };           ///< Debug emission level.
     std::string compDir;                            ///< Compilation working directory.
@@ -242,6 +246,7 @@ struct DebugCompileUnit
     uint8_t pointerSize{ 8 };                       ///< Target pointer size in bytes (4 or 8).
     bool isLittleEndian{ true };                    ///< Target byte order.
     TargetArch arch{ TargetArch::X86_64 };          ///< Target architecture.
+    TargetDebugInfo debugInfo;                      ///< Target-supplied DWARF/CodeView metadata.
 
     std::vector<DebugSourceFile> files;             ///< Registered source files (1-based IDs).
     std::vector<DebugType> types;                   ///< Type table.

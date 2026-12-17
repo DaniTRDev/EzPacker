@@ -30,6 +30,11 @@ bool MirRegisterClass::addRegister(const std::string_view &name,
     auto desc = alloc.new_object<MirRegisterDescriptor>(name, this, bitSize, regId, partOffsetInBits, m_alloc, hwEncoding);
     desc->m_subParts.insert(desc->m_subParts.begin(), subParts.begin(), subParts.end());
 
+    if (m_bitWidth == 0 && bitSize > 0)
+    {
+        m_bitWidth = bitSize;
+    }
+
     it->second = desc;
     return true;
 }

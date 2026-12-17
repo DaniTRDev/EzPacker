@@ -36,7 +36,13 @@ std::string runShellCapture(const std::string &cmd, int &outExitCode)
         result += buf.data();
     }
     int status = pclose(pipe);
+#if defined(_WIN32)
+    // The Windows CRT does not provide wait-status encoding macros (WIFEXITED/WEXITSTATUS);
+    // popen/pclose surface the child exit code directly, so use the raw status.
+    outExitCode = status;
+#else
     outExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
     return result;
 }
 
@@ -100,7 +106,7 @@ bool compileCSourceInProcess(const std::string &cSourcePath,
     CommandLineOptions options;
     options.inputFilePath = cSourcePath;
     options.outputFilePath = outObjPath;
-    options.target = TargetTriple::parse(tripleStr);
+    options.target = EzCore::TargetTriple::parse(tripleStr);
     options.emissionStage = EmissionStage::Object;
     options.optLevel = optLevel;
     options.debugLevel = level;
@@ -223,14 +229,16 @@ TEST_F(EzCompilerTestSuite, C11X86_64Elf64DwarfValidationAndTelemetry)
     // Verify decl_line is non-zero for functions/locals/params (sum_pair is on line 6).
     EXPECT_EQ(dump.find("DW_AT_decl_line   : 0"), std::string::npos) << dump;
 
-    std::ifstream jf(jsonPath);
-    std::stringstream jbuf;
-    jbuf << jf.rdbuf();
-    std::string jsonStr = jbuf.str();
-    EXPECT_NE(jsonStr.find("\"debugInfo\""), std::string::npos);
-    EXPECT_NE(jsonStr.find("\"enabled\": true"), std::string::npos);
-    EXPECT_NE(jsonStr.find("\"format\": \"Dwarf5\""), std::string::npos);
-    EXPECT_NE(jsonStr.find(".debug_info"), std::string::npos);
+    {
+        std::ifstream jf(jsonPath);
+        std::stringstream jbuf;
+        jbuf << jf.rdbuf();
+        std::string jsonStr = jbuf.str();
+        EXPECT_NE(jsonStr.find("\"debugInfo\""), std::string::npos);
+        EXPECT_NE(jsonStr.find("\"enabled\": true"), std::string::npos);
+        EXPECT_NE(jsonStr.find("\"format\": \"Dwarf5\""), std::string::npos);
+        EXPECT_NE(jsonStr.find(".debug_info"), std::string::npos);
+    }
 
     // Verify -O2 SSA-renamed local variables retain DW_AT_location and empty TU emits valid CU.
     const std::filesystem::path optSrc = "t_dbg_opt2.c";
@@ -429,6 +437,9 @@ TEST_F(EzCompilerTestSuite, MirInputDebugInfoForElfAndCoff)
 
 TEST_F(EzCompilerTestSuite, RealLinuxExecutableGdbDebugSession)
 {
+#ifdef _WIN32
+    GTEST_SKIP() << "Linux ELF linking/gdb session requires a Linux host";
+#endif
     const std::filesystem::path srcPath = "t_dbg_gdb.c";
     const std::filesystem::path objPath = "t_dbg_gdb.o";
     const std::filesystem::path exePath = "t_dbg_gdb.out";
@@ -566,9 +577,15 @@ TEST(DebugInfoEmission, ParallelEmissionDeterminismMultiFileDebugAndTargets)
         for (int jobs : { 1, 2, 4 })
         {
             const std::filesystem::path outObj = tmpDir / (tc.tag + "_j" + std::to_string(jobs) + ".o");
+#ifdef _WIN32
+            std::string cmd = "\"\"" + ezcExe.string() + "\" \"" + srcPath.string() + "\" --target=" + tc.triple +
+                              " -O2 -j " + std::to_string(jobs) + " -I \"" + tmpDir.string() + "\" " + tc.extraFlags +
+                              " -o \"" + outObj.string() + "\"\"";
+#else
             std::string cmd = "\"" + ezcExe.string() + "\" \"" + srcPath.string() + "\" --target=" + tc.triple +
                               " -O2 -j " + std::to_string(jobs) + " -I \"" + tmpDir.string() + "\" " + tc.extraFlags +
                               " -o \"" + outObj.string() + "\"";
+#endif
             int exitCode = -1;
             std::string out = runShellCapture(cmd, exitCode);
             ASSERT_EQ(exitCode, 0) << "Failed for " << tc.tag << " -j " << jobs << ": " << out;
@@ -593,9 +610,15 @@ TEST(DebugInfoEmission, ParallelEmissionDeterminismMultiFileDebugAndTargets)
         for (int jobs : { 1, 4 })
         {
             const std::filesystem::path outObj = tmpDir / (tc.tag + "_empty_j" + std::to_string(jobs) + ".o");
+#ifdef _WIN32
+            std::string cmd = "\"\"" + ezcExe.string() + "\" \"" + emptySrcPath.string() + "\" --target=" + tc.triple +
+                              " -O2 -j " + std::to_string(jobs) + " " + tc.extraFlags + " -o \"" + outObj.string() +
+                              "\"\"";
+#else
             std::string cmd = "\"" + ezcExe.string() + "\" \"" + emptySrcPath.string() + "\" --target=" + tc.triple +
                               " -O2 -j " + std::to_string(jobs) + " " + tc.extraFlags + " -o \"" + outObj.string() +
                               "\"";
+#endif
             int exitCode = -1;
             std::string out = runShellCapture(cmd, exitCode);
             ASSERT_EQ(exitCode, 0) << "Failed empty module for " << tc.tag << " -j " << jobs << ": " << out;

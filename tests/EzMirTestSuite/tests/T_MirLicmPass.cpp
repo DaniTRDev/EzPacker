@@ -210,3 +210,104 @@ TEST_F(MirLicmPassTest, TestNestedLoopInnerPreheaderDoesNotCauseUseBeforeDef)
         }
     }
 }
+
+TEST_F(MirLicmPassTest, TestRedirectsConditionalBranchFromOutsidePredecessorToPreheader)
+{
+    auto *ctx = getBuilderCtx();
+    auto *types = getTypeTable();
+    auto *func = getTestFunc();
+    auto *entry = func->getEntryPoint();
+    auto *header = createBlock("loop_hdr");
+    auto *exitBlk = createBlock("exit");
+
+    MirOperandBuilder ob(ctx);
+    auto *i32 = types->i32();
+    auto *cond = ob.buildVReg(i32, "c");
+    auto *a = ob.buildVReg(i32, "a");
+    auto *b = ob.buildVReg(i32, "b");
+    auto *inv = ob.buildVReg(i32, "inv");
+
+    // Outside predecessor enters header via a conditional branch (with a second target exitBlk).
+    MirInstructionBuilder eb(ctx, entry, InsertionType::Append);
+    eb.BR_COND(cond, ob.buildRef(header), ob.buildRef(exitBlk));
+
+    MirInstructionBuilder hb(ctx, header, InsertionType::Append);
+    hb.ADD(inv, a, b);
+    hb.BR_COND(cond, ob.buildRef(header), ob.buildRef(exitBlk));
+
+    MirInstructionBuilder exb(ctx, exitBlk, InsertionType::Append);
+    exb.RET(inv);
+
+    auto *pm = getPassManager();
+    pm->addPass<CodeFlowAnalysisPass>(ctx);
+    pm->addPass<MirAliasAnalysisPass>(ctx);
+    auto *licm = runPass<MirLicmPass>(ctx);
+    ASSERT_NE(licm, nullptr);
+    EXPECT_EQ(licm->getResult().m_preheadersCreated, 1u);
+    EXPECT_EQ(licm->getResult().m_instructionsHoisted, 1u);
+
+    // entry's conditional branch must now target the newly created preheader, never header directly.
+    bool hasPreheaderRef = false;
+    for (MirInstruction *inst : entry->getInstructions())
+    {
+        for (size_t i = 0; i < inst->getOperandCount(); ++i)
+        {
+            MirOperand *opnd = inst->getOperand(i);
+            if (opnd && opnd->getType() == MirOperandType::Reference)
+            {
+                const auto *ref = opnd->get<MirReference>();
+                ASSERT_NE(ref, nullptr);
+                EXPECT_NE(ref->getRefId(), header->getId());
+                if (ref->getRefId() != exitBlk->getId())
+                {
+                    hasPreheaderRef = true;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(hasPreheaderRef);
+}
+
+TEST_F(MirLicmPassTest, TestDoesNotHoistStandaloneCheapImmediateMov)
+{
+    auto *ctx = getBuilderCtx();
+    auto *types = getTypeTable();
+    auto *i32 = types->i32();
+    auto *i1 = types->i1();
+
+    MirOperandBuilder ob(ctx);
+    MirRegister *n = ob.buildVReg(i32, "n");
+    MirRegister *iPhi = ob.buildVReg(i32, "i");
+    MirRegister *iInit = ob.buildVReg(i32, "i_init");
+    MirRegister *iNext = ob.buildVReg(i32, "i_next");
+    MirRegister *one = ob.buildVReg(i32, "one");
+    MirRegister *cond = ob.buildVReg(i1, "cond");
+
+    auto *func = getTestFunc();
+    MirBlock *entry = func->getEntryPoint();
+    MirBlock *header = createBlock("loop_hdr");
+    MirBlock *exitBlk = createBlock("exit");
+
+    MirInstructionBuilder eb(ctx, entry, InsertionType::Append);
+    eb.MOV(iInit, ob.buildInt(i32, FlexInt(0, 32)));
+    eb.JMP(ob.buildRef(header));
+
+    MirInstructionBuilder hb(ctx, header, InsertionType::Append);
+    hb.build(MirInstructionOpCode::PHI, nullptr, { iPhi, iInit, iNext });
+    hb.MOV(one, ob.buildInt(i32, FlexInt(1, 32)));
+    hb.ADD(iNext, iPhi, one);
+    hb.CMP_SLT(cond, iNext, n);
+    hb.BR_COND(cond, ob.buildRef(header), ob.buildRef(exitBlk));
+
+    MirInstructionBuilder exb(ctx, exitBlk, InsertionType::Append);
+    exb.RET(iNext);
+
+    auto *pm = getPassManager();
+    pm->addPass<CodeFlowAnalysisPass>(ctx);
+    pm->addPass<MirAliasAnalysisPass>(ctx);
+    auto *licm = runPass<MirLicmPass>(ctx);
+    ASSERT_NE(licm, nullptr);
+    // Cheap integer-immediate MOV used only by a loop-variant ADD must stay in the loop
+    // so it does not increase register pressure or block immediate-operand folding.
+    EXPECT_EQ(licm->getResult().m_instructionsHoisted, 0u);
+}

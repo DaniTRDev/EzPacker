@@ -93,6 +93,16 @@ class CallingConvDesc
     virtual size_t getShadowSpaceSize() const = 0;
 
     /**
+     * Returns the hardware registers used for argument passing in this calling convention.
+     */
+    virtual std::vector<MirRegisterRef> getArgumentRegisters() const { return {}; }
+
+    /**
+     * Returns the base stack offset from the frame pointer where variadic overflow arguments begin.
+     */
+    virtual size_t getVariadicOverflowBaseOffset() const { return 16 + getShadowSpaceSize(); }
+
+    /**
      * Returns true if the function requires a dedicated frame pointer (e.g. dynamic alloca, variable stack).
      */
     virtual bool hasFramePointer(class MirFunction *func) const = 0;

@@ -141,6 +141,17 @@ class MirBuilderContext
      */
     struct MirDebugMetadata *getOrCreateDebugMetadata();
 
+    /**
+     * Attaches a target transform info query provider for middle-end passes.
+     * Passing nullptr reverts to DefaultMirTargetTransformInfo.
+     */
+    void setTargetTransformInfo(const class IMirTargetTransformInfo *tti) noexcept;
+
+    /**
+     * Returns the active target transform info provider (never null; falls back to DefaultMirTargetTransformInfo).
+     */
+    const class IMirTargetTransformInfo *getTargetTransformInfo() const noexcept;
+
   private:
     class CallingConvDesc *m_defaultCallingConv; // Default calling convention used when building functions.
     class DiagnosticCollector *m_diagCollector;  // Sink for errors/traces raised while building MIR.
@@ -158,6 +169,7 @@ class MirBuilderContext
     std::pmr::map<MirId, class MirGlobalVar *> m_globalVarIdToGVar;   // Used to search for global variables.
     std::pmr::map<MirId, class MirRegister *> m_registerIdToRegister; // Used to search for registers.
     std::unique_ptr<struct MirDebugMetadata> m_debugMeta;             // Optional debug metadata sidecar.
+    const class IMirTargetTransformInfo *m_tti{ nullptr };            // Optional target transform info hook.
 };
 
 /**

@@ -94,6 +94,7 @@ void CppInstructionSelectorGenerator::emitHeader(CppSourceEmitter &emitter,
             emitter.indent();
             emitter.emitLine("explicit {}(TargetDesc *targetDesc);", className);
             emitter.emitLine("bool select(MirBuilderContext *ctx, MirInstruction *inst) override;");
+            emitter.emitLine("bool isLegalImmediate(MirInstructionOpCode op, size_t operandIndex, int64_t value, size_t bitWidth) const override;");
             emitter.dedent();
             emitter.emitBlankLine();
 
@@ -614,6 +615,144 @@ void CppInstructionSelectorGenerator::emitSource(CppSourceEmitter &emitter,
                 emitter.emitLine("return false;");
             }
             emitter.emitBlankLine();
+        }
+
+        // Auto-generate isLegalImmediate() from parsed .isf selection patterns.
+        emitter.emitLine("bool {}::isLegalImmediate(MirInstructionOpCode op, size_t operandIndex, int64_t value, size_t bitWidth) const",
+                         className);
+        {
+            auto fnScope = emitter.enterBlock();
+            emitter.emitLine("switch (op)");
+            {
+                auto swScope = emitter.enterBlock();
+                auto typeNameToBits = [](std::string_view name) -> size_t
+                {
+                    if (name == "i8")
+                        return 8;
+                    if (name == "i16")
+                        return 16;
+                    if (name == "i32")
+                        return 32;
+                    if (name == "i64")
+                        return 64;
+                    if (name == "i128")
+                        return 128;
+                    return 0;
+                };
+
+                bool hasShl = false;
+                bool hasShr = false;
+                bool hasSar = false;
+
+                for (const auto &[opc, patterns] : opcodePatterns)
+                {
+                    struct ImmRule
+                    {
+                        size_t opIdx;
+                        size_t bits;
+                        std::string pred;
+                        bool operator==(const ImmRule &o) const = default;
+                    };
+                    std::vector<ImmRule> immRules;
+
+                    for (const auto *pat : patterns)
+                    {
+                        bool hasNested = false;
+                        for (const auto &op : pat->m_matchTree.m_operands)
+                        {
+                            if (op.m_kind == DSL::Ast::InstructionSelectDef::PatternOperand::Kind::NestedTree)
+                            {
+                                hasNested = true;
+                                break;
+                            }
+                        }
+                        if (hasNested)
+                        {
+                            continue;
+                        }
+
+                        std::string predFunc = "isSimm32";
+                        for (const auto &when : pat->m_whenClauses)
+                        {
+                            if (when.m_predicate.m_node == "isSimm32" || when.m_predicate.m_node == "isSimm8" ||
+                                when.m_predicate.m_node == "isSimm12")
+                            {
+                                predFunc = std::string(when.m_predicate.m_node);
+                            }
+                        }
+
+                        size_t dstBits = 0;
+                        if (!pat->m_matchTree.m_operands.empty() && pat->m_matchTree.m_operands[0].m_type.has_value())
+                        {
+                            dstBits = typeNameToBits(pat->m_matchTree.m_operands[0].m_type->m_node);
+                        }
+
+                        for (size_t opIdx = 0; opIdx < pat->m_matchTree.m_operands.size(); ++opIdx)
+                        {
+                            const auto &op = pat->m_matchTree.m_operands[opIdx];
+                            if (op.m_kind == DSL::Ast::InstructionSelectDef::PatternOperand::Kind::ImmediateSymbol)
+                            {
+                                ImmRule r{ opIdx, dstBits, predFunc };
+                                if (std::find(immRules.begin(), immRules.end(), r) == immRules.end())
+                                {
+                                    immRules.push_back(std::move(r));
+                                }
+                            }
+                        }
+                    }
+
+                    if (immRules.empty())
+                    {
+                        continue;
+                    }
+
+                    if (opc == "SHL")
+                        hasShl = true;
+                    if (opc == "SHR")
+                        hasShr = true;
+                    if (opc == "SAR")
+                        hasSar = true;
+
+                    emitter.emitLine("case MirInstructionOpCode::{}:", opc);
+                    {
+                        auto caseScope = emitter.enterBlock();
+                        for (const auto &r : immRules)
+                        {
+                            if (r.bits > 0)
+                            {
+                                emitter.emitLine("if (operandIndex == {} && bitWidth == {} && {}(value)) return true;",
+                                                 r.opIdx,
+                                                 r.bits,
+                                                 r.pred);
+                            }
+                            else
+                            {
+                                emitter.emitLine("if (operandIndex == {} && {}(value)) return true;", r.opIdx, r.pred);
+                            }
+                        }
+                        emitter.emitLine("return false;");
+                    }
+                }
+
+                if (!hasShl || !hasShr || !hasSar)
+                {
+                    if (!hasShl)
+                        emitter.emitLine("case MirInstructionOpCode::SHL:");
+                    if (!hasShr)
+                        emitter.emitLine("case MirInstructionOpCode::SHR:");
+                    if (!hasSar)
+                        emitter.emitLine("case MirInstructionOpCode::SAR:");
+                    emitter.indent();
+                    emitter.emitLine(
+                            "return operandIndex == 2 && bitWidth > 0 && value >= 0 && static_cast<uint64_t>(value) < bitWidth;");
+                    emitter.dedent();
+                }
+
+                emitter.emitLine("default:");
+                emitter.indent();
+                emitter.emitLine("return false;");
+                emitter.dedent();
+            }
         }
     }
 }

@@ -30,21 +30,21 @@ EzCMK_AddVendor(https://github.com/p-ranav/argparse
         argparse
 )
 
-FetchContent_Declare(
-        chibicc
-        GIT_REPOSITORY https://github.com/rui314/chibicc
-        GIT_TAG 90d1f7f199cc55b13c7fdb5839d1409806633fdb
-        PATCH_COMMAND ${CMAKE_COMMAND} -E copy_directory
-                      "${CMAKE_CURRENT_SOURCE_DIR}/CMake/chibicc/overlay"
-                      "<SOURCE_DIR>"
-)
-
-EzCMK_AddVendor(https://github.com/rui314/chibicc
-        90d1f7f199cc55b13c7fdb5839d1409806633fdb
-        chibicc
-)
-
 EzCMK_AddVendor(https://github.com/intel/yarpgen
         1adb290f453505838f3aa33dc571f292b0c1810f
         yarpgen
-)
+)
+
+# Use GitHub's immutable commit tarball URL instead of GIT_SHALLOW TRUE with a
+# pinned SHA (shallow git clones fail once upstream HEAD advances past the SHA).
+FetchContent_Declare(
+        edg
+        URL https://github.com/edgcpp/compiler/archive/7d987c9fcd73c5cdb6be6fb972f038dc5d73f2e9.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        PATCH_COMMAND ${CMAKE_COMMAND} -E copy
+                      "${CMAKE_CURRENT_SOURCE_DIR}/CMake/edg/CMakeLists.txt"
+                      "<SOURCE_DIR>/CMakeLists.txt"
+)
+
+FetchContent_MakeAvailable(edg)
+set(edg_SOURCE_DIR "${edg_SOURCE_DIR}")

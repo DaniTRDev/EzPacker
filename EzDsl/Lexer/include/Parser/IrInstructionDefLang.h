@@ -121,7 +121,9 @@ struct InstFlag
             .map(LEXY_LIT("ReadsCPUFlags"), Ast::IrInstDef::IrInstFlag::ReadsCPUFlags)
             .map(LEXY_LIT("WritesCPUFlags"), Ast::IrInstDef::IrInstFlag::WritesCPUFlags)
             .map(LEXY_LIT("TreatAsSigned"), Ast::IrInstDef::IrInstFlag::TreatAsSigned)
-            .map(LEXY_LIT("VariadicArgs"), Ast::IrInstDef::IrInstFlag::VariadicArgs);
+            .map(LEXY_LIT("VariadicArgs"), Ast::IrInstDef::IrInstFlag::VariadicArgs)
+            .map(LEXY_LIT("IsConditionalBranch"), Ast::IrInstDef::IrInstFlag::IsConditionalBranch)
+            .map(LEXY_LIT("MayTrap"), Ast::IrInstDef::IrInstFlag::MayTrap);
 
     static constexpr auto rule = dsl::symbol<Table>(dsl::identifier(dsl::ascii::alpha));
     static constexpr auto value = lexy::forward<Ast::IrInstDef::IrInstFlag>;

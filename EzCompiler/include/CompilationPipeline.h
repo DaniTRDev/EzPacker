@@ -96,6 +96,15 @@ class CompilationPipeline
                         const char *failureMessage,
                         Args &&...args);
 
+    template <typename PassT, typename... Args>
+    bool runCheckedPassWithResult(std::string_view passName,
+                                  std::string_view stage,
+                                  MirFunction *func,
+                                  MirPassManager *passManager,
+                                  const char *failureMessage,
+                                  bool *outModified,
+                                  Args &&...args);
+
   private:
     void recordPassTelemetry(std::string_view passName,
                              std::string_view stage,

@@ -1,9 +1,11 @@
 #include "MirPasses/Passes/MirGvnPass.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
 #include "Function/MirFunction.h"
 #include "Function/MirFunctionRegisterInfo.h"
+#include "Function/MirFunctionStackFrame.h"
 #include "Instruction/MirInstruction.h"
 #include "Instruction/MirInstructionBuilder.h"
 #include "Instruction/MirInstructionMetadata.h"
@@ -15,6 +17,8 @@
 #include "Operand/MirOperands.h"
 #include "Type/MirType.h"
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,13 +53,50 @@ struct OperandKey
 
 struct ExprKey
 {
+    static constexpr size_t kInlineOps = 4;
+
     MirInstructionOpCode opcode{ MirInstructionOpCode::NOP };
+    uint8_t opCount{ 0 };
     const MirType *dstType{ nullptr };
-    std::vector<OperandKey> ops;
+    std::array<OperandKey, kInlineOps> inlineOps{};
+    std::vector<OperandKey> overflowOps;
+
+    void pushOp(const OperandKey &k)
+    {
+        if (opCount < kInlineOps)
+        {
+            inlineOps[opCount] = k;
+        }
+        else
+        {
+            overflowOps.push_back(k);
+        }
+        ++opCount;
+    }
+
+    size_t size() const noexcept { return opCount; }
+
+    OperandKey &operator[](size_t idx) noexcept
+    {
+        return idx < kInlineOps ? inlineOps[idx] : overflowOps[idx - kInlineOps];
+    }
+
+    const OperandKey &operator[](size_t idx) const noexcept
+    {
+        return idx < kInlineOps ? inlineOps[idx] : overflowOps[idx - kInlineOps];
+    }
 
     bool operator==(const ExprKey &other) const
     {
-        return opcode == other.opcode && dstType == other.dstType && ops == other.ops;
+        if (opcode != other.opcode || dstType != other.dstType || opCount != other.opCount)
+            return false;
+        const size_t inlineN = std::min<size_t>(opCount, kInlineOps);
+        for (size_t i = 0; i < inlineN; ++i)
+        {
+            if (!(inlineOps[i] == other.inlineOps[i]))
+                return false;
+        }
+        return opCount <= kInlineOps || overflowOps == other.overflowOps;
     }
 };
 
@@ -65,8 +106,10 @@ struct ExprKeyHash
     {
         size_t h = static_cast<size_t>(k.opcode) * 0x9e3779b97f4a7c15ULL;
         h ^= reinterpret_cast<uintptr_t>(k.dstType) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        for (const OperandKey &op : k.ops)
+        const size_t n = k.size();
+        for (size_t i = 0; i < n; ++i)
         {
+            const OperandKey &op = k[i];
             size_t oh = static_cast<size_t>(op.kind);
             oh ^= op.val1 + 0x9e3779b97f4a7c15ULL + (oh << 6) + (oh >> 2);
             oh ^= op.val2 + 0x9e3779b97f4a7c15ULL + (oh << 6) + (oh >> 2);
@@ -197,16 +240,36 @@ OperandKey makeOperandKey(const MirOperand *op)
         case MirOperandType::Integer:
         {
             const auto *i = op->get<MirInteger>();
-            k.val1 = i->getValue().getU64();
-            k.val2 = i->getValue().getBitSize();
+            const size_t bits = i->getValue().getBitSize();
+            if (bits > 64)
+            {
+                // Avoid colliding >64-bit integer constants that share low 64 bits.
+                k.val1 = reinterpret_cast<uintptr_t>(op);
+                k.val2 = bits;
+            }
+            else
+            {
+                k.val1 = i->getValue().getU64();
+                k.val2 = bits;
+            }
             break;
         }
         case MirOperandType::FloatingPoint:
         {
             const auto *f = op->get<MirFloat>();
-            const double d = f->getValue().getDouble();
-            std::memcpy(&k.val1, &d, sizeof(double));
-            k.val2 = 0;
+            const size_t bits = f->getMirType() ? f->getMirType()->getTotalSizeInBits() : 64;
+            if (bits > 64)
+            {
+                // Avoid narrowing f80/f128 constants to host double.
+                k.val1 = reinterpret_cast<uintptr_t>(op);
+                k.val2 = bits;
+            }
+            else
+            {
+                const double d = f->getValue().getDouble();
+                std::memcpy(&k.val1, &d, sizeof(double));
+                k.val2 = bits;
+            }
             break;
         }
         case MirOperandType::Reference:
@@ -266,7 +329,10 @@ FlexInt resizeFlexInt(FlexInt v, size_t bits, bool isSigned)
     return v;
 }
 
-bool canMaterializeImmediateInSlot(const MirInstruction *inst, size_t opIdx, const MirInteger *imm)
+bool canMaterializeImmediateInSlot(const IMirTargetTransformInfo *tti,
+                                   const MirInstruction *inst,
+                                   size_t opIdx,
+                                   const MirInteger *imm)
 {
     if (!inst || !imm)
         return false;
@@ -282,22 +348,34 @@ bool canMaterializeImmediateInSlot(const MirInstruction *inst, size_t opIdx, con
     {
         return true;
     }
-    if ((op == MirInstructionOpCode::ADD || op == MirInstructionOpCode::SUB) && opIdx == 2)
+
+    const size_t immBits = imm->getValue().getBitSize();
+    if (immBits == 0 || immBits > 64)
+        return false;
+
+    size_t opBits = immBits;
+    if (inst->getOperandCount() > 0 && inst->getOperand(0) && inst->getOperand(0)->getMirType())
     {
-        const size_t bits = imm->getValue().getBitSize();
-        if (bits == 0)
+        const size_t dstBits = inst->getOperand(0)->getMirType()->getTotalSizeInBits();
+        if (dstBits > 0)
+            opBits = dstBits;
+    }
+
+    int64_t signedVal = 0;
+    if (op == MirInstructionOpCode::SHL || op == MirInstructionOpCode::SHR || op == MirInstructionOpCode::SAR)
+    {
+        const uint64_t uval = imm->getValue().getU64();
+        if (uval > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
             return false;
-        FlexInt s = imm->getValue();
-        s.extend(bits, true);
-        const int64_t v = s.getI64();
-        return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();
+        signedVal = static_cast<int64_t>(uval);
     }
-    if ((op == MirInstructionOpCode::SHL || op == MirInstructionOpCode::SHR || op == MirInstructionOpCode::SAR) &&
-        opIdx == 2)
+    else
     {
-        return imm->getValue().getU64() < 64;
+        FlexInt s = resizeFlexInt(imm->getValue(), immBits, true);
+        signedVal = s.getI64();
     }
-    return false;
+
+    return tti && tti->isLegalImmediate(op, opIdx, signedVal, opBits);
 }
 
 void replaceAllVRegUses(MirBuilderContext *ctx, MirFunction *func, MirRegister *oldReg, MirRegister *newReg)
@@ -429,6 +507,7 @@ bool tryFoldIntBinary(MirInstructionOpCode op,
             outVal = resizeFlexInt(a.ashr(static_cast<size_t>(b.getU64())), bits, false);
             return true;
         }
+        case MirInstructionOpCode::DIV:
         case MirInstructionOpCode::UDIV:
         {
             if (b.isZero())
@@ -436,10 +515,11 @@ bool tryFoldIntBinary(MirInstructionOpCode op,
             outVal = resizeFlexInt(a / b, bits, false);
             return true;
         }
-        case MirInstructionOpCode::DIV:
         case MirInstructionOpCode::IDIV:
         case MirInstructionOpCode::SDIV:
         {
+            if (bits > 64)
+                return false;
             b = resizeFlexInt(b, bits, true);
             if (b.isZero())
                 return false;
@@ -451,6 +531,8 @@ bool tryFoldIntBinary(MirInstructionOpCode op,
         }
         case MirInstructionOpCode::REM:
         {
+            if (bits > 64)
+                return false;
             b = resizeFlexInt(b, bits, true);
             if (b.isZero())
                 return false;
@@ -520,7 +602,7 @@ bool tryFoldIntCompare(MirInstructionOpCode op,
     }
 }
 
-bool isDceEligible(const MirInstruction *inst)
+bool isDceEligible(const MirInstruction *inst, const IMirTargetTransformInfo *tti)
 {
     if (!inst)
         return false;
@@ -560,6 +642,45 @@ bool isDceEligible(const MirInstruction *inst)
                  MirInstructionFlags::IsCall | MirInstructionFlags::IsReturn | MirInstructionFlags::HasSideEffect))
     {
         return false;
+    }
+
+    if (flags & MirInstructionFlags::MayTrap)
+    {
+        if (op == MirInstructionOpCode::LOAD || op == MirInstructionOpCode::VLOAD)
+        {
+            if (tti && tti->isStrictAlignment())
+                return false;
+        }
+        else if (op == MirInstructionOpCode::DIV || op == MirInstructionOpCode::IDIV ||
+                 op == MirInstructionOpCode::SDIV || op == MirInstructionOpCode::UDIV ||
+                 op == MirInstructionOpCode::REM)
+        {
+            if (!tti || tti->doesIntDivTrap())
+            {
+                bool provenSafeDiv = false;
+                if (inst->getOperandCount() >= 3 && inst->getOperand(2) &&
+                    inst->getOperand(2)->getType() == MirOperandType::Integer)
+                {
+                    const auto *divImm = inst->getOperand(2)->get<MirInteger>();
+                    const size_t bits = divImm->getValue().getBitSize();
+                    if (!divImm->getValue().isZero())
+                    {
+                        if (!(flags & MirInstructionFlags::TreatAsSigned) && op != MirInstructionOpCode::REM)
+                        {
+                            provenSafeDiv = true;
+                        }
+                        else if (bits > 0 && bits <= 64)
+                        {
+                            FlexInt s = resizeFlexInt(divImm->getValue(), bits, true);
+                            if (s.getI64() != -1)
+                                provenSafeDiv = true;
+                        }
+                    }
+                }
+                if (!provenSafeDiv)
+                    return false;
+            }
+        }
     }
 
     if (inst->getOperandCount() == 0)
@@ -765,7 +886,7 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
                         if (auto itC = constInt.find(r->getRegId()); itC != constInt.end())
                         {
                             MirInteger *imm = itC->second;
-                            if (canMaterializeImmediateInSlot(inst, i, imm) &&
+                            if (canMaterializeImmediateInSlot(m_ctx->getTargetTransformInfo(), inst, i, imm) &&
                                 (!(inst->getFlags() & MirInstructionFlags::SizeMatch) ||
                                  imm->getMirType() == r->getMirType()))
                             {
@@ -896,10 +1017,41 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
                                                 { return aaPass->alias(func, e.loc, storeLoc) != AliasResult::NoAlias; }),
                                  blockLoads.end());
 
-                if (storeLoc.m_kind != MemoryLocation::BaseKind::Unknown && storeLoc.m_offsetKnown &&
-                    storeLoc.m_sizeBytes > 0 && valOp && valOp->getMirType())
+                bool canForwardStore =
+                        (storeLoc.m_kind == MemoryLocation::BaseKind::StackObject ||
+                         storeLoc.m_kind == MemoryLocation::BaseKind::AllocaReg) &&
+                        !aaPass->isEscaped(func->getId(), storeLoc.m_kind, storeLoc.m_baseId) &&
+                        storeLoc.m_offsetKnown && storeLoc.m_sizeBytes > 0 && valOp && valOp->getMirType();
+                if (canForwardStore && storeLoc.m_kind == MemoryLocation::BaseKind::StackObject)
                 {
-                    blockLoads.push_back({ storeLoc, valOp->getMirType(), valOp });
+                    canForwardStore = false;
+                    if (storeLoc.m_offset == 0 && func->getStackFrame())
+                    {
+                        for (const StackFrameObject *obj : func->getStackFrame()->getObjects())
+                        {
+                            if (obj && static_cast<MirId>(obj->m_id) == storeLoc.m_baseId && obj->m_type)
+                            {
+                                const MirTypeKind k = obj->m_type->getKind();
+                                canForwardStore = (k == MirTypeKind::Integer || k == MirTypeKind::FloatingPoint ||
+                                                   k == MirTypeKind::Pointer);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (canForwardStore)
+                {
+                    if (valOp->getType() == MirOperandType::Register)
+                    {
+                        if (auto *vr = valOp->get<MirRegister>(); vr && vr->isVirtual())
+                        {
+                            blockLoads.push_back({ storeLoc, valOp->getMirType(), valOp });
+                        }
+                    }
+                    else if (valOp->getType() == MirOperandType::Integer)
+                    {
+                        blockLoads.push_back({ storeLoc, valOp->getMirType(), valOp });
+                    }
                 }
                 continue;
             }
@@ -971,8 +1123,8 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
 
                 if ((flags & (MirInstructionFlags::WritesMemory | MirInstructionFlags::IsCall |
                               MirInstructionFlags::HasSideEffect)) ||
-                    op == MirInstructionOpCode::SYSCALL || op == MirInstructionOpCode::THROW ||
-                    op == MirInstructionOpCode::TARGET_INST)
+                    op == MirInstructionOpCode::CALL || op == MirInstructionOpCode::SYSCALL ||
+                    op == MirInstructionOpCode::THROW || op == MirInstructionOpCode::TARGET_INST)
                 {
                     blockLoads.erase(std::remove_if(blockLoads.begin(),
                                                     blockLoads.end(),
@@ -1016,13 +1168,21 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
 
                 // Algebraic identities.
                 auto isZero = [](const MirInteger *i) { return i && i->getValue().isZero(); };
-                auto isOne = [](const MirInteger *i) { return i && i->getValue().getU64() == 1; };
+                auto isOne = [](const MirInteger *i)
+                {
+                    if (!i)
+                        return false;
+                    const size_t bits = i->getValue().getBitSize();
+                    if (bits == 0 || bits > 64)
+                        return false;
+                    return i->getValue().getU64() == 1;
+                };
                 auto isAllOnes = [dstType](const MirInteger *i)
                 {
                     if (!i || !dstType)
                         return false;
                     const size_t bits = dstType->getTotalSizeInBits();
-                    if (bits == 0)
+                    if (bits == 0 || bits > 64)
                         return false;
                     FlexInt v = resizeFlexInt(i->getValue(), bits, true);
                     return v.getI64() == -1;
@@ -1234,14 +1394,13 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
                 ExprKey key;
                 key.opcode = op;
                 key.dstType = dstType;
-                key.ops.reserve(inst->getOperandCount() > 1 ? inst->getOperandCount() - 1 : 0);
                 for (size_t i = 1; i < inst->getOperandCount(); ++i)
                 {
-                    key.ops.push_back(makeOperandKey(inst->getOperand(i)));
+                    key.pushOp(makeOperandKey(inst->getOperand(i)));
                 }
-                if (isCommutativeCseOp(op) && key.ops.size() == 2 && key.ops[1] < key.ops[0])
+                if (isCommutativeCseOp(op) && key.size() == 2 && key[1] < key[0])
                 {
-                    std::swap(key.ops[0], key.ops[1]);
+                    std::swap(key[0], key[1]);
                 }
 
                 if (auto itE = exprTable.find(key); itE != exprTable.end())
@@ -1340,7 +1499,7 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
     {
         for (MirInstruction *inst : block->getInstructions())
         {
-            if (isDceEligible(inst))
+            if (isDceEligible(inst, m_ctx->getTargetTransformInfo()))
             {
                 dceWorklist.push_back(inst);
                 inWorklist.insert(inst);
@@ -1355,7 +1514,7 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
         dceWorklist.pop_back();
         inWorklist.erase(inst);
 
-        if (!inst || !inst->getOwner() || !isDceEligible(inst))
+        if (!inst || !inst->getOwner() || !isDceEligible(inst, m_ctx->getTargetTransformInfo()))
             continue;
 
         bool anyDefUsed = false;
@@ -1408,7 +1567,7 @@ MirPassResult MirGvnPass::run(IntrusiveLinkedList<MirFunction>::const_iterator i
 
         for (MirInstruction *def : candidateDefs)
         {
-            if (def && def->getOwner() && isDceEligible(def) && inWorklist.insert(def).second)
+            if (def && def->getOwner() && isDceEligible(def, m_ctx->getTargetTransformInfo()) && inWorklist.insert(def).second)
             {
                 dceWorklist.push_back(def);
             }

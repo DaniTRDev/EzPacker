@@ -7,6 +7,7 @@
 #include "GlobalVar/MirGlobalVar.h"
 #include "Instruction/MirInstruction.h"
 #include "Operand/MirOperands.h"
+#include "Target/IMirTargetTransformInfo.h"
 #include "Type/MirTypeTable.h"
 
 namespace
@@ -276,6 +277,13 @@ MirDebugMetadata *MirBuilderContext::getOrCreateDebugMetadata()
         m_debugMeta = std::make_unique<MirDebugMetadata>();
     }
     return m_debugMeta.get();
+}
+
+void MirBuilderContext::setTargetTransformInfo(const IMirTargetTransformInfo *tti) noexcept { m_tti = tti; }
+
+const IMirTargetTransformInfo *MirBuilderContext::getTargetTransformInfo() const noexcept
+{
+    return m_tti ? m_tti : &DefaultMirTargetTransformInfo::instance();
 }
 
 MirWorkerScope::MirWorkerScope(MirFunction *func, std::pmr::monotonic_buffer_resource *arena) noexcept :

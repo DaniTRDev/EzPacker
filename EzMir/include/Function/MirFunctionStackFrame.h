@@ -9,9 +9,10 @@
 enum class StackFrameObjectSource : uint8_t
 {
     Invalid = 0,
-    Parameter, // The object comes from an incoming stack argument.
-    Variable,  // The object comes from a local stack variable.
-    Spill      // The object comes from a register allocator spill slot.
+    Parameter,   // The object comes from an incoming stack argument.
+    Variable,    // The object comes from a local stack variable.
+    Spill,       // The object comes from a register allocator spill slot.
+    OutgoingArg  // The object comes from an outgoing call stack argument.
 };
 
 /**

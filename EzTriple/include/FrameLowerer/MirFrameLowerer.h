@@ -2,6 +2,7 @@
 #define EZTRIPLE_MIR_FRAME_LOWERER_H
 
 #include "EzTripleCommon.h"
+#include "Debug/DebugInfo.h"
 
 /**
  * Execution context provided to the frame lowerer containing function,
@@ -94,6 +95,20 @@ class MirFrameLowerer
      * Lowers each reference to a stack frame object into a MirMemory as FP/SP + offset.
      */
     virtual void lowerStackObjectReferences(FrameLowererCtx &ctx);
+
+    /**
+     * Populates CFI/unwind callee-saved register spill offsets for debug emission.
+     */
+    virtual void populateUnwindSavedRegs(const class MirFunction *func,
+                                         bool hasFp,
+                                         int64_t totalFrameSize,
+                                         std::vector<EzCore::Debug::DebugSavedReg> &out) const
+    {
+        (void)func;
+        (void)hasFp;
+        (void)totalFrameSize;
+        (void)out;
+    }
 };
 
 #endif // EZTRIPLE_MIR_FRAME_LOWERER_H

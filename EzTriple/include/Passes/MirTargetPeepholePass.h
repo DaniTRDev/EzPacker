@@ -66,6 +66,7 @@ class MirTargetPeepholePass : public IMirTransformPass
     bool tryEliminateZeroIdentity(class MirInstruction *inst, class MirBlock *block);
     bool tryOptimizeMemoryAccesses(class MirInstruction *inst, class MirBlock *block);
     /// Eliminates intra-block dead register writes overwritten before any intervening read.
+    bool tryPropagateCopy(class MirInstruction *inst, class MirBlock *block);
     bool tryEliminateDeadWrite(class MirInstruction *inst, class MirBlock *block);
 
     class MirBuilderContext *m_ctx;

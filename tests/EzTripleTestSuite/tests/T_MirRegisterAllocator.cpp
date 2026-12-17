@@ -946,9 +946,10 @@ TEST_F(MirRegisterAllocatorTest, TestLinearScanSameInstructionReadWriteSpill)
     auto *tinyBank = pAlloc.new_object<MirRegisterBank>("TinyBankLS", alloc);
     auto *tinyClass = pAlloc.new_object<MirRegisterClass>("Tiny5_LS", tinyBank, alloc);
     tinyBank->addClass("Tiny5_LS", tinyClass);
+    static constexpr const char *kTinyNames[5] = { "r0", "r1", "r2", "r3", "r4" };
     for (int i = 0; i < 5; ++i)
     {
-        tinyClass->addRegister("r" + std::to_string(i), 64, 0, {});
+        tinyClass->addRegister(kTinyNames[i], 64, 0, {});
     }
 
     MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
@@ -1024,10 +1025,12 @@ TEST_F(MirRegisterAllocatorTest, TestSparseInterferenceGraphTransitionAndColorin
         raCtx.beginIteration(&scratchRes);
 
         MirOperandBuilder ob(ctx);
+        constexpr size_t nodeCount = RegisterAllocatorCtx::ScratchState::SparseGraphThreshold + 100;
+        constexpr size_t postThresholdIdx = RegisterAllocatorCtx::ScratchState::SparseGraphThreshold + 26;
         std::vector<uint32_t> nodeIds;
-        nodeIds.reserve(1100);
+        nodeIds.reserve(nodeCount);
 
-        for (int i = 0; i < 1100; ++i)
+        for (size_t i = 0; i < nodeCount; ++i)
         {
             auto *v = ob.buildVReg(typeTable->i64(), "sp_" + std::to_string(i), nullptr, regClass);
             uint32_t id = raCtx.getOrAddNode(v->getRef());
@@ -1036,9 +1039,9 @@ TEST_F(MirRegisterAllocatorTest, TestSparseInterferenceGraphTransitionAndColorin
             {
                 raCtx.addEdge(nodeIds[0], id);
             }
-            if (i == 1050)
+            if (i == postThresholdIdx)
             {
-                // Added after SparseGraphThreshold (1024) crossed
+                // Added after SparseGraphThreshold crossed
                 raCtx.addEdge(nodeIds[10], id);
             }
         }
@@ -1047,7 +1050,7 @@ TEST_F(MirRegisterAllocatorTest, TestSparseInterferenceGraphTransitionAndColorin
         EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[1]));
         EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[599]));
         EXPECT_FALSE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[600]));
-        EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[10], nodeIds[1050]));
+        EXPECT_TRUE(raCtx.hasEdgeNodes(nodeIds[10], nodeIds[postThresholdIdx]));
 
         raCtx.removeEdge(nodeIds[0], nodeIds[1]);
         EXPECT_FALSE(raCtx.hasEdgeNodes(nodeIds[0], nodeIds[1]));

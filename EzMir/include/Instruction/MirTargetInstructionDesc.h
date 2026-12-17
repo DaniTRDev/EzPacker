@@ -63,6 +63,32 @@ class MirTargetInstructionDesc
     const std::vector<MirRegisterRef> &getImplicitUses() const;
 
     /**
+     * Appends an implicit hardware register definition to the DEF list. Non-physical references are
+     * ignored so that unresolvable names during runtime table initialization degrade to a no-op.
+     */
+    void addImplicitDef(const MirRegisterRef &reg);
+
+    /**
+     * Appends an implicit hardware register use to the USE list. Non-physical references are
+     * ignored so that unresolvable names during runtime table initialization degrade to a no-op.
+     */
+    void addImplicitUse(const MirRegisterRef &reg);
+
+    /**
+     * Clears all accumulated implicit hardware register definitions. The generated target descriptor
+     * table is process-static while resolved register class pointers belong to the target instance that
+     * performed initialization, so initializations must reset these lists before re-adding references.
+     * Without the reset, repeated initializations (one per TargetDesc construction) would accumulate
+     * stale class pointers from destroyed compilations alongside duplicates of the current ones.
+     */
+    void clearImplicitDefs();
+
+    /**
+     * Clears all accumulated implicit hardware register uses (see clearImplicitDefs).
+     */
+    void clearImplicitUses();
+
+    /**
      * Returns instruction semantic and behavioral flags.
      */
     MirInstructionFlags getTargetFlags() const;

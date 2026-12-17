@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux x86_64 (GCC + Ninja + QEMU RISC-V)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain & verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ ninja-build cmake python3 binutils gdb llvm \
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j $(nproc)
+
+      - name: Check EzMir target abstraction lint
+        run: cmake -P CMake/CheckTargetAbstractionLint.cmake
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure --timeout 180 -j $(nproc)
+
+      - name: Diagnose segfaulting Linux hosted tests (on failure)
+        if: failure()
+        run: |
+          for exe in build/tests/EzCompilerEndToEndTests/test_string_mem_hosted build/tests/EzCompilerEndToEndTests/test_posix_musl_hosted; do
+            if [ -x "$exe" ]; then
+              echo "=== GDB backtrace for $exe ==="
+              gdb -batch -ex "run" -ex "bt 15" -ex "x/5i \$rip" "$exe" || true
+            fi
+          done
+
+      - name: Benchmark smoke (ezc vs gcc)
+        run: |
+          python3 tools/ezc_bench/ezc_bench.py \
+            --ezc-bin build/bin/ezc \
+            --compare --gcc-bin /usr/bin/gcc \
+            --opts O1,O2 --jobs 1,4 \
+            --hot-compile-runs 2 --hot-exec-runs 3 | tee bench_linux.txt
+          {
+            echo "### Linux Benchmark Smoke"
+            echo '```text'
+            tail -n 40 bench_linux.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package portable archive (CPack)
+        run: cpack --config build/CPackConfig.cmake -B build/packages
+
+      - name: Upload Linux portable archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: EzPacker-linux-x86_64
+          path: build/packages/*.tar.gz
+          retention-days: 14
+
+  windows:
+    name: Windows x86_64 (MSYS2 UCRT64 + Ninja)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-gdb
+            mingw-w64-ucrt-x86_64-llvm
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: |
+          export PATH="$PWD/build/bin:$PATH"
+          cmake --build build -j 4
+
+      - name: Check EzMir target abstraction lint
+        run: cmake -P CMake/CheckTargetAbstractionLint.cmake
+
+      - name: Run CTest
+        run: |
+          export PATH="$PWD/build/bin:$PATH"
+          ctest --test-dir build --output-on-failure --timeout 180 -j 4
+
+      - name: Benchmark smoke (ezc vs gcc)
+        run: |
+          export PATH="$PWD/build/bin:$PATH"
+          python3 tools/ezc_bench/ezc_bench.py \
+            --ezc-bin build/bin/ezc.exe \
+            --compare --gcc-bin "$(which gcc)" \
+            --opts O1,O2 --jobs 1,4 \
+            --hot-compile-runs 2 --hot-exec-runs 3 | tee bench_win.txt
+          {
+            echo "### Windows Benchmark Smoke"
+            echo '```text'
+            tail -n 40 bench_win.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package portable archive (CPack)
+        run: |
+          export PATH="$PWD/build/bin:$PATH"
+          cpack --config build/CPackConfig.cmake -B build/packages
+
+      - name: Upload Windows portable archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: EzPacker-win64
+          path: build/packages/*.zip
+          retention-days: 14

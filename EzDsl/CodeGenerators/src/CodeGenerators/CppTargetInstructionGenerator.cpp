@@ -147,6 +147,7 @@ void CppTargetInstructionGenerator::emitSource(CppSourceEmitter &emitter,
     emitter.emitInclude("Descriptors/TargetDesc.h");
     emitter.emitInclude("Operand/MirRegisterClass.h");
     emitter.emitInclude("Operand/MirRegisterBank.h");
+    emitter.emitInclude("Operand/MirRegisterReference.h");
     emitter.emitLine("#include <string_view>");
     emitter.emitLine("#include <cstring>");
     emitter.emitLine("#include <cctype>");
@@ -278,6 +279,53 @@ void CppTargetInstructionGenerator::emitSource(CppSourceEmitter &emitter,
             emitter.emitLine("return nullptr;");
             emitter.dedent();
             emitter.emitLine("};");
+            emitter.emitBlankLine();
+
+            // Resolve implicit DEF/USE register names against the target's register banks and record them
+            // as physical refs. Unresolvable names degrade to a no-op because the descriptor setters
+            // ignore non-physical references (default-constructed MirRegisterRef is virtual).
+            emitter.emitLine("auto findReg = [&](std::string_view name) -> MirRegisterRef {");
+            emitter.indent();
+            emitter.emitLine("for (auto *bank : target->getAvailableRegisterBanks())");
+            emitter.emitLine("{");
+            emitter.indent();
+            emitter.emitLine("if (!bank) continue;");
+            emitter.emitLine("for (const auto &entry : bank->getClasses())");
+            emitter.emitLine("{");
+            emitter.indent();
+            emitter.emitLine("if (auto *desc = entry.second->getReg(name)) return MirRegisterRef::preg(desc);");
+            emitter.dedent();
+            emitter.emitLine("}");
+            emitter.dedent();
+            emitter.emitLine("}");
+            emitter.emitLine("return MirRegisterRef{};");
+            emitter.dedent();
+            emitter.emitLine("};");
+            emitter.emitBlankLine();
+
+            for (size_t i = 0; i < instSymbols.size(); ++i)
+            {
+                const auto *sym = instSymbols[i];
+                const auto *data = sym->getIf<Symbols::TargetInstructionSymbol>();
+                if (!data || (data->m_implicitDefs.empty() && data->m_implicitUses.empty()))
+                {
+                    continue;
+                }
+                // The descriptor table is process-static while the resolved register class pointers belong to
+                // the target instance performing initialization, so reset this entry before re-adding. Without
+                // the reset, repeated initializations (one per TargetDesc construction) would accumulate stale
+                // class pointers from destroyed compilations alongside duplicates of the current ones.
+                emitter.emitLine("s_descs[{}].clearImplicitDefs();", i);
+                emitter.emitLine("s_descs[{}].clearImplicitUses();", i);
+                for (const auto &def : data->m_implicitDefs)
+                {
+                    emitter.emitLine("s_descs[{}].addImplicitDef(findReg(\"{}\"));", i, def);
+                }
+                for (const auto &use : data->m_implicitUses)
+                {
+                    emitter.emitLine("s_descs[{}].addImplicitUse(findReg(\"{}\"));", i, use);
+                }
+            }
             emitter.emitBlankLine();
 
             // Resolve every declared operand register class against the target's register banks.

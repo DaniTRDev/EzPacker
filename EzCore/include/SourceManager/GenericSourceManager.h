@@ -62,6 +62,25 @@ class GenericSourceManager
     virtual bool doesSourceNameExist(const std::string_view &sourceName) const = 0;
 
     /**
+     * Looks up the 1-based source file ID for an already-registered name or canonical path without allocating.
+     */
+    virtual std::optional<size_t> findSourceId(const std::string_view &sourceName) const
+    {
+        (void)sourceName;
+        return std::nullopt;
+    }
+
+    /**
+     * O(1) lookup of the precomputed line range for a 1-based line number within sourceId (clamped to EOF).
+     */
+    virtual const SourceLineRange *getLineByNumber(size_t sourceId, size_t oneBasedLine) const
+    {
+        (void)sourceId;
+        (void)oneBasedLine;
+        return nullptr;
+    }
+
+    /**
      * Ingests in-memory source text under the given identifier name.
      * Computes line offset tables and returns the assigned 1-based source file ID, or 0 if already registered.
      */

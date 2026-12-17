@@ -18,6 +18,7 @@ enum class MirPassType : uint8_t
  */
 enum class MirPassIterationPlace : uint8_t
 {
+    Module,         // The pass runs once over the entire MirBuilderContext module
     Function,       // The pass runs per MirFunction instance
     Block,          // The pass runs per MirBlock in each function
     Instruction,    // The pass runs per MirInstruction in each block
@@ -41,6 +42,14 @@ class MirPass
 {
   public:
     virtual ~MirPass() = default;
+
+    /**
+     * Executes the pass over an entire MIR module (MirBuilderContext).
+     */
+    virtual MirPassResult runOnModule(class MirBuilderContext *ctx, class MirPassManager *passManager)
+    {
+        return {};
+    }
 
     /**
      * Executes the pass over an individual MirFunction in the intrusive function list.

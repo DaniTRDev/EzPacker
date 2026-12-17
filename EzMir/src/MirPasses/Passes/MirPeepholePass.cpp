@@ -1,4 +1,6 @@
 #include "MirPasses/Passes/MirPeepholePass.h"
+#include "Function/MirFunctionRegisterInfo.h"
+#include "Instruction/MirTargetInstructionDesc.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
 #include "Diagnostics/DiagnosticCollector.h"
@@ -51,6 +53,57 @@ bool isIntegerAllOnes(const MirOperand *op)
         return false;
     }
     return (~imm->getValue()).isZero();
+}
+
+const MirOperand *resolveConstOperand(const MirOperand *op, const MirInstruction *inst)
+{
+    if (!op || op->getType() == MirOperandType::Integer)
+        return op;
+    if (op->getType() != MirOperandType::Register || !inst || !inst->getOwner() || !inst->getOwner()->getOwner())
+        return op;
+    const auto *reg = op->get<MirRegister>();
+    if (!reg || !reg->isVirtual())
+        return op;
+    MirFunctionRegisterInfo *regInfo = inst->getOwner()->getOwner()->getRegisterInfo();
+    if (!regInfo)
+        return op;
+    MirInstruction *def = regInfo->getDef(reg->getRegId());
+    if (def && !def->isErased() && def->getOpCode() == MirInstructionOpCode::MOV && def->getOperandCount() >= 2 &&
+        def->getOperand(1) && def->getOperand(1)->getType() == MirOperandType::Integer)
+    {
+        return def->getOperand(1);
+    }
+    return op;
+}
+
+int getPositivePowerOfTwoShift(const MirOperand *op, const MirInstruction *inst = nullptr)
+{
+    op = resolveConstOperand(op, inst);
+    if (!op || op->getType() != MirOperandType::Integer)
+    {
+        return -1;
+    }
+    const auto *imm = op->get<MirInteger>();
+    if (!imm)
+    {
+        return -1;
+    }
+    const auto &val = imm->getValue();
+    if (val.isZero() || val.isNeg() || val.getBitSize() > 64)
+    {
+        return -1;
+    }
+    uint64_t u = val.getU64();
+    if (u <= 1 || (u & (u - 1)) != 0)
+    {
+        return -1;
+    }
+    int shift = 0;
+    while ((u >>= 1) != 0)
+    {
+        ++shift;
+    }
+    return shift;
 }
 
 bool areSameRegister(const MirOperand *opA, const MirOperand *opB)
@@ -205,6 +258,85 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
                 rewriteToZero(inst);
                 return true;
             }
+            if (int shift = getPositivePowerOfTwoShift(op2, inst); shift > 0)
+            {
+                MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                MirOperandBuilder ob(m_ctx);
+                const MirOperand *cOp = resolveConstOperand(op2, inst);
+                MirType *immTy = cOp->get<MirInteger>()->getMirType();
+                const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
+                inst->setOpcode(MirInstructionOpCode::SHL);
+                ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
+                m_result.m_algebraicSimplifications++;
+                return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op1, inst); shift > 0)
+            {
+                MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                MirOperandBuilder ob(m_ctx);
+                const MirOperand *cOp = resolveConstOperand(op1, inst);
+                MirType *immTy = cOp->get<MirInteger>()->getMirType();
+                const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
+                inst->setOpcode(MirInstructionOpCode::SHL);
+                ib.swapOperand(inst, op2, 1);
+                ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
+                m_result.m_algebraicSimplifications++;
+                return true;
+            }
+            break;
+        }
+        case MirInstructionOpCode::DIV:
+        case MirInstructionOpCode::UDIV:
+        {
+            if (isIntegerOne(resolveConstOperand(op2, inst)))
+            {
+                rewriteToMov(inst, op1);
+                return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op2, inst); shift > 0)
+            {
+                MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                MirOperandBuilder ob(m_ctx);
+                const MirOperand *cOp = resolveConstOperand(op2, inst);
+                MirType *immTy = cOp->get<MirInteger>()->getMirType();
+                const size_t immBits = immTy ? immTy->getTotalSizeInBits() : 32;
+                inst->setOpcode(MirInstructionOpCode::SHR);
+                ib.swapOperand(inst, ob.buildInt(immTy, FlexInt(static_cast<uint64_t>(shift), immBits)), 2);
+                m_result.m_algebraicSimplifications++;
+                return true;
+            }
+            break;
+        }
+        case MirInstructionOpCode::IDIV:
+        case MirInstructionOpCode::SDIV:
+        {
+            if (isIntegerOne(resolveConstOperand(op2, inst)))
+            {
+                rewriteToMov(inst, op1);
+                return true;
+            }
+            if (int shift = getPositivePowerOfTwoShift(op2, inst); shift > 0)
+            {
+                MirType *ty = op1->getMirType();
+                const size_t bits = ty ? ty->getTotalSizeInBits() : 0;
+                if (op1->getType() == MirOperandType::Register &&
+                    bits >= 8 && bits <= 64 && shift < static_cast<int>(bits) - 1)
+                {
+                    MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
+                    MirOperandBuilder ob(m_ctx);
+                    MirRegister *signReg = ob.buildVReg(ty, "idiv_sign");
+                    MirRegister *biasReg = ob.buildVReg(ty, "idiv_bias");
+                    MirRegister *adjReg = ob.buildVReg(ty, "idiv_adj");
+                    ib.SAR(signReg, op1, ob.buildInt(ty, FlexInt(static_cast<uint64_t>(bits - 1), bits)));
+                    ib.SHR(biasReg, signReg, ob.buildInt(ty, FlexInt(static_cast<uint64_t>(bits - static_cast<size_t>(shift)), bits)));
+                    ib.ADD(adjReg, op1, biasReg);
+                    inst->setOpcode(MirInstructionOpCode::SAR);
+                    ib.swapOperand(inst, adjReg, 1);
+                    ib.swapOperand(inst, ob.buildInt(ty, FlexInt(static_cast<uint64_t>(shift), bits)), 2);
+                    m_result.m_algebraicSimplifications++;
+                    return true;
+                }
+            }
             break;
         }
         case MirInstructionOpCode::AND:
@@ -289,15 +421,28 @@ bool MirPeepholePass::trySimplifyAlgebraic(MirInstruction *inst, MirBlock *block
 bool MirPeepholePass::trySimplifyMove(MirInstruction *inst, MirBlock *block)
 {
     (void)block;
-    if (inst->getOpCode() != MirInstructionOpCode::MOV || inst->getOperandCount() < 2)
+    if (inst->isSelected() || inst->getOpCode() != MirInstructionOpCode::MOV || inst->getOperandCount() < 2)
+    {
+        return false;
+    }
+
+    MirInstructionFlags flags = inst->getFlags();
+    if (inst->getTargetDesc())
+        flags = flags | inst->getTargetDesc()->getTargetFlags();
+    if (flags & (MirInstructionFlags::ZeroesUpperBits | MirInstructionFlags::WritesCPUFlags |
+                 MirInstructionFlags::IsSignExtending | MirInstructionFlags::HasSideEffect))
     {
         return false;
     }
 
     MirOperand *dst = inst->getOperand(0);
     MirOperand *src = inst->getOperand(1);
+    if (!dst || !src || dst->getMirType() != src->getMirType())
+    {
+        return false;
+    }
 
-    // 1. Identity self-move: MOV %r, %r
+    // 1. Identity self-move: MOV %r, %r (same type, no flag/zero-ext side effect)
     if (areSameRegister(dst, src))
     {
         MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
@@ -306,14 +451,15 @@ bool MirPeepholePass::trySimplifyMove(MirInstruction *inst, MirBlock *block)
         return true;
     }
 
-    // 2. Consecutive reciprocal moves: MOV %a, %b followed by MOV %b, %a
+    // 2. Consecutive reciprocal moves: MOV %a, %b followed by MOV %b, %a (matching types)
     MirInstruction *prev = inst->getPrev();
-    if (prev && prev->getOpCode() == MirInstructionOpCode::MOV && prev->getOperandCount() >= 2)
+    if (prev && !prev->isSelected() && prev->getOpCode() == MirInstructionOpCode::MOV && prev->getOperandCount() >= 2)
     {
         MirOperand *prevDst = prev->getOperand(0);
         MirOperand *prevSrc = prev->getOperand(1);
 
-        if (areSameRegister(prevDst, src) && areSameRegister(prevSrc, dst))
+        if (prevDst && prevSrc && prevDst->getMirType() == prevSrc->getMirType() &&
+            areSameRegister(prevDst, src) && areSameRegister(prevSrc, dst))
         {
             MirInstructionBuilder ib(m_ctx, inst, InsertionType::InsertBefore);
             ib.erase(inst);
@@ -373,9 +519,24 @@ bool MirPeepholePass::eliminateDeadInstructionsAfterTerminators(MirBlock *block)
             m_result.m_deadInstructionsEliminated++;
             anyDead = true;
         }
-        else if (inst->getFlags() & MirInstructionFlags::IsTerminator)
+        else
         {
-            seenTerminator = true;
+            MirInstructionFlags flags = inst->getFlags();
+            if (inst->getTargetDesc())
+                flags = flags | inst->getTargetDesc()->getTargetFlags();
+            const bool isCondFallthrough =
+                    (flags & MirInstructionFlags::IsBranch) &&
+                    inst->getOpCode() != MirInstructionOpCode::BR_COND &&
+                    ((flags & MirInstructionFlags::IsConditionalBranch) ||
+                     (flags & MirInstructionFlags::ReadsCPUFlags));
+            const bool isUnconditionalTerm =
+                    (flags & MirInstructionFlags::IsReturn) ||
+                    ((flags & MirInstructionFlags::IsBranch) && !isCondFallthrough) ||
+                    ((flags & MirInstructionFlags::IsTerminator) && !(flags & MirInstructionFlags::IsBranch));
+            if (isUnconditionalTerm)
+            {
+                seenTerminator = true;
+            }
         }
 
         it = nextIt;

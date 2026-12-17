@@ -36,7 +36,7 @@ class CallLoweringState
     /**
      * Constructs a lowering state machine initialized with caller-saved registers from the calling convention.
      */
-    CallLoweringState(class CallingConvDesc *cc, class MirBuilderContext *ctx, class MirFunction *func);
+    CallLoweringState(class CallingConvDesc *cc, class MirBuilderContext *ctx, class MirFunction *func, bool isOutgoingCall = false);
 
     /**
      * Attempts to allocate the next free physical register belonging to the requested register class.
@@ -128,6 +128,9 @@ class CallLoweringState
      * Usable register pool available for arguments, partitioned by register class.
      */
     std::pmr::unordered_map<class MirRegisterClass *, std::pmr::vector<MirRegisterRef>> m_usableRegs;
+
+    bool m_isOutgoingCall{ false };
+    mutable size_t m_outgoingStackOffset{ 0 };
 };
 
 #endif // EZMIR_CALL_LOWERING_STATE_H

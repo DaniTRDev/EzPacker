@@ -72,7 +72,16 @@ def get_sqlite_defines(is_windows: bool) -> list[str]:
     return defs
 
 
-def compile_with_ezc(ezc_bin: Path, sqlite_c: Path, out_obj: Path, opt: str, jobs: int, is_windows: bool) -> tuple[int, float, str]:
+def compile_with_ezc(
+    ezc_bin: Path,
+    sources: list[Path],
+    out_path: Path,
+    opt: str,
+    jobs: int,
+    is_windows: bool,
+    protect_profile: str | None = None,
+    include_dirs: list[Path] | None = None,
+) -> tuple[int, float, str]:
     cmd = [
         str(ezc_bin),
         "--hosted",
@@ -80,9 +89,15 @@ def compile_with_ezc(ezc_bin: Path, sqlite_c: Path, out_obj: Path, opt: str, job
         "-j", str(jobs),
         "--diag-level", "error",
     ]
+    if protect_profile:
+        cmd.extend(["--ezprot-profile", protect_profile])
+    if include_dirs:
+        for inc in include_dirs:
+            cmd.extend(["-I", str(inc)])
     for d in get_sqlite_defines(is_windows):
         cmd.extend(["-D", d])
-    cmd.extend([str(sqlite_c), "-o", str(out_obj)])
+    cmd.extend([str(s) for s in sources])
+    cmd.extend(["-o", str(out_path)])
     t0 = time.perf_counter()
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     dt = time.perf_counter() - t0
@@ -110,7 +125,10 @@ def link_and_run_driver(
     iters: int,
     trials: int,
 ) -> dict:
-    cmd = [ref_cc, "-O2", "-I", str(sqlite_dir), str(driver_c), str(sqlite_obj), "-o", str(out_exe)]
+    cmd = [ref_cc, "-O2", "-I", str(sqlite_dir)]
+    if is_windows:
+        cmd.append("-DSQLITE_OS_OTHER=1")
+    cmd.extend([str(driver_c), str(sqlite_obj), "-o", str(out_exe)])
     if not is_windows:
         cmd.extend(["-lm", "-ldl"])
     lp = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -158,6 +176,8 @@ def main() -> int:
     parser.add_argument("--verify-determinism", action="store_true", help="Assert bit-for-bit identical objects across -j counts")
     parser.add_argument("--iters", type=int, default=100000, help="Driver benchmark iterations (default: 100000)")
     parser.add_argument("--trials", type=int, default=3, help="Number of timed runtime trials (default: 3)")
+    parser.add_argument("--protect-profiles", default="", help="Comma-separated EzProtector profiles (e.g. light,balanced)")
+    parser.add_argument("--skip-unprotected", action="store_true", help="Skip unprotected ezc compilation/run")
     parser.add_argument("--json-out", default=None, help="Write full JSON report to this path")
     args = parser.parse_args()
 
@@ -186,6 +206,7 @@ def main() -> int:
     size_bin = args.size_bin or shutil.which("size")
     opts = [o.strip().lstrip("-") for o in args.opts.split(",") if o.strip()]
     jobs_list = [int(j.strip()) for j in args.jobs.split(",") if j.strip()]
+    protect_profiles = [p.strip() for p in args.protect_profiles.split(",") if p.strip()]
 
     report = {
         "host": platform.platform(),
@@ -193,6 +214,7 @@ def main() -> int:
         "sqlite_c": str(sqlite_c),
         "ref_compiler": ref_cc,
         "ezc_results": [],
+        "ezprot_results": [],
         "ref_results": [],
         "determinism_ok": True,
         "all_passed": True,
@@ -201,59 +223,106 @@ def main() -> int:
     print(f"=== SQLite Amalgamation Harness ({platform.system()}) ===")
     print(f"ezc    : {ezc_bin}")
     print(f"sqlite : {sqlite_c}")
-    print(f"opts   : {opts} | jobs: {jobs_list}")
+    print(f"opts   : {opts} | jobs: {jobs_list} | protect: {protect_profiles or ['none']}")
     print()
 
-    for opt in opts:
-        hashes = {}
-        best_obj = None
-        for jobs in jobs_list:
-            out_obj = work_dir / f"sqlite3_ezc_{opt}_j{jobs}.{ext}"
-            rc, dt, out = compile_with_ezc(ezc_bin, sqlite_c, out_obj, opt, jobs, is_windows)
-            obj_bytes = out_obj.stat().st_size if rc == 0 and out_obj.exists() else 0
-            secs = measure_sections(out_obj, size_bin) if rc == 0 else {}
-            digest = sha256_file(out_obj) if rc == 0 and obj_bytes > 0 else ""
-            if rc == 0:
-                hashes[jobs] = digest
-                best_obj = out_obj
-            else:
+    if not args.skip_unprotected:
+        for opt in opts:
+            hashes = {}
+            best_obj = None
+            for jobs in jobs_list:
+                out_obj = work_dir / f"sqlite3_ezc_{opt}_j{jobs}.{ext}"
+                rc, dt, out = compile_with_ezc(ezc_bin, [sqlite_c], out_obj, opt, jobs, is_windows)
+                obj_bytes = out_obj.stat().st_size if rc == 0 and out_obj.exists() else 0
+                secs = measure_sections(out_obj, size_bin) if rc == 0 else {}
+                digest = sha256_file(out_obj) if rc == 0 and obj_bytes > 0 else ""
+                if rc == 0:
+                    hashes[jobs] = digest
+                    best_obj = out_obj
+                else:
+                    report["all_passed"] = False
+
+                entry = {
+                    "compiler": "ezc",
+                    "opt": f"-{opt}",
+                    "jobs": jobs,
+                    "rc": rc,
+                    "compile_s": round(dt, 3),
+                    "obj_bytes": obj_bytes,
+                    "sections": secs,
+                    "sha256": digest,
+                }
+                report["ezc_results"].append(entry)
+                status = "OK" if rc == 0 else f"FAIL({rc})"
+                text_b = secs.get("text", 0)
+                print(f"ezc -{opt} -j{jobs}: {status:7s} | compile={dt:6.3f}s | obj={obj_bytes:10,d}B | .text={text_b:10,d}B", flush=True)
+                if rc != 0 and out.strip():
+                    print("  " + "\n  ".join(out.strip().splitlines()[:8]), flush=True)
+
+            if args.verify_determinism and len(hashes) >= 2:
+                unique = set(hashes.values())
+                if len(unique) != 1:
+                    report["determinism_ok"] = False
+                    report["all_passed"] = False
+                    print(f"[FAIL] Determinism mismatch for -{opt}: {hashes}", file=sys.stderr)
+                else:
+                    print(f"[OK]   Determinism verified for -{opt} across -j {list(hashes.keys())} (sha256={next(iter(unique))[:16]}...)")
+
+            if args.link_and_run and best_obj and ref_cc:
+                exe = work_dir / f"sqlite_driver_ezc_{opt}{exe_ext}"
+                rt = link_and_run_driver(ref_cc, driver_c, sqlite_dir, best_obj, exe, is_windows, args.iters, args.trials)
+                report["ezc_results"][-1]["runtime"] = rt
+                if rt.get("passed"):
+                    print(f"  [RUN] ezc -{opt}: PASS | exe={rt['exe_bytes']:,}B | median={rt['median_ms']} ms (min={rt['min_ms']} ms)", flush=True)
+                else:
+                    report["all_passed"] = False
+                    print(f"  [RUN] ezc -{opt}: FAIL | {rt.get('error', '')}", flush=True)
+
+    if protect_profiles:
+        combined_c = work_dir / "sqlite_ezprot_combined.c"
+        combined_c.write_text('#include "sqlite3.c"\n#include "sqlite_harness_driver.c"\n', encoding="utf-8")
+
+    for profile in protect_profiles:
+        for opt in opts:
+            out_exe = work_dir / f"sqlite_driver_ezprot_{profile}_{opt}{exe_ext}"
+            rc, dt, out = compile_with_ezc(
+                ezc_bin,
+                [combined_c],
+                out_exe,
+                opt,
+                jobs_list[0],
+                is_windows,
+                protect_profile=profile,
+                include_dirs=[sqlite_dir, script_dir],
+            )
+            exe_bytes = out_exe.stat().st_size if rc == 0 and out_exe.exists() else 0
+            if rc != 0:
                 report["all_passed"] = False
 
             entry = {
-                "compiler": "ezc",
+                "compiler": f"ezc+ezprot({profile})",
+                "profile": profile,
                 "opt": f"-{opt}",
-                "jobs": jobs,
+                "jobs": jobs_list[0],
                 "rc": rc,
                 "compile_s": round(dt, 3),
-                "obj_bytes": obj_bytes,
-                "sections": secs,
-                "sha256": digest,
+                "exe_bytes": exe_bytes,
             }
-            report["ezc_results"].append(entry)
+            report["ezprot_results"].append(entry)
             status = "OK" if rc == 0 else f"FAIL({rc})"
-            text_b = secs.get("text", 0)
-            print(f"ezc -{opt} -j{jobs}: {status:7s} | compile={dt:6.3f}s | obj={obj_bytes:10,d}B | .text={text_b:10,d}B", flush=True)
+            print(f"ezprot({profile}) -{opt}: {status:7s} | build={dt:6.3f}s | exe={exe_bytes:10,d}B", flush=True)
             if rc != 0 and out.strip():
                 print("  " + "\n  ".join(out.strip().splitlines()[:8]), flush=True)
 
-        if args.verify_determinism and len(hashes) >= 2:
-            unique = set(hashes.values())
-            if len(unique) != 1:
-                report["determinism_ok"] = False
-                report["all_passed"] = False
-                print(f"[FAIL] Determinism mismatch for -{opt}: {hashes}", file=sys.stderr)
-            else:
-                print(f"[OK]   Determinism verified for -{opt} across -j {list(hashes.keys())} (sha256={next(iter(unique))[:16]}...)")
-
-        if args.link_and_run and best_obj and ref_cc:
-            exe = work_dir / f"sqlite_driver_ezc_{opt}{exe_ext}"
-            rt = link_and_run_driver(ref_cc, driver_c, sqlite_dir, best_obj, exe, is_windows, args.iters, args.trials)
-            report["ezc_results"][-1]["runtime"] = rt
-            if rt.get("passed"):
-                print(f"  [RUN] ezc -{opt}: PASS | exe={rt['exe_bytes']:,}B | median={rt['median_ms']} ms (min={rt['min_ms']} ms)", flush=True)
-            else:
-                report["all_passed"] = False
-                print(f"  [RUN] ezc -{opt}: FAIL | {rt.get('error', '')}", flush=True)
+            if rc == 0 and out_exe.exists():
+                rp = subprocess.run([str(out_exe), "--iters", str(args.iters)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if rp.returncode == 0:
+                    entry["runtime"] = {"passed": True, "output": rp.stdout.strip()}
+                    print(f"  [RUN] ezprot({profile}) -{opt}: PASS | {rp.stdout.strip()}", flush=True)
+                else:
+                    report["all_passed"] = False
+                    entry["runtime"] = {"passed": False, "error": rp.stdout.strip()}
+                    print(f"  [RUN] ezprot({profile}) -{opt}: FAIL | {rp.stdout.strip()}", flush=True)
 
     if args.compare and ref_cc:
         print()

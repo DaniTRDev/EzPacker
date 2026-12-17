@@ -1,3 +1,4 @@
+#include "Function/CallingConvDesc.h"
 #include "Passes/MirTargetPeepholePass.h"
 #include "Block/MirBlock.h"
 #include "Builder/MirBuilderContext.h"
@@ -20,39 +21,13 @@
 namespace
 {
 
-enum class RegBankKind : uint8_t
+MirRegisterBankKind classifyRegBank(const MirRegisterClass *cls)
 {
-    Unknown = 0,
-    GPR,
-    FPR,
-    VR
-};
-
-RegBankKind classifyRegBank(const MirRegisterClass *cls)
-{
-    if (!cls)
+    if (!cls || !cls->getBank())
     {
-        return RegBankKind::Unknown;
+        return MirRegisterBankKind::Unknown;
     }
-    const char *name = cls->getName();
-    if (!name)
-    {
-        return RegBankKind::Unknown;
-    }
-    std::string_view sv(name);
-    if (sv.find("GPR") != std::string_view::npos)
-    {
-        return RegBankKind::GPR;
-    }
-    if (sv.find("FPR") != std::string_view::npos)
-    {
-        return RegBankKind::FPR;
-    }
-    if (sv.find("VR") != std::string_view::npos)
-    {
-        return RegBankKind::VR;
-    }
-    return RegBankKind::Unknown;
+    return cls->getBank()->getKind();
 }
 
 bool sameRegBank(const MirRegisterClass *c1, const MirRegisterClass *c2)
@@ -69,31 +44,40 @@ bool sameRegBank(const MirRegisterClass *c1, const MirRegisterClass *c2)
     {
         return c1->getBank() == c2->getBank();
     }
-    RegBankKind b1 = classifyRegBank(c1);
-    RegBankKind b2 = classifyRegBank(c2);
-    return b1 != RegBankKind::Unknown && b1 == b2;
+    MirRegisterBankKind b1 = classifyRegBank(c1);
+    MirRegisterBankKind b2 = classifyRegBank(c2);
+    return b1 != MirRegisterBankKind::Unknown && b1 == b2;
+}
+
+bool regsAlias(const MirRegisterRef &a, const MirRegisterRef &b)
+{
+    if (a == b)
+    {
+        return true;
+    }
+    if (a.isPhysical() && b.isPhysical() && a.getId() == b.getId() &&
+        (!a.getClass() || !b.getClass() || sameRegBank(a.getClass(), b.getClass())))
+    {
+        return true;
+    }
+    return false;
+}
+
+bool defsAliasReg(const std::pmr::vector<MirRegisterRef> &defs, const MirRegisterRef &reg)
+{
+    for (const auto &d : defs)
+    {
+        if (regsAlias(d, reg))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 size_t registerClassWidthBits(const MirRegisterClass *cls)
 {
-    if (!cls || !cls->getName())
-    {
-        return 64;
-    }
-    std::string_view sv(cls->getName());
-    if (sv.ends_with("256"))
-        return 256;
-    if (sv.ends_with("128"))
-        return 128;
-    if (sv.ends_with("64"))
-        return 64;
-    if (sv.ends_with("32"))
-        return 32;
-    if (sv.ends_with("16"))
-        return 16;
-    if (sv.ends_with("8"))
-        return 8;
-    return 64;
+    return cls ? cls->getWidthBits() : 64;
 }
 
 bool isMoveInstruction(MirInstruction *inst, MirRegisterRef &dst, MirRegisterRef &src)
@@ -398,6 +382,11 @@ bool MirTargetPeepholePass::optimizeBlock(MirBlock *block)
             continue;
         }
 
+        if (tryPropagateCopy(inst, block))
+        {
+            changed = true;
+        }
+
         if (tryEliminateDeadWrite(inst, block))
         {
             changed = true;
@@ -446,17 +435,14 @@ bool MirTargetPeepholePass::tryEliminateSelfMove(MirInstruction *inst, MirBlock 
         return false;
     }
 
-    // Preserve x86-64 MOV32rr whenever it may perform 32->64 zero-extension
-    // (e.g. dst/src class mismatch or dst operand has >32-bit MirType like ZEXT i32->i64).
-    if (inst->getTargetDesc() && inst->getTargetDesc()->getName() &&
-        std::string_view(inst->getTargetDesc()->getName()) == "MOV32rr")
+    // Preserve x86-64 MOV32rr because `mov %reg32, %reg32` zeroes the upper 32 bits
+    // of the 64-bit GPR and is used for 32->64 zero-extension.
+    if (inst->getTargetDesc() &&
+        ((inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::ZeroesUpperBits) ||
+         (inst->getTargetDesc()->getName() &&
+          std::string_view(inst->getTargetDesc()->getName()) == "MOV32rr")))
     {
-        MirOperand *op0 = inst->getOperand(0);
-        bool dstIsWide = (op0 && op0->getMirType() && op0->getMirType()->getTotalSizeInBits() > 32);
-        if (dst.getClass() != src.getClass() || dstIsWide)
-        {
-            return false;
-        }
+        return false;
     }
 
     bool isSelfMove = (dst == src);
@@ -484,12 +470,20 @@ bool MirTargetPeepholePass::tryEliminateReciprocalMove(MirInstruction *inst, Mir
         return false;
     }
 
+    if (inst->getTargetDesc() &&
+        ((inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::ZeroesUpperBits) ||
+         (inst->getTargetDesc()->getName() &&
+          std::string_view(inst->getTargetDesc()->getName()) == "MOV32rr")))
+    {
+        return false;
+    }
+
     for (MirInstruction *cur = inst->getNext(); cur != nullptr; cur = cur->getNext())
     {
         MirRegisterRef dst2, src2;
         if (isMoveInstruction(cur, dst2, src2))
         {
-            if (dst2 == src1 && src2 == dst1)
+            if (inst->getTargetDesc() == cur->getTargetDesc() && dst2 == src1 && src2 == dst1)
             {
                 MirInstructionBuilder(m_ctx, cur, InsertionType::InsertBefore).erase(cur);
                 m_metrics.m_reciprocalMovesEliminated++;
@@ -499,13 +493,29 @@ bool MirTargetPeepholePass::tryEliminateReciprocalMove(MirInstruction *inst, Mir
 
         std::pmr::vector<MirRegisterRef> defs(m_ctx->getGlobalAllocator());
         cur->getDefinedRegisters(defs);
-        if (std::find(defs.begin(), defs.end(), dst1) != defs.end() ||
-            std::find(defs.begin(), defs.end(), src1) != defs.end())
+        if (defsAliasReg(defs, dst1) || defsAliasReg(defs, src1))
         {
             break;
         }
 
-        bool isBarrier = (cur->getOpCode() == MirInstructionOpCode::CALL) ||
+        bool hasImplicitRegDef = false;
+        if (cur->getTargetDesc() && cur->getTargetDesc()->getName())
+        {
+            std::string_view curName(cur->getTargetDesc()->getName());
+            if (curName == "IDIV32r" || curName == "IDIV64r" ||
+                curName == "DIV32r" || curName == "DIV64r" ||
+                curName == "MUL32r" || curName == "MUL64r" ||
+                curName == "IMUL32r" || curName == "IMUL64r" ||
+                curName == "CDQ" || curName == "CQO" || curName == "CWD" ||
+                curName == "CBW" || curName == "CWDE" || curName == "CDQE" ||
+                curName == "SYSCALL" || curName == "CPUID" || curName == "RDTSC")
+            {
+                hasImplicitRegDef = true;
+            }
+        }
+
+        bool isBarrier = hasImplicitRegDef ||
+                         (cur->getOpCode() == MirInstructionOpCode::CALL) ||
                          (cur->getTargetDesc() &&
                           (cur->getTargetDesc()->getTargetFlags() &
                            (MirInstructionFlags::IsCall | MirInstructionFlags::IsTerminator)));
@@ -643,13 +653,19 @@ bool MirTargetPeepholePass::tryEliminateAdjacentJump(MirInstruction *inst, MirBl
         {
             // Never invert float UCOMIS* branches (NaN sets PF=1, so inverted condition is not equivalent).
             bool afterFloatCmp = false;
-            if (MirInstruction *flagDef = prev->getPrev();
-                flagDef && flagDef->getTargetDesc() && flagDef->getTargetDesc()->getName())
+            if (MirInstruction *flagDef = prev->getPrev(); flagDef && flagDef->getTargetDesc())
             {
-                std::string_view fName(flagDef->getTargetDesc()->getName());
-                if (fName == "UCOMISS" || fName == "UCOMISD")
+                if (flagDef->getTargetDesc()->getTargetFlags() & MirInstructionFlags::SetsUnorderedFloatFlags)
                 {
                     afterFloatCmp = true;
+                }
+                else if (flagDef->getTargetDesc()->getName())
+                {
+                    std::string_view fName(flagDef->getTargetDesc()->getName());
+                    if (fName == "UCOMISS" || fName == "UCOMISD")
+                    {
+                        afterFloatCmp = true;
+                    }
                 }
             }
             auto *brRef = prev->getOperand(0)->get<MirReference>();
@@ -712,8 +728,12 @@ bool MirTargetPeepholePass::tryEliminateZeroIdentity(MirInstruction *inst, MirBl
     }
     std::transform(name.begin(), name.end(), name.begin(), ::tolower);
 
-    // Never eliminate RISC-V ADDI32ri rd, rd, 0 (addiw / sext.w), which sign-extends bit 31 to 64 bits.
-    if (name == "addi32ri")
+    // Sign-extending forms rewrite the destination's upper bits even when the source equals it and the
+    // immediate is zero (e.g. RISC-V ADDI32ri / addiw / sext.w sign-extends bit 31 to 64 bits), so
+    // identity elimination must leave them alone. The flag marks such instructions in their target
+    // descriptors instead of special-casing names here.
+    if (inst->getTargetDesc() &&
+        (inst->getTargetDesc()->getTargetFlags() & MirInstructionFlags::IsSignExtending))
     {
         return false;
     }
@@ -755,6 +775,48 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
         return false;
     }
 
+    auto memWidthBytes = [](const MirInstruction *m) -> size_t
+    {
+        if (!m)
+        {
+            return 0;
+        }
+        for (size_t i = 0; i < m->getOperandCount(); ++i)
+        {
+            if (const MirOperand *op = m->getOperand(i); op && op->isOfType<MirMemory>())
+            {
+                if (const MirType *ty = op->getMirType())
+                {
+                    const size_t bits = ty->getTotalSizeInBits();
+                    if (bits >= 8 && (bits % 8) == 0)
+                    {
+                        return bits / 8;
+                    }
+                }
+            }
+        }
+        if (!m->getTargetDesc() || !m->getTargetDesc()->getName())
+        {
+            return 0;
+        }
+        std::string_view name(m->getTargetDesc()->getName());
+        if (name == "STORE8" || name == "LOAD8")
+            return 1;
+        if (name == "STORE16" || name == "LOAD16")
+            return 2;
+        if (name == "STORE32" || name == "LOAD32")
+            return 4;
+        if (name == "STORE64" || name == "LOAD64")
+            return 8;
+        return 0;
+    };
+
+    const size_t w1 = memWidthBytes(inst);
+    if (w1 == 0)
+    {
+        return false;
+    }
+
     std::vector<MirRegisterRef> addressRegs;
     collectMemoryRegisters(mem1, addressRegs);
 
@@ -762,6 +824,8 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
     {
         // Case A: Store followed by load to same address with same register (forwarding)
         // Case B: Store followed by store to same address (dead store)
+        std::pmr::vector<MirRegisterRef> defs(m_ctx->getGlobalAllocator());
+        bool canForward = true;
         for (MirInstruction *cur = inst->getNext(); cur != nullptr; cur = cur->getNext())
         {
             MirOperand *mem2 = nullptr;
@@ -769,17 +833,58 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
 
             if (extractLoad(cur, mem2, reg2))
             {
-                if (isSameMemoryLocation(mem1, mem2) && reg1 == reg2)
+                if (canForward && memWidthBytes(cur) == w1 && isSameMemoryLocation(mem1, mem2))
                 {
-                    // Reload of value already in reg2
-                    MirInstructionBuilder(m_ctx, cur, InsertionType::InsertBefore).erase(cur);
-                    m_metrics.m_spillReloadsForwarded++;
-                    return true;
+                    if (reg1 == reg2)
+                    {
+                        // Reload of value already in reg2
+                        MirInstructionBuilder(m_ctx, cur, InsertionType::InsertBefore).erase(cur);
+                        m_metrics.m_spillReloadsForwarded++;
+                        return true;
+                    }
+                    MirInstructionFlags curFlags = cur->getTargetDesc()
+                                                           ? cur->getTargetDesc()->getTargetFlags()
+                                                           : cur->getFlags();
+                    if (reg1.getClass() != nullptr && reg1.getClass() == reg2.getClass() &&
+                        w1 * 8 == registerClassWidthBits(reg2.getClass()) &&
+                        !(curFlags & MirInstructionFlags::IsSignExtending))
+                    {
+                        if (const MirTargetInstructionDesc *movDesc =
+                                    m_targetDesc ? m_targetDesc->getRegMoveInstructionDesc(reg2.getClass()) : nullptr)
+                        {
+                            MirOperand *dstOp = nullptr;
+                            for (size_t i = 0; i < cur->getOperandCount(); ++i)
+                            {
+                                if (auto *op = cur->getOperand(i); op && op->isOfType<MirRegister>())
+                                {
+                                    dstOp = op;
+                                    break;
+                                }
+                            }
+                            MirOperand *srcOp = nullptr;
+                            for (size_t i = 0; i < inst->getOperandCount(); ++i)
+                            {
+                                if (auto *op = inst->getOperand(i);
+                                    op && op->isOfType<MirRegister>() && op->get<MirRegister>()->getRef() == reg1)
+                                {
+                                    srcOp = op;
+                                }
+                            }
+                            if (dstOp && srcOp)
+                            {
+                                MirInstructionBuilder ib(m_ctx, cur, InsertionType::InsertBefore);
+                                ib.buildTarget(movDesc, cur->getSourceRef(), { dstOp, srcOp });
+                                ib.erase(cur);
+                                m_metrics.m_spillReloadsForwarded++;
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
             else if (extractStore(cur, mem2, reg2))
             {
-                if (isSameMemoryLocation(mem1, mem2))
+                if (memWidthBytes(cur) >= w1 && isSameMemoryLocation(mem1, mem2))
                 {
                     // Overwritten without intervening read: inst is dead
                     MirInstructionBuilder(m_ctx, inst, InsertionType::InsertBefore).erase(inst);
@@ -789,20 +894,21 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
             }
 
             // Invalidation check
-            std::pmr::vector<MirRegisterRef> defs(m_ctx->getGlobalAllocator());
+            defs.clear();
             cur->getDefinedRegisters(defs);
 
-            // If reg1 is clobbered, store value is no longer available
-            if (std::find(defs.begin(), defs.end(), reg1) != defs.end())
+            // If reg1 is clobbered, store value is no longer available for forwarding,
+            // but a subsequent store to the same location can still make inst dead.
+            if (defsAliasReg(defs, reg1))
             {
-                break;
+                canForward = false;
             }
 
             // If base or index is clobbered, address is no longer identical
             bool addrClobbered = false;
             for (const auto &areg : addressRegs)
             {
-                if (std::find(defs.begin(), defs.end(), areg) != defs.end())
+                if (defsAliasReg(defs, areg))
                 {
                     addrClobbered = true;
                     break;
@@ -813,14 +919,17 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
                 break;
             }
 
-            // Memory clobber
+            // Memory clobber (readsMem may alias mem1, making inst live)
+            bool readsMem = (cur->getOpCode() == MirInstructionOpCode::LOAD) ||
+                            (cur->getTargetDesc() &&
+                             (cur->getTargetDesc()->getTargetFlags() & MirInstructionFlags::ReadsMemory));
             bool writesMem = (cur->getOpCode() == MirInstructionOpCode::STORE) ||
                              (cur->getTargetDesc() &&
                               (cur->getTargetDesc()->getTargetFlags() & MirInstructionFlags::WritesMemory));
             bool isCall = (cur->getOpCode() == MirInstructionOpCode::CALL) ||
                           (cur->getTargetDesc() &&
                            (cur->getTargetDesc()->getTargetFlags() & MirInstructionFlags::IsCall));
-            if (writesMem || isCall)
+            if (readsMem || writesMem || isCall)
             {
                 break;
             }
@@ -828,6 +937,19 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
     }
     else if (isLd)
     {
+        // If this load overwrites one of its own address registers (e.g. pointer chasing
+        // `mov (%rcx), %rcx`), the address no longer refers to the same memory location
+        // after `inst`, so subsequent loads with the same syntax are NOT redundant.
+        std::pmr::vector<MirRegisterRef> instDefs(m_ctx->getGlobalAllocator());
+        inst->getDefinedRegisters(instDefs);
+        for (const auto &areg : addressRegs)
+        {
+            if (defsAliasReg(instDefs, areg))
+            {
+                return false;
+            }
+        }
+
         // Case C: Consecutive reloads from same address
         for (MirInstruction *cur = inst->getNext(); cur != nullptr; cur = cur->getNext())
         {
@@ -836,18 +958,56 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
 
             if (extractLoad(cur, mem2, reg2))
             {
-                if (isSameMemoryLocation(mem1, mem2) && reg1 == reg2)
+                if (cur->getTargetDesc() == inst->getTargetDesc() && memWidthBytes(cur) == w1 &&
+                    isSameMemoryLocation(mem1, mem2))
                 {
-                    MirInstructionBuilder(m_ctx, cur, InsertionType::InsertBefore).erase(cur);
-                    m_metrics.m_redundantLoadsEliminated++;
-                    return true;
+                    if (reg1 == reg2)
+                    {
+                        MirInstructionBuilder(m_ctx, cur, InsertionType::InsertBefore).erase(cur);
+                        m_metrics.m_redundantLoadsEliminated++;
+                        return true;
+                    }
+                    if (reg1.getClass() != nullptr && reg1.getClass() == reg2.getClass())
+                    {
+                        if (const MirTargetInstructionDesc *movDesc =
+                                    m_targetDesc ? m_targetDesc->getRegMoveInstructionDesc(reg2.getClass()) : nullptr)
+                        {
+                            MirOperand *dstOp = nullptr;
+                            for (size_t i = 0; i < cur->getOperandCount(); ++i)
+                            {
+                                if (auto *op = cur->getOperand(i); op && op->isOfType<MirRegister>())
+                                {
+                                    dstOp = op;
+                                    break;
+                                }
+                            }
+                            MirOperand *srcOp = nullptr;
+                            for (size_t i = 0; i < inst->getOperandCount(); ++i)
+                            {
+                                if (auto *op = inst->getOperand(i);
+                                    op && op->isOfType<MirRegister>() && op->get<MirRegister>()->getRef() == reg1)
+                                {
+                                    srcOp = op;
+                                    break;
+                                }
+                            }
+                            if (dstOp && srcOp)
+                            {
+                                MirInstructionBuilder ib(m_ctx, cur, InsertionType::InsertBefore);
+                                ib.buildTarget(movDesc, cur->getSourceRef(), { dstOp, srcOp });
+                                ib.erase(cur);
+                                m_metrics.m_redundantLoadsEliminated++;
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
 
             std::pmr::vector<MirRegisterRef> defs(m_ctx->getGlobalAllocator());
             cur->getDefinedRegisters(defs);
 
-            if (std::find(defs.begin(), defs.end(), reg1) != defs.end())
+            if (defsAliasReg(defs, reg1))
             {
                 break;
             }
@@ -855,7 +1015,7 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
             bool addrClobbered = false;
             for (const auto &areg : addressRegs)
             {
-                if (std::find(defs.begin(), defs.end(), areg) != defs.end())
+                if (defsAliasReg(defs, areg))
                 {
                     addrClobbered = true;
                     break;
@@ -880,6 +1040,108 @@ bool MirTargetPeepholePass::tryOptimizeMemoryAccesses(MirInstruction *inst, MirB
     }
 
     return false;
+}
+
+bool MirTargetPeepholePass::tryPropagateCopy(MirInstruction *inst, MirBlock *block)
+{
+    MirRegisterRef dst;
+    MirRegisterRef src;
+    if (!isMoveInstruction(inst, dst, src))
+    {
+        return false;
+    }
+    if (!dst.isPhysical() || !src.isPhysical() || regsAlias(dst, src) || dst.getClass() != src.getClass())
+    {
+        return false;
+    }
+
+    MirFunction *func = block ? block->getOwner() : nullptr;
+    CallingConvDesc *cc = func ? func->getCallingConv() : nullptr;
+    if (cc)
+    {
+        MirRegisterRef sp = cc->getStackPointerReg();
+        MirRegisterRef fp = cc->getFramePointerReg();
+        if (regsAlias(dst, sp) || regsAlias(dst, fp) || regsAlias(src, sp) || regsAlias(src, fp))
+        {
+            return false;
+        }
+    }
+
+    auto &instructions = block->getInstructions();
+    auto it = std::find(instructions.begin(), instructions.end(), inst);
+    if (it == instructions.end())
+    {
+        return false;
+    }
+    ++it;
+
+    bool propagated = false;
+    MirOperandBuilder ob(m_ctx);
+    constexpr size_t kMaxWindow = 16;
+    size_t steps = 0;
+
+    for (; it != instructions.end() && steps < kMaxWindow; ++it, ++steps)
+    {
+        MirInstruction *cur = *it;
+        if (!cur || cur->isErased())
+        {
+            continue;
+        }
+
+        const MirTargetInstructionDesc *desc = cur->getTargetDesc();
+        if (!desc)
+        {
+            break;
+        }
+
+        const MirInstructionFlags flags = desc->getTargetFlags();
+        if ((flags & MirInstructionFlags::IsCall) || (flags & MirInstructionFlags::IsReturn) ||
+            (flags & MirInstructionFlags::IsTerminator))
+        {
+            break;
+        }
+
+        if (!desc->getImplicitUses().empty())
+        {
+            break;
+        }
+
+        // Stop if cur defines dst (including two-address in-place ops) or clobbers src.
+        std::pmr::vector<MirRegisterRef> defs;
+        cur->getDefinedRegisters(defs);
+        if (defsAliasReg(defs, dst) || defsAliasReg(defs, src))
+        {
+            break;
+        }
+
+        const size_t nOps = cur->getOperandCount();
+        for (size_t i = 0; i < nOps; ++i)
+        {
+            MirOperand *op = cur->getOperand(i);
+            if (!op || !op->isOfType<MirRegister>())
+            {
+                continue;
+            }
+            const MirRegister *reg = op->get<MirRegister>();
+            if (!reg || !reg->isPhysical())
+            {
+                continue;
+            }
+            const MirRegisterRef ref = reg->getRef();
+            if (ref.getId() == dst.getId() && ref.getClass() == dst.getClass())
+            {
+                MirOperand *newReg = ob.buildPhysReg(reg->getMirType(), src.getId(), {}, src.getClass(), reg->getSourceRef());
+                if (newReg)
+                {
+                    MirInstructionBuilder ib(m_ctx, cur, InsertionType::InsertBefore);
+                    ib.swapOperand(cur, newReg, i);
+                    propagated = true;
+                }
+            }
+        }
+    }
+
+    return propagated;
 }
 
 bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock *block)
@@ -908,12 +1170,10 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
     }
 
     bool isPureMoveOrImm = (inst->getOpCode() == MirInstructionOpCode::MOV) ||
-                           (flags & MirInstructionFlags::IsMove);
+                           (flags & (MirInstructionFlags::IsMove | MirInstructionFlags::IsPureImmediate));
     if (!isPureMoveOrImm && inst->getTargetDesc() && inst->getTargetDesc()->getName())
     {
         std::string_view name(inst->getTargetDesc()->getName());
-        const bool isRiscV64 = (m_targetDesc && m_targetDesc->getName() &&
-                                std::string_view(m_targetDesc->getName()).find("riscv") != std::string_view::npos);
         if (name == "MOV8ri" || name == "MOV16ri" || name == "MOV32ri" || name == "MOV64ri" ||
             name == "MV" || name == "LI" || name == "LUI" ||
             name == "ADDI64ri" || name == "ADDI32ri" ||
@@ -925,15 +1185,16 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
         {
             isPureMoveOrImm = true;
         }
-        else if (isRiscV64 &&
-                 (name == "ADD64rr" || name == "ADD32rr" ||
-                  name == "SUB64rr" || name == "SUB32rr" ||
-                  name == "AND64rr" || name == "AND32rr" ||
-                  name == "OR64rr" || name == "OR32rr" ||
-                  name == "XOR64rr" || name == "XOR32rr"))
+        else if (name == "ADD64rr" || name == "ADD32rr" ||
+                 name == "SUB64rr" || name == "SUB32rr" ||
+                 name == "AND64rr" || name == "AND32rr" ||
+                 name == "OR64rr" || name == "OR32rr" ||
+                 name == "XOR64rr" || name == "XOR32rr")
         {
-            // RISC-V integer ALU ops never modify CPU flags; x86-64 shares these opcode names
-            // and modifies EFLAGS, so gate strictly on RISC-V 64.
+            // Pure integer ALU ops that write only their destination. No target gating is needed:
+            // instructions that modify CPU flags are already rejected by the forbiddenFlags check
+            // above (x86-64 ALU descriptors carry WritesCPUFlags while RISC-V integer ops carry none),
+            // so reaching this list implies the operation cannot clobber flags or memory.
             isPureMoveOrImm = true;
         }
     }
@@ -963,7 +1224,22 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
         return false;
     }
 
-    // Never eliminate writes to stack/frame pointer or hardwired zero.
+    // Never eliminate writes to stack/frame pointer, hardwired zero, or architecturally protected registers.
+    if (m_targetDesc)
+    {
+        if (auto zeroReg = m_targetDesc->getHardwiredZeroRegister();
+            zeroReg && *zeroReg == dstMirReg->getRef())
+        {
+            return false;
+        }
+        for (const MirRegisterRef &prot : m_targetDesc->getArchitecturallyProtectedRegs())
+        {
+            if (prot == dstMirReg->getRef())
+            {
+                return false;
+            }
+        }
+    }
     std::string_view regName = dstMirReg->getName();
     if (regName == "rsp" || regName == "rbp" || regName == "sp" || regName == "s0" || regName == "fp" ||
         regName == "zero")
@@ -985,26 +1261,11 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
                                                ? cur->getTargetDesc()->getTargetFlags()
                                                : cur->getFlags();
 
-        // Stop at control-flow, call, side-effect, or architectural implicit-use barriers
-        // (e.g. x86-64 variable shifts reading %cl, DIV/IDIV/CQO/CDQ reading %eax/%edx).
-        bool hasImplicitRegUse = false;
-        if (cur->getTargetDesc() && cur->getTargetDesc()->getName())
-        {
-            std::string_view curName(cur->getTargetDesc()->getName());
-            if (curName == "IDIV32r" || curName == "IDIV64r" ||
-                curName == "DIV32r" || curName == "DIV64r" ||
-                curName == "MUL32r" || curName == "MUL64r" ||
-                curName == "IMUL32r" || curName == "IMUL64r" ||
-                curName == "SHL32rCL" || curName == "SHL64rCL" ||
-                curName == "SHR32rCL" || curName == "SHR64rCL" ||
-                curName == "SAR32rCL" || curName == "SAR64rCL" ||
-                curName == "CDQ" || curName == "CQO" || curName == "CWD" ||
-                curName == "CBW" || curName == "CWDE" || curName == "CDQE" ||
-                curName == "SYSCALL" || curName == "CPUID" || curName == "RDTSC")
-            {
-                hasImplicitRegUse = true;
-            }
-        }
+        // Stop at control-flow, call, side-effect, or architectural implicit-use barriers. Implicit uses are
+        // declared in target instruction descriptors (e.g. DIV/IDIV reading EDX/RDX as part of the
+        // dividend/remainder pair, CL-form shifts reading %cl), so no name table is needed here; system
+        // instructions such as SYSCALL/CPUID/RDTSC stop the walk through their HasSideEffect flag below.
+        const bool hasImplicitRegUse = cur->getTargetDesc() && !cur->getTargetDesc()->getImplicitUses().empty();
 
         bool isBarrier = hasImplicitRegUse ||
                          (cur->getOpCode() == MirInstructionOpCode::CALL ||
@@ -1046,10 +1307,22 @@ bool MirTargetPeepholePass::tryEliminateDeadWrite(MirInstruction *inst, MirBlock
         {
             if (d.isPhysical() && d.getId() == dstId && sameRegBank(d.getClass(), dstCls))
             {
-                const size_t dWidth = registerClassWidthBits(d.getClass());
+                size_t dWidth = registerClassWidthBits(d.getClass());
+                if (cur->getTargetDesc() && cur->getTargetDesc()->getName())
+                {
+                    std::string_view curName(cur->getTargetDesc()->getName());
+                    if (curName.starts_with("MOV8") || curName.starts_with("LOAD8"))
+                    {
+                        dWidth = std::min<size_t>(dWidth, 8);
+                    }
+                    else if (curName.starts_with("MOV16") || curName.starts_with("LOAD16"))
+                    {
+                        dWidth = std::min<size_t>(dWidth, 16);
+                    }
+                }
                 const bool isGpr32FullOverwrite =
-                        (dWidth >= 32 && dstWidth <= 64 && dstCls &&
-                         std::string_view(dstCls->getName()).starts_with("GPR"));
+                        (dWidth >= 32 && dstWidth <= 64 && dstCls && dstCls->getBank() &&
+                         dstCls->getBank()->getKind() == MirRegisterBankKind::GPR);
                 if (dWidth >= dstWidth || isGpr32FullOverwrite)
                 {
                     MirInstructionBuilder(m_ctx, inst, InsertionType::InsertBefore).erase(inst);

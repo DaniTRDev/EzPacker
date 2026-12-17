@@ -62,10 +62,26 @@ MirPassResult NonSsaToSsaPass::run(IntrusiveLinkedList<MirFunction>::const_itera
     m_resc = &fnArena;
 
     m_result.clear();
+    const size_t numBlocks = func->getBlockCount();
+    m_result.m_immDomTree.reserve(numBlocks);
+    m_result.m_postOrderIndexes.reserve(numBlocks);
+    m_result.m_domFrontier.reserve(numBlocks);
+    m_result.m_postOrderNodes.reserve(numBlocks);
 
     m_ctx->getDiagCollector()->trace("NonSsaToSsaPass", "--- Starting SSA Construction for function ---");
 
+    m_hasMultiDef = false;
+    m_hasUndefUse = false;
     buildVirtualRegDefPlaces(func);
+
+    // Fast-path: if every virtual register has at most 1 definition instruction/param and no
+    // undefined register reads exist, the function is already in SSA form.
+    if (!m_hasMultiDef && !m_hasUndefUse)
+    {
+        m_resc = prevResc;
+        return { .m_modifiedMir = false, .m_executed = true, .m_succeeded = true };
+    }
+
     buildPostOrderIndexList(cfg, func, passManager);
     buildImmDomTree(cfg, func, passManager);
     buildDominanceFrontier(cfg, func, passManager);
@@ -178,6 +194,10 @@ void NonSsaToSsaPass::buildVirtualRegDefPlaces(MirFunction *func)
 {
     auto &defSites = m_result.m_defSites;
     auto &nonLocalRegs = m_result.m_nonLocalRegs;
+    auto &multiDefRegs = m_result.m_multiDefRegs;
+    const bool traceEnabled = m_ctx->getDiagCollector() && m_ctx->getDiagCollector()->isDiagEnabledForType(Diag_Trace);
+
+    std::pmr::unordered_set<MirId> seenDefs(m_resc);
 
     if (func->getEntryPoint())
     {
@@ -187,6 +207,11 @@ void NonSsaToSsaPass::buildVirtualRegDefPlaces(MirFunction *func)
             if (param && param->isVirtual())
             {
                 defSites[param->getRegId()].insert(entryId);
+                if (!seenDefs.insert(param->getRegId()).second)
+                {
+                    m_hasMultiDef = true;
+                    multiDefRegs.insert(param->getRegId());
+                }
             }
         }
     }
@@ -234,14 +259,31 @@ void NonSsaToSsaPass::buildVirtualRegDefPlaces(MirFunction *func)
                 {
                     defSites[def.getId()].insert(bId);
                     definedInBlock.insert(def.getId());
+                    if (!seenDefs.insert(def.getId()).second)
+                    {
+                        m_hasMultiDef = true;
+                        multiDefRegs.insert(def.getId());
+                    }
 
-                    m_ctx->getDiagCollector()->trace("NonSsaToSsaPass",
-                                                     "Tracked definition of virtual register {} in block {}",
-                                                     def.getId(),
-                                                     bId)
-                            << inst->getSourceRef();
+                    if (traceEnabled)
+                    {
+                        m_ctx->getDiagCollector()->trace("NonSsaToSsaPass",
+                                                         "Tracked definition of virtual register {} in block {}",
+                                                         def.getId(),
+                                                         bId)
+                                << inst->getSourceRef();
+                    }
                 }
             }
+        }
+    }
+
+    for (MirId regId : nonLocalRegs)
+    {
+        if (!seenDefs.contains(regId))
+        {
+            m_hasUndefUse = true;
+            break;
         }
     }
 }
@@ -675,6 +717,7 @@ void NonSsaToSsaPass::insertPhiNodes(CodeFlowResult *cfg, MirFunction *func)
 void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
 {
     DiagnosticCollector *collector = m_ctx->getDiagCollector();
+    const bool traceEnabled = collector && collector->isDiagEnabledForType(Diag_Trace);
     MirOperandBuilder oBuilder(m_ctx);
     std::pmr::unordered_map<MirId, std::pmr::vector<MirId>> domChildren(m_resc);
 
@@ -712,13 +755,23 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
         }
     }
 
+    const auto &multiDefRegs = m_result.m_multiDefRegs;
+    const auto &nonLocalRegs = m_result.m_nonLocalRegs;
+    auto needsRename = [&](MirId regId) -> bool
+    {
+        return multiDefRegs.contains(regId) || nonLocalRegs.contains(regId);
+    };
+
     auto renameBlock = [&](auto &self, MirId blockId) -> void
     {
         MirBlock *block = func->getBlock(blockId);
         if (!block)
             return;
 
-        collector->trace("NonSsaToSsaPass", "---> Visiting block {} for renaming", blockId);
+        if (traceEnabled)
+        {
+            collector->trace("NonSsaToSsaPass", "---> Visiting block {} for renaming", blockId);
+        }
 
         MirInstructionBuilder iBuilder(m_ctx, block, InsertionType::Append);
         std::pmr::vector<MirId> pushedRegisters(m_resc);
@@ -731,8 +784,11 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                 if (param && param->isVirtual())
                 {
                     MirId pId = param->getRegId();
-                    varStacks[pId].push_back(param);
-                    pushedRegisters.push_back(pId);
+                    if (needsRename(pId))
+                    {
+                        varStacks[pId].push_back(param);
+                        pushedRegisters.push_back(pId);
+                    }
                 }
             }
         }
@@ -750,10 +806,15 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
             MirId origReg = phiOriginalReg[inst];
             size_t count = ++varCounters[origReg];
 
-            MirRegister *newReg = oBuilder.buildVReg(dst->getMirType(),
-                                                     std::format("{}.{}", dst->getName().c_str(), count).c_str(),
-                                                     dst->getSourceRef(),
-                                                     dst->getRegClass());
+            MirRegister *newReg = traceEnabled
+                                          ? oBuilder.buildVReg(dst->getMirType(),
+                                                               std::format("{}.{}", dst->getName().c_str(), count).c_str(),
+                                                               dst->getSourceRef(),
+                                                               dst->getRegClass())
+                                          : oBuilder.buildVReg(dst->getMirType(),
+                                                               dst->getName(),
+                                                               dst->getSourceRef(),
+                                                               dst->getRegClass());
 
             iBuilder.swapOperand(inst, newReg, 0);
 
@@ -764,11 +825,14 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                 ad->m_ssaToRootVreg[newReg->getRegId()] = origReg;
             }
 
-            collector->trace("NonSsaToSsaPass",
-                             "Renamed PHI destination from base reg {} -> new reg {}",
-                             origReg,
-                             newReg->getRegId())
-                    << inst->getSourceRef();
+            if (traceEnabled)
+            {
+                collector->trace("NonSsaToSsaPass",
+                                 "Renamed PHI destination from base reg {} -> new reg {}",
+                                 origReg,
+                                 newReg->getRegId())
+                        << inst->getSourceRef();
+            }
         }
 
         // --- B. Process normal instructions ---
@@ -776,8 +840,6 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
         {
             if (inst->hasOpcode(MirInstructionOpCode::PHI))
                 continue;
-
-            auto &ops = inst->getOperands();
 
             // Helper to resolve a virtual register read to its current reaching definition.
             auto renameReadReg = [&](MirRegister *op) -> MirRegister *
@@ -787,14 +849,21 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                     return op;
                 }
                 MirId origReg = op->getRegId();
+                if (!needsRename(origReg))
+                {
+                    return op;
+                }
                 auto &stack = varStacks[origReg];
                 if (!stack.empty())
                 {
-                    collector->trace("NonSsaToSsaPass",
-                                     "Renamed READ operand from base reg {} -> reaching definition reg {}",
-                                     origReg,
-                                     stack.back()->getRegId())
-                            << inst->getSourceRef();
+                    if (traceEnabled)
+                    {
+                        collector->trace("NonSsaToSsaPass",
+                                         "Renamed READ operand from base reg {} -> reaching definition reg {}",
+                                         origReg,
+                                         stack.back()->getRegId())
+                                << inst->getSourceRef();
+                    }
                     return stack.back();
                 }
                 if (undefRegs.find(origReg) == undefRegs.end())
@@ -804,13 +873,16 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                                                             op->getSourceRef(),
                                                             op->getRegClass());
                 }
-                auto diag = collector->trace(
-                        "NonSsaToSsaPass",
-                        "Uninitialized READ detected for base reg {}. Resolved to undef reg {}",
-                        origReg,
-                        undefRegs[origReg]->getRegId());
-                diag << inst->getSourceRef();
-                diag.appendNote("Inst reads from a register that lacks a dominator definition path.");
+                if (traceEnabled)
+                {
+                    auto diag = collector->trace(
+                            "NonSsaToSsaPass",
+                            "Uninitialized READ detected for base reg {}. Resolved to undef reg {}",
+                            origReg,
+                            undefRegs[origReg]->getRegId());
+                    diag << inst->getSourceRef();
+                    diag.appendNote("Inst reads from a register that lacks a dominator definition path.");
+                }
                 return undefRegs[origReg];
             };
 
@@ -823,7 +895,11 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                     MirRegister *op = inst->getOpAs<MirRegister>(i);
                     if (op && op->isVirtual())
                     {
-                        iBuilder.swapOperand(inst, renameReadReg(op), i);
+                        MirRegister *newOp = renameReadReg(op);
+                        if (newOp != op)
+                        {
+                            iBuilder.swapOperand(inst, newOp, i);
+                        }
                     }
                 }
                 if (auto *mem = inst->getOperand(i)->get<MirMemory>())
@@ -857,13 +933,28 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                     if (op && op->isVirtual())
                     {
                         MirId origReg = op->getRegId();
+                        if (!needsRename(origReg))
+                        {
+                            continue;
+                        }
+                        if (!multiDefRegs.contains(origReg))
+                        {
+                            // Single-definition non-local register: keep its existing unique vreg ID!
+                            varStacks[origReg].push_back(op);
+                            pushedRegisters.push_back(origReg);
+                            continue;
+                        }
                         size_t count = ++varCounters[origReg];
 
-                        MirRegister *newReg =
-                                oBuilder.buildVReg(op->getMirType(),
-                                                   std::format("{}.{}", op->getName().c_str(), count).c_str(),
-                                                   op->getSourceRef(),
-                                                   op->getRegClass());
+                        MirRegister *newReg = traceEnabled
+                                                      ? oBuilder.buildVReg(op->getMirType(),
+                                                                           std::format("{}.{}", op->getName().c_str(), count).c_str(),
+                                                                           op->getSourceRef(),
+                                                                           op->getRegClass())
+                                                      : oBuilder.buildVReg(op->getMirType(),
+                                                                           op->getName(),
+                                                                           op->getSourceRef(),
+                                                                           op->getRegClass());
 
                         iBuilder.swapOperand(inst, newReg, i);
                         varStacks[origReg].push_back(newReg);
@@ -873,11 +964,14 @@ void NonSsaToSsaPass::renameVariables(CodeFlowResult *cfg, MirFunction *func)
                             ad->m_ssaToRootVreg[newReg->getRegId()] = origReg;
                         }
 
-                        collector->trace("NonSsaToSsaPass",
-                                         "Renamed WRITE operand from base reg {} -> new reg {}",
-                                         origReg,
-                                         newReg->getRegId())
-                                << inst->getSourceRef();
+                        if (traceEnabled)
+                        {
+                            collector->trace("NonSsaToSsaPass",
+                                             "Renamed WRITE operand from base reg {} -> new reg {}",
+                                             origReg,
+                                             newReg->getRegId())
+                                    << inst->getSourceRef();
+                        }
                     }
                 }
             }

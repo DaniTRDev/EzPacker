@@ -2,6 +2,15 @@
 #define EZMIR_MIR_GLOBAL_VAR_H
 
 #include "EzMirCommon.h"
+#include <string>
+#include <vector>
+
+struct MirGlobalRelocation
+{
+    size_t m_offset{ 0 };
+    std::string m_symbolName;
+    int64_t m_addend{ 0 };
+};
 
 /**
  * Represents a global variable in MIR.
@@ -29,6 +38,11 @@ class MirGlobalVar
     bool isConstant() const;
 
     /**
+     * Sets whether the global variable is constant (read-only).
+     */
+    void setConstant(bool constant);
+
+    /**
      * Retrieves the unique identifier of this global variable.
      */
     MirId getId() const;
@@ -54,6 +68,11 @@ class MirGlobalVar
     class MirOperand *getInitializer() const;
 
     /**
+     * Sets the constant initializer operand.
+     */
+    void setInitializer(class MirOperand *initializer);
+
+    /**
      * Retrieves the source code reference associated with this global definition.
      */
     class SourceReference *getSourceRef() const;
@@ -72,6 +91,21 @@ class MirGlobalVar
      * Sets whether this global variable is an external declaration.
      */
     void setIsDeclaration(bool isDecl);
+
+    void addRelocation(size_t offset, std::string symbolName, int64_t addend = 0)
+    {
+        m_relocations.push_back({ offset, std::move(symbolName), addend });
+    }
+
+    const std::vector<MirGlobalRelocation> &getRelocations() const { return m_relocations; }
+
+    bool hasRelocations() const { return !m_relocations.empty(); }
+
+    void setRawBytes(std::vector<uint8_t> bytes) { m_rawBytes = std::move(bytes); }
+
+    bool hasRawBytes() const { return !m_rawBytes.empty(); }
+
+    const std::vector<uint8_t> &getRawBytes() const { return m_rawBytes; }
 
   private:
     /**
@@ -104,6 +138,8 @@ class MirGlobalVar
      */
     class MirOperand *m_initializer;
 
+    std::vector<uint8_t> m_rawBytes;
+
     /**
      * Source location reference for diagnostics.
      */
@@ -113,6 +149,7 @@ class MirGlobalVar
      * Identifier name of the global variable in the symbol table.
      */
     std::pmr::string m_name;
+    std::vector<MirGlobalRelocation> m_relocations;
 };
 
 #endif // EZMIR_MIR_GLOBAL_VAR_H

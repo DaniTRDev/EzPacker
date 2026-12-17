@@ -21,10 +21,12 @@ void RiscV64RegisterAllocator::collectTargetReservedRegs(TargetDesc *targetDesc,
         return;
     }
 
-    // RISC-V ABI permanently reserves x0 (zero, hardwired 0), x3 (gp), and x4 (tp).
+    // RISC-V ABI permanently reserves x0 (zero, hardwired 0), x1 (ra, return address),
+    // x3 (gp), and x4 (tp). Reserving x1 prevents leaf functions from clobbering the
+    // caller's return address before `ret` (`jalr x0, x1, 0`).
     for (MirRegisterBank *bank : targetDesc->getAvailableRegisterBanks())
     {
-        if (!bank || bank->getName() != "GPR")
+        if (!bank || bank->getKind() != MirRegisterBankKind::GPR)
         {
             continue;
         }
@@ -36,7 +38,7 @@ void RiscV64RegisterAllocator::collectTargetReservedRegs(TargetDesc *targetDesc,
             }
             for (const auto &[regName, regDesc] : regClass->getRegs())
             {
-                if (regDesc && (regDesc->m_id == 0 || regDesc->m_id == 3 || regDesc->m_id == 4))
+                if (regDesc && (regDesc->m_id == 0 || regDesc->m_id == 1 || regDesc->m_id == 3 || regDesc->m_id == 4))
                 {
                     reservedRegs.insert(MirRegisterRef::preg(regDesc));
                 }

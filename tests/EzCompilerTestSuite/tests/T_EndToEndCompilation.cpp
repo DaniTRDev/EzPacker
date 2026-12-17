@@ -16,7 +16,7 @@ TEST_F(EzCompilerTestSuite, TestFullCompilationToElf64)
     }
 
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.outputFilePath = outPath;
     options.emissionStage = EmissionStage::Object;
 
@@ -73,7 +73,7 @@ TEST_F(EzCompilerTestSuite, TestFullCompilationToCoff)
     }
 
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+    options.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
     options.outputFilePath = outPath;
     options.emissionStage = EmissionStage::Object;
 
@@ -114,7 +114,7 @@ TEST_F(EzCompilerTestSuite, TestPipelineInspectionGates)
     // 1. Generic MIR Gate
     {
         CommandLineOptions options;
-        options.target = TargetTriple::parse("x86_64-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-linux-gnu");
         options.emissionStage = EmissionStage::GenericMir;
 
         DriverContext ctx(options);
@@ -133,7 +133,7 @@ TEST_F(EzCompilerTestSuite, TestPipelineInspectionGates)
     // 2. Assembly Gate
     {
         CommandLineOptions options;
-        options.target = TargetTriple::parse("x86_64-linux-gnu");
+        options.target = EzCore::TargetTriple::parse("x86_64-linux-gnu");
         options.emissionStage = EmissionStage::Assembly;
 
         DriverContext ctx(options);
@@ -175,7 +175,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.outputFilePath = outPath;
     options.emissionStage = EmissionStage::Object;
 
@@ -208,7 +208,7 @@ TEST_F(EzCompilerTestSuite, TestUnsupportedSourceFormatRejected)
     }
 
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
 
     DriverContext ctx(options);
     ASSERT_TRUE(ctx.initialize());
@@ -242,7 +242,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.outputFilePath = outPath;
     options.emissionStage = EmissionStage::Object;
 
@@ -315,7 +315,7 @@ entry:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.outputFilePath = outPath;
     options.emissionStage = EmissionStage::Object;
 
@@ -467,7 +467,7 @@ catch_handler:
 
     CommandLineOptions options;
     options.inputFilePath = mirPath;
-    options.target = TargetTriple::parse("x86_64-unknown-linux-gnu");
+    options.target = EzCore::TargetTriple::parse("x86_64-unknown-linux-gnu");
     options.emissionStage = EmissionStage::GenericMir;
 
     DriverContext ctx(options);
@@ -497,7 +497,7 @@ TEST_F(EzCompilerTestSuite, TestCompilerAndEzLinkerIntegration)
     }
 
     CommandLineOptions options;
-    options.target = TargetTriple::parse("x86_64-pc-windows-msvc");
+    options.target = EzCore::TargetTriple::parse("x86_64-pc-windows-msvc");
     options.outputFilePath = objPath;
     options.emissionStage = EmissionStage::Object;
     options.enableRtti = true;

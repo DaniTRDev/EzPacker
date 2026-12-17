@@ -1,4 +1,5 @@
 #include "EzLinkerDriver.h"
+#include "TargetTriple.h"
 #include <algorithm>
 #include <cstdlib>
 #include <sstream>
@@ -152,12 +153,15 @@ void appendUnixLibraryArgs(const std::filesystem::path &libPath,
     }
 }
 
-void appendWindowsImportLibPaths(const std::filesystem::path &linkerPath, std::vector<std::string> &args)
+void appendWindowsImportLibPaths(const std::filesystem::path &linkerPath, const std::string &targetTriple,
+                                 std::vector<std::string> &args)
 {
     std::error_code ec;
     std::filesystem::path binDir = linkerPath.parent_path();
+    const EzCore::TargetTriple parsed = EzCore::TargetTriple::parse(targetTriple);
+    const std::string mingwTuple = parsed.getArch() + "-w64-mingw32";
     std::vector<std::filesystem::path> mingwCandidates = {
-        binDir / ".." / "x86_64-w64-mingw32" / "lib",
+        binDir / ".." / mingwTuple / "lib",
         binDir / ".." / "lib"
     };
     for (const auto &cand : mingwCandidates)
@@ -261,6 +265,35 @@ std::filesystem::path EzLinkerDriver::findEzExceptionRuntimeLibrary(const std::s
         "EzExceptionRuntime.a",
         "libEzExceptionRuntime.so",
         "EzExceptionRuntime.dll"
+    };
+
+    for (const auto &root : searchRoots)
+    {
+        for (const auto &name : libNames)
+        {
+            std::filesystem::path candidate = root / name;
+            std::error_code ec;
+            if (std::filesystem::exists(candidate, ec))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    return {};
+}
+
+std::filesystem::path EzLinkerDriver::findEzProtectorRuntimeLibrary(const std::string &targetTriple)
+{
+    (void)targetTriple;
+    auto searchRoots = buildLibrarySearchRoots();
+
+    std::vector<std::string> libNames = {
+        "libEzProtectorRuntime_protected.a",
+        "EzProtectorRuntime_protected.lib",
+        "libEzProtectorRuntime.a",
+        "EzProtectorRuntime.lib",
+        "EzProtectorRuntime.a"
     };
 
     for (const auto &root : searchRoots)
@@ -395,6 +428,23 @@ void EzLinkerDriver::appendMsvcArgs(const LinkerOptions &opts, std::vector<std::
         }
     }
 
+    if (opts.linkProtectorRuntime || !opts.protectorRuntimePath.empty())
+    {
+        std::filesystem::path protRtPath = opts.protectorRuntimePath;
+        if (protRtPath.empty())
+        {
+            protRtPath = findEzProtectorRuntimeLibrary(opts.targetTriple);
+        }
+        if (!protRtPath.empty())
+        {
+            args.push_back(protRtPath.string());
+        }
+        else
+        {
+            args.push_back("EzProtectorRuntime.lib");
+        }
+    }
+
     if (!opts.entryPoint.empty())
     {
         args.push_back("/entry:" + opts.entryPoint);
@@ -465,7 +515,7 @@ void EzLinkerDriver::appendElfArgs(const LinkerOptions &opts,
         appendUnixLibraryArgs(muslPath, "EzMusl", args);
         if (winTarget)
         {
-            appendWindowsImportLibPaths(linkerPath, args);
+            appendWindowsImportLibPaths(linkerPath, opts.targetTriple, args);
             args.push_back("-lkernel32");
         }
     }
@@ -488,6 +538,16 @@ void EzLinkerDriver::appendElfArgs(const LinkerOptions &opts,
             exRtPath = findEzExceptionRuntimeLibrary(opts.targetTriple);
         }
         appendUnixLibraryArgs(exRtPath, "EzExceptionRuntime", args);
+    }
+
+    if (opts.linkProtectorRuntime || !opts.protectorRuntimePath.empty())
+    {
+        std::filesystem::path protRtPath = opts.protectorRuntimePath;
+        if (protRtPath.empty())
+        {
+            protRtPath = findEzProtectorRuntimeLibrary(opts.targetTriple);
+        }
+        appendUnixLibraryArgs(protRtPath, "EzProtectorRuntime", args);
     }
 
     if (opts.isShared)
@@ -586,6 +646,16 @@ void EzLinkerDriver::appendDriverArgs(const LinkerOptions &opts, std::vector<std
             exRtPath = findEzExceptionRuntimeLibrary(opts.targetTriple);
         }
         appendUnixLibraryArgs(exRtPath, "EzExceptionRuntime", args);
+    }
+
+    if (opts.linkProtectorRuntime || !opts.protectorRuntimePath.empty())
+    {
+        std::filesystem::path protRtPath = opts.protectorRuntimePath;
+        if (protRtPath.empty())
+        {
+            protRtPath = findEzProtectorRuntimeLibrary(opts.targetTriple);
+        }
+        appendUnixLibraryArgs(protRtPath, "EzProtectorRuntime", args);
     }
 
     if (!opts.entryPoint.empty())

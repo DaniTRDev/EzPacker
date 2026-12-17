@@ -461,13 +461,18 @@ TEST_F(MirTargetPeepholeTest, TestDeadWriteEliminationAndSafetyGuards)
             {},
             MirInstructionFlags::None);
 
-    static const MirTargetInstructionDesc shl32rCLDesc(
+    // CL-form shifts implicitly read the low byte of %rcx. The peephole barrier is data-driven now, so the
+    // synthetic descriptor must declare that implicit use just like the real x86_64 target descriptors do;
+    // this mock has no sub-register modeling, so %cl is represented by its parent %rcx.
+    MirRegisterDescriptor *rcxDesc = gpr->getReg("rcx");
+    ASSERT_NE(rcxDesc, nullptr);
+    MirTargetInstructionDesc shl32rCLDesc(
             "SHL32rCL",
             9003,
             { MirOperandFlag::Write, MirOperandFlag::Read },
             { nullptr, nullptr },
             {},
-            {},
+            { MirRegisterRef::preg(rcxDesc) },
             MirInstructionFlags::None);
 
     auto *storeDesc = getTargetDesc()->getDescSTORE64();
@@ -516,7 +521,8 @@ TEST_F(MirTargetPeepholeTest, TestDeadWriteEliminationAndSafetyGuards)
         EXPECT_EQ(peepPass->getMetrics().m_deadWritesEliminated, 0u);
     }
 
-    // 9c. Negative case: implicit-use barrier (SHL32rCL reads %cl) MUST NOT allow erasing prior MOV
+    // 9c. Negative case: implicit-use barrier (SHL32rCL declares an implicit use of %rcx/%cl)
+    //     MUST stop the liveness walk and prevent erasing the prior MOV
     {
         auto *func = createTestFunction("dead_write_implicit_use_guard", typeTable->i64());
         auto *entry = func->getEntryPoint();
@@ -654,7 +660,7 @@ TEST_F(MirTargetPeepholeTest, TestRiscVSelfMoveAndDeadWrite)
 }
 
 // ============================================================================
-// 12. Non-RISC-V (x86-64) Shared ALU Opcodes Must Never Be Dead-Write Eliminated
+// 12. x86-64 ALU Opcodes That Clobber CPU Flags Must Not Be Dead-Write Eliminated
 // ============================================================================
 
 TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
@@ -674,8 +680,9 @@ TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
     ++regIt;
     auto *p2Desc = regIt->second;
 
-    // SUB32rr without WritesCPUFlags (matching x86_64_instructions.idf) followed by SETE and MOV32ri eax, 0.
-    // Even though eax is overwritten before being read, SUB32rr MUST NOT be erased on non-RISC-V targets.
+    // SUB32rr with WritesCPUFlags (matching x86_64_instructions.idf) followed by SETE and MOV32ri eax, 0.
+    // Even though eax is overwritten before being read, SUB32rr MUST NOT be erased: the flag makes it an
+    // impure instruction under the descriptor-driven eligibility rules used for all targets.
     static const MirTargetInstructionDesc sub32Desc(
             "SUB32rr",
             9201,
@@ -683,7 +690,7 @@ TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
             { nullptr, nullptr, nullptr },
             {},
             {},
-            MirInstructionFlags::None);
+            MirInstructionFlags::WritesCPUFlags);
 
     static const MirTargetInstructionDesc seteDesc(
             "SETE",
@@ -726,4 +733,57 @@ TEST_F(MirTargetPeepholeTest, TestX86AluDeadWritePreservedForFlags)
         count++;
     }
     EXPECT_EQ(count, 4u);
+}
+
+// ============================================================================
+// 11. Cross-Register Store-to-Load & Redundant-Load Forwarding
+// ============================================================================
+
+TEST_F(MirTargetPeepholeTest, TestCrossRegisterStoreToLoadAndRedundantLoadForwarding)
+{
+    auto *ctx = getBuilderCtx();
+    auto *typeTable = ctx->getTypeTable();
+    auto *func = createTestFunction("cross_reg_mem_fwd", typeTable->i64());
+    auto *entry = func->getEntryPoint();
+
+    MirInstructionBuilder ib(ctx, entry, InsertionType::Append);
+    MirOperandBuilder ob(ctx);
+    auto *gpr = getTargetDesc()->getGprClass();
+    ASSERT_NE(gpr, nullptr);
+    ASSERT_GE(gpr->getRegs().size(), 3u);
+
+    auto regIt = gpr->getRegs().begin();
+    auto *p0Desc = regIt->second;
+    ++regIt;
+    auto *p1Desc = regIt->second;
+    ++regIt;
+    auto *baseDesc = regIt->second;
+
+    MirOperand *p0 = ob.buildPhysReg(typeTable->i64(), p0Desc->m_id, p0Desc->m_name, gpr);
+    MirOperand *p1 = ob.buildPhysReg(typeTable->i64(), p1Desc->m_id, p1Desc->m_name, gpr);
+    auto *baseReg = ob.buildPhysReg(typeTable->getPtr(typeTable->i64()), baseDesc->m_id, baseDesc->m_name, gpr);
+
+    MirOperand *mem1 = ob.buildMem(typeTable->i64(), baseReg, FlexInt(16));
+    MirOperand *mem2 = ob.buildMem(typeTable->i64(), baseReg, FlexInt(16));
+
+    auto *storeDesc = getTargetDesc()->getDescSTORE64();
+    auto *loadDesc = getTargetDesc()->getDescLOAD64();
+    auto *retDesc = getTargetDesc()->getDescRET();
+
+    // STORE64 [base + 16], p0
+    // LOAD64  p1, [base + 16]   -> forwarded to MOV64rr p1, p0 (if TargetDesc provides findInstructionDesc)
+    // RET p1
+    ib.buildTarget(storeDesc, nullptr, { mem1, p0 });
+    ib.buildTarget(loadDesc, nullptr, { p1, mem2 });
+    ib.buildTarget(retDesc, nullptr, { p1 });
+
+    MirPassManager passManager(ctx->getDiagCollector(), ctx->getGlobalAllocator());
+    auto *peepPass = passManager.addPass<MirTargetPeepholePass>(ctx, getTargetDesc());
+    MirPassResult res = passManager.runPass(peepPass, ctx);
+    EXPECT_TRUE(res.m_succeeded);
+    if (getTargetDesc()->getRegMoveInstructionDesc(gpr) != nullptr)
+    {
+        EXPECT_TRUE(res.m_modifiedMir);
+        EXPECT_EQ(peepPass->getMetrics().m_spillReloadsForwarded, 1u);
+    }
 }
