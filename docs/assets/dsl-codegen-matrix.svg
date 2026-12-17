@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 580" width="1120" height="580">
+  <defs>
+    <linearGradient id="bg4" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arr4Teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="580" rx="14" fill="url(#bg4)" stroke="#334155" stroke-width="2"/>
+
+  <text x="36" y="40" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="21" font-weight="700">EzDsl Meta-Compiler: 8 Strongly-Typed Dialects -&gt; 10 C++ Generators -&gt; Auto-Wired TTI</text>
+  <text x="36" y="63" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13">CMake invokes EzDslCli at build time to validate cross-file target invariants and synthesize constexpr C++20 tables</text>
+
+  <!-- Left Column: 8 Dialects -->
+  <rect x="30" y="90" width="320" height="460" rx="10" fill="#1e293b" stroke="#eab308" stroke-width="1.5"/>
+  <text x="46" y="116" fill="#fef08a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">8 DSL Dialects (Source Inputs)</text>
+
+  <!-- Mir specs -->
+  <rect x="44" y="130" width="292" height="68" rx="6" fill="#0f172a" stroke="#34d399"/>
+  <text x="54" y="149" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">EzMir Core Dialects (2 files)</text>
+  <text x="54" y="168" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">1. TypeDef (.tyf)       -&gt; types.tyf</text>
+  <text x="54" y="185" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">2. IrInstDef (.irdf)    -&gt; instructions.irdf</text>
+
+  <!-- Target specs -->
+  <rect x="44" y="210" width="292" height="324" rx="6" fill="#0f172a" stroke="#ca8a04"/>
+  <text x="54" y="230" fill="#fde047" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700">EzTargets Dialects (6 files per CPU)</text>
+  <text x="54" y="252" fill="#f8fafc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">3. TargetDesc (.tdesc)</text>
+  <text x="66" y="268" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Embeds register_bank / sub_register grammar</text>
+  <text x="54" y="290" fill="#f8fafc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">4. CallingConv (.ezcc / .ccd)</text>
+  <text x="66" y="306" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Win64, SysV_AMD64, LP64D reg/stack/sret rules</text>
+  <text x="54" y="328" fill="#f8fafc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">5. TargetInstDef (.idf)</text>
+  <text x="66" y="344" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Embeds ENCODING blocks (REX/VEX, R/I/S/B/U/J)</text>
+  <text x="54" y="366" fill="#f8fafc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">6. LegalizeAction (.lad)</text>
+  <text x="66" y="382" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">LEGAL, WIDENS, NARROW, LIBCALL, LOWER</text>
+  <text x="54" y="404" fill="#f8fafc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">7. LegalizeRule (.lrd)</text>
+  <text x="66" y="420" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Guarded match/when/emit strength reductions</text>
+  <text x="54" y="442" fill="#f8fafc" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">8. InstructionSelect (.isf)</text>
+  <text x="66" y="458" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Cost-ranked match/when/select ISel patterns</text>
+  <text x="54" y="488" fill="#fde68a" font-family="JetBrains Mono, Consolas, monospace" font-size="10">EzTargets/&lt;Arch&gt;/targets/&lt;arch&gt;/*</text>
+  <text x="54" y="505" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">(x86_64 &amp; riscv64 ship 6 files each)</text>
+
+  <!-- Center Column: EzDsl Pipeline -->
+  <rect x="386" y="90" width="288" height="460" rx="10" fill="#422006" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="402" y="116" fill="#fef08a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">EzDslCli Compilation Pipeline</text>
+
+  <rect x="402" y="136" width="256" height="82" rx="7" fill="#0f172a" stroke="#eab308"/>
+  <text x="414" y="157" fill="#fde047" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">1. EzDslLexer (foonathan::lexy)</text>
+  <text x="414" y="176" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">8 top-level grammars + 2 embedded</text>
+  <text x="414" y="192" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">sub-grammars (Register &amp; Encoding)</text>
+  <text x="414" y="208" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">-&gt; Strongly-typed ASTs w/ SourceReference</text>
+
+  <rect x="402" y="236" width="256" height="96" rx="7" fill="#0f172a" stroke="#eab308"/>
+  <text x="414" y="257" fill="#fde047" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">2. EzDslSema (Validation)</text>
+  <text x="414" y="276" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Scoped SymbolTable + dialect passes</text>
+  <text x="414" y="292" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">+ target EncodingDialect plugins</text>
+  <text x="414" y="308" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">(EzTargetsX86_64Dsl / RiscV64Dsl)</text>
+  <text x="414" y="323" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">Catches bad reg classes/widths at build time</text>
+
+  <rect x="402" y="350" width="256" height="106" rx="7" fill="#0f172a" stroke="#eab308"/>
+  <text x="414" y="371" fill="#fde047" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">3. EzDslCodeGenerators (10)</text>
+  <text x="414" y="390" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">CppSourceEmitter synthesizes paired</text>
+  <text x="414" y="406" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">.h / .cpp constexpr tables &amp; matchers.</text>
+  <text x="414" y="424" fill="#fde68a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Note: .tdesc &amp; .idf each feed TWO</text>
+  <text x="414" y="440" fill="#fde68a" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">distinct C++ generators (8 -&gt; 10)!</text>
+
+  <rect x="402" y="472" width="256" height="62" rx="7" fill="#1e293b" stroke="#94a3b8"/>
+  <text x="414" y="492" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">Inspection Modes (InfoDumper):</text>
+  <text x="414" y="510" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">--dump-ast --dump-symbols --dump-info</text>
+  <text x="414" y="525" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">--check-only --dry-run --format json</text>
+
+  <!-- Right Column: 10 Generated Artifacts -->
+  <rect x="710" y="90" width="380" height="460" rx="10" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="726" y="116" fill="#a7f3d0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">10 Generated C++ Artifacts (build/.../generated/)</text>
+
+  <rect x="726" y="130" width="348" height="68" rx="6" fill="#064e3b" stroke="#34d399"/>
+  <text x="736" y="150" fill="#ecfdf5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">1. --emit-type-table          -&gt; MirTypeTable.{h,cpp}</text>
+  <text x="736" y="169" fill="#ecfdf5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">2. --emit-instructions        -&gt; MirInstructionSetDefs.h</text>
+  <text x="736" y="186" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">Compiled directly into EzMir (100% target-independent)</text>
+
+  <rect x="726" y="210" width="348" height="222" rx="6" fill="#0f172a" stroke="#a78bfa"/>
+  <text x="736" y="232" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">3. --emit-registers           -&gt; &lt;T&gt;RegisterInfo.h</text>
+  <text x="736" y="254" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">4. --emit-target-desc         -&gt; &lt;T&gt;TargetDesc.{h,cpp}</text>
+  <text x="736" y="276" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">5. --emit-calling-conv        -&gt; &lt;T&gt;CallingConvDesc.{h,cpp}</text>
+  <text x="736" y="298" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">6. --emit-target-instructions -&gt; &lt;T&gt;TargetInstructionTable</text>
+  <text x="736" y="320" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">7. --emit-target-encodings    -&gt; &lt;T&gt;EncodingTable.h</text>
+  <text x="736" y="342" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">8. --emit-legalizer           -&gt; &lt;T&gt;LegalizerActionTable</text>
+  <text x="736" y="364" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">9. --emit-rules               -&gt; &lt;T&gt;LegalizerRules.{h,cpp}</text>
+  <text x="736" y="386" fill="#ddd6fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">10.--emit-instruction-selector-&gt; &lt;T&gt;InstructionSelector</text>
+  <text x="736" y="414" fill="#c4b5fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Compiled into EzTargetsX86_64 &amp; EzTargetsRiscV64</text>
+
+  <rect x="726" y="446" width="348" height="88" rx="6" fill="#022c22" stroke="#10b981" stroke-width="1.5"/>
+  <text x="738" y="468" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="700">Automatic Middle-End TTI Wiring</text>
+  <text x="738" y="487" fill="#d1fae5" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">TargetDesc + LegalizerActionTable feed EzTriple's</text>
+  <text x="738" y="504" fill="#a7f3d0" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">TargetTransformInfoAdapter : IMirTargetTransformInfo</text>
+  <text x="738" y="522" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Adding a new CPU target auto-informs GVN, LICM, IVSR &amp; Peephole!</text>
+
+  <!-- Arrows -->
+  <line x1="350" y1="164" x2="384" y2="164" stroke="#fbbf24" stroke-width="2" marker-end="url(#arr4)"/>
+  <line x1="350" y1="340" x2="384" y2="340" stroke="#fbbf24" stroke-width="2" marker-end="url(#arr4)"/>
+  <line x1="530" y1="218" x2="530" y2="234" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arr4)"/>
+  <line x1="530" y1="332" x2="530" y2="348" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arr4)"/>
+  <line x1="674" y1="164" x2="708" y2="164" stroke="#34d399" stroke-width="2" marker-end="url(#arr4Teal)"/>
+  <line x1="674" y1="370" x2="708" y2="370" stroke="#34d399" stroke-width="2" marker-end="url(#arr4Teal)"/>
+</svg>

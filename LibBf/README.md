@@ -1,16 +1,21 @@
-# LibBf
+# LibBf (`LibBF`)
 
-**Version:** `1.0.0-rc.1` (vendored Bellard `libbf`) | **CMake Target:** `LibBf` (static library)
+**Version:** `1.0.0-rc.1` (vendored Fabrice Bellard `libbf`) | **CMake Target:** `LibBF` (C99 shared library via `EzCMK_ConfigureLib`, `LIMB_LOG2=64`)
 
-Vendored arbitrary-precision IEEE-754 floating-point library by Fabrice Bellard (<https://bellard.org/libbf/>), backing `EzCore`'s `FlexFloat`.
+`LibBf/` vendors Fabrice Bellard's arbitrary-precision IEEE-754 floating-point engine (<https://bellard.org/libbf/>) and backs `EzCore`'s `FlexFloat` (`EzCore/include/FlexNumber/LibBFWrapper.h`).
 
-## Problem It Solves
-Using the host CPU's native `float`/`double` for compile-time literal parsing and constant folding causes subtle cross-compilation bugs (x87 extended-precision drift, missing subnormal/NaN-payload fidelity, host rounding-mode leaks, and lack of arbitrary-precision support).
+---
 
-## Sub-Components
-- **`libbf.c` / `libbf.h`**: Core arbitrary-precision binary floating-point arithmetic (add, sub, mul, div, sqrt, exact decimal<->binary string conversion, IEEE-754 rounding modes).
-- **`softfp.c` / `softfp.h` / `softfp_template*.h`**: Exact IEEE-754 single/double/quad soft-float operations and integer<->float conversions matching hardware rounding and exception flags bit-for-bit.
-- **`cutils.c` / `cutils.h` / `list.h`**: Standalone C utility macros and intrusive list helpers keeping `LibBf` completely dependency-free.
+## Why EzPacker Does Not Fold Floats on the Host FPU
 
-## Tests
-Exercised via `EzCore` (`T_FlexNumber`), `EzMirTestSuite` (`T_MirPeepholePass`, `T_MirVerifierPass`, `T_Operand`), and `EzCompilerEndToEndTests` (float arithmetic & `bench_matmul`).
+Using native C++ `float` or `double` inside a cross-compiler introduces host rounding-mode drift, NaN-payload discrepancies, subnormal flush differences, and inability to fold 128-bit IEEE-754 `f128` literals deterministically across Windows, Linux, x86-64, and ARM hosts. `LibBF` evaluates every compile-time float literal and constant fold in pure integer limbs (`64-bit` limb configuration) with exact IEEE-754 rounding and status flags.
+
+## Source Layout
+
+- **`include/libbf.h` & `src/libbf.c`** — Arbitrary-precision binary floating-point representation (`bf_t`), exact decimal-to-binary / binary-to-decimal string parsing and formatting, and arithmetic (`add`, `sub`, `mul`, `div`, `sqrt`, `fma`, comparisons).
+- **`include/softfp.h`, `include/softfp_template.h`, `include/softfp_template_icvt.h`, `src/softfp.c`** — Bit-exact IEEE-754 `f32` / `f64` / `f128` software floating-point routines and integer/float conversions.
+- **`include/cutils.h`, `include/list.h`, `src/cutils.c`** — Minimal C99 utility macros and list primitives so `LibBF` has zero internal dependencies.
+
+## Verification
+
+Exercised through `EzCore` (`T_FlexNumber`), `EzMirTestSuite` (`T_Operand`, `T_MirPeepholePass`, `T_MirVerifierPass`), and `EzCompilerEndToEndTests` (floating-point arithmetic and `bench_matmul`).

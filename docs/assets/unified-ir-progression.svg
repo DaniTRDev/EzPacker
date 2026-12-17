@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620">
+  <defs>
+    <linearGradient id="bg2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arr2Orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="620" rx="14" fill="url(#bg2)" stroke="#334155" stroke-width="2"/>
+
+  <text x="36" y="40" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="21" font-weight="700">Unified In-Place IR Progression: How EzMir Avoids Dual-IR Rebuild Overhead</text>
+  <text x="36" y="63" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13">One intrusive PMR-backed MirFunction / MirBlock / MirInstruction graph mutates across 5 stages from EDG AST to machine bytes</text>
+
+  <!-- Column Headers / 5 Stages -->
+  <!-- Stage 1 -->
+  <rect x="30" y="88" width="200" height="360" rx="10" fill="#172554" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="44" y="114" fill="#93c5fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">STAGE 1: Raw MIR</text>
+  <text x="44" y="132" fill="#bfdbfe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">EDG / MirParser Output</text>
+  <line x1="44" y1="142" x2="216" y2="142" stroke="#1e40af" stroke-width="1"/>
+  <text x="44" y="164" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Opcodes:</text>
+  <text x="44" y="181" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Generic (ALLOC, STORE,</text>
+  <text x="44" y="196" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">LOAD, ADD, CMP_SLT, ...)</text>
+  <text x="44" y="222" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Registers:</text>
+  <text x="44" y="239" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Non-SSA Virtual Regs</text>
+  <text x="44" y="265" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Stack / Memory:</text>
+  <text x="44" y="282" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">StackFrameObject slots</text>
+  <text x="44" y="297" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">for local C variables</text>
+  <rect x="42" y="318" width="176" height="116" rx="6" fill="#0f172a" stroke="#1d4ed8"/>
+  <text x="50" y="338" fill="#60a5fa" font-family="JetBrains Mono, Consolas, monospace" font-size="10">%x = ALLOC i32;</text>
+  <text x="50" y="354" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">STORE i32 %arg, %x;</text>
+  <text x="50" y="370" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">%v = LOAD i32 %x;</text>
+  <text x="50" y="386" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">%r = ADD i32 %v, 1;</text>
+  <text x="50" y="406" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">Verified by MirVerifierPass</text>
+  <text x="50" y="421" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">+ MirDebugMetadata bound</text>
+
+  <!-- Stage 2 -->
+  <rect x="246" y="88" width="200" height="360" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="260" y="114" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">STAGE 2: SSA MIR</text>
+  <text x="260" y="132" fill="#a7f3d0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Middle-End (--emit-mir)</text>
+  <line x1="260" y1="142" x2="432" y2="142" stroke="#047857" stroke-width="1"/>
+  <text x="260" y="164" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Opcodes:</text>
+  <text x="260" y="181" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Generic + PHI nodes</text>
+  <text x="260" y="196" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">(100% target-agnostic)</text>
+  <text x="260" y="222" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Registers:</text>
+  <text x="260" y="239" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Pruned SSA Virtual Regs</text>
+  <text x="260" y="265" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Stack / Memory:</text>
+  <text x="260" y="282" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">-O1/-O2: Mem2Reg promotes</text>
+  <text x="260" y="297" fill="#d1fae5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">-O0: keeps ALLOCs for -g</text>
+  <rect x="258" y="318" width="176" height="116" rx="6" fill="#0f172a" stroke="#059669"/>
+  <text x="266" y="338" fill="#34d399" font-family="JetBrains Mono, Consolas, monospace" font-size="10">%i = PHI i64 [0,%pre],</text>
+  <text x="266" y="354" fill="#34d399" font-family="JetBrains Mono, Consolas, monospace" font-size="10">             [%i1,%loop];</text>
+  <text x="266" y="370" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">%r = ADD i32 %arg, 1;</text>
+  <text x="266" y="392" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">GVN, LICM, LoopRotate,</text>
+  <text x="266" y="407" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">IVSR, Peephole query</text>
+  <text x="266" y="422" fill="#6ee7b7" font-family="JetBrains Mono, Consolas, monospace" font-size="9.5">IMirTargetTransformInfo</text>
+
+  <!-- Stage 3 -->
+  <rect x="462" y="88" width="200" height="360" rx="10" fill="#3b0764" stroke="#c084fc" stroke-width="1.5"/>
+  <text x="476" y="114" fill="#e9d5ff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">STAGE 3: Legal MIR</text>
+  <text x="476" y="132" fill="#d8b4fe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">--emit-legalized-mir</text>
+  <line x1="476" y1="142" x2="648" y2="142" stroke="#6b21a8" stroke-width="1"/>
+  <text x="476" y="164" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Opcodes:</text>
+  <text x="476" y="181" fill="#f3e8ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Generic legal ops +</text>
+  <text x="476" y="196" fill="#f3e8ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">PUSH_ARG / POP_ARG /</text>
+  <text x="476" y="211" fill="#f3e8ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">libcall CALLs</text>
+  <text x="476" y="233" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Registers:</text>
+  <text x="476" y="250" fill="#f3e8ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Legal-width Virtual Regs</text>
+  <text x="476" y="274" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Transforms:</text>
+  <text x="476" y="291" fill="#f3e8ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Widen/Narrow, SRET ptr,</text>
+  <text x="476" y="306" fill="#f3e8ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">.lrd strength rules</text>
+  <rect x="474" y="318" width="176" height="116" rx="6" fill="#0f172a" stroke="#9333ea"/>
+  <text x="482" y="338" fill="#c084fc" font-family="JetBrains Mono, Consolas, monospace" font-size="10">; i128 SDIV -&gt; libcall</text>
+  <text x="482" y="354" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">PUSH_ARG %tok, %lo;</text>
+  <text x="482" y="370" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">CALL @__divti3;</text>
+  <text x="482" y="392" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">Driven by .lad matrix,</text>
+  <text x="482" y="407" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">.lrd rules &amp; compile-time</text>
+  <text x="482" y="422" fill="#d8b4fe" font-family="JetBrains Mono, Consolas, monospace" font-size="9.5">TargetLibcallRegistry</text>
+
+  <!-- Stage 4 -->
+  <rect x="678" y="88" width="200" height="360" rx="10" fill="#2e1065" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="692" y="114" fill="#c7d2fe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">STAGE 4: Machine MIR</text>
+  <text x="692" y="132" fill="#a5b4fc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">--emit-lowered-mir / -S</text>
+  <line x1="692" y1="142" x2="864" y2="142" stroke="#4338ca" stroke-width="1"/>
+  <text x="692" y="164" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Opcodes:</text>
+  <text x="692" y="181" fill="#e0e7ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Target MirTargetInstDesc</text>
+  <text x="692" y="196" fill="#e0e7ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">(ADD32ri, ADDI64ri, ...)</text>
+  <text x="692" y="222" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Registers:</text>
+  <text x="692" y="239" fill="#e0e7ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Physical CPU Regs</text>
+  <text x="692" y="254" fill="#e0e7ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">(eax, rcx, x10/a0, fa0)</text>
+  <text x="692" y="278" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Stack / Memory:</text>
+  <text x="692" y="295" fill="#e0e7ff" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">Concrete [rsp/rbp+disp]</text>
+  <rect x="690" y="318" width="176" height="116" rx="6" fill="#0f172a" stroke="#6366f1"/>
+  <text x="698" y="338" fill="#818cf8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">; PHIs -&gt; edge copies in ISel</text>
+  <text x="698" y="354" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">ADD32ri eax, ecx, 1</text>
+  <text x="698" y="370" fill="#e2e8f0" font-family="JetBrains Mono, Consolas, monospace" font-size="10">RET</text>
+  <text x="698" y="392" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">ABI -&gt; ISel -&gt; RA (-O0 LinScan</text>
+  <text x="698" y="407" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">/ -O1+ GraphColor) -&gt; Frame</text>
+  <text x="698" y="422" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">-&gt; BlockLayout -&gt; Peephole</text>
+
+  <!-- Stage 5 -->
+  <rect x="894" y="88" width="196" height="360" rx="10" fill="#164e63" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="908" y="114" fill="#a5f3fc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">STAGE 5: Object Bytes</text>
+  <text x="908" y="132" fill="#67e8f9" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Default (-o out.o / .obj)</text>
+  <line x1="908" y1="142" x2="1076" y2="142" stroke="#0e7490" stroke-width="1"/>
+  <text x="908" y="164" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Sections:</text>
+  <text x="908" y="181" fill="#cffafe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">.text, .data, .rodata,</text>
+  <text x="908" y="196" fill="#cffafe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">.bss, .rela.* / SEH</text>
+  <text x="908" y="222" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Debug Sections (-g):</text>
+  <text x="908" y="239" fill="#cffafe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">DWARF v5 (.debug_*)</text>
+  <text x="908" y="254" fill="#cffafe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">CodeView CV8 (.debug$S/T)</text>
+  <text x="908" y="278" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Relocations:</text>
+  <text x="908" y="295" fill="#cffafe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">ELF64 / PE-COFF native</text>
+  <rect x="906" y="318" width="172" height="116" rx="6" fill="#0f172a" stroke="#0891b2"/>
+  <text x="914" y="338" fill="#22d3ee" font-family="JetBrains Mono, Consolas, monospace" font-size="10">89 c8          ; mov eax,ecx</text>
+  <text x="914" y="354" fill="#22d3ee" font-family="JetBrains Mono, Consolas, monospace" font-size="10">83 c0 01       ; add eax,1</text>
+  <text x="914" y="370" fill="#22d3ee" font-family="JetBrains Mono, Consolas, monospace" font-size="10">c3             ; ret</text>
+  <text x="914" y="392" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">Target BranchRelaxer</text>
+  <text x="914" y="407" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">widens jumps before</text>
+  <text x="914" y="422" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">CodeSection::finalize()</text>
+
+  <!-- Arrows between columns -->
+  <line x1="230" y1="268" x2="244" y2="268" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="446" y1="268" x2="460" y2="268" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="662" y1="268" x2="676" y2="268" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="878" y1="268" x2="892" y2="268" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
+
+  <!-- Bottom EzProtector Barrier Callout -->
+  <rect x="246" y="484" width="416" height="108" rx="10" fill="#431407" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="264" y="508" fill="#fed7aa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">OPTIONAL MODULE BARRIER: EzProtector (--ezprot-profile)</text>
+  <text x="264" y="528" fill="#fdba74" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">Hooks strictly between Stage 2 (SSA Middle-End) and Stage 3 (Legalization):</text>
+  <text x="264" y="547" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">1. All functions finish Stage 2 SSA opts -&gt; 2. ProtectionPipeline mutates MIR</text>
+  <text x="264" y="564" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">(MBA, CFF, SVP, VM extraction) -&gt; 3. All functions enter Stage 3 Legalization</text>
+  <text x="264" y="581" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Guarantees protected MIR &amp; VM thunks get full target legalization, RA &amp; valid unwind tables.</text>
+
+  <path d="M 390 448 L 390 482" fill="none" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arr2Orange)"/>
+  <path d="M 520 484 L 520 450" fill="none" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arr2Orange)"/>
+
+  <!-- Key Invariant Box Bottom Right -->
+  <rect x="678" y="484" width="412" height="108" rx="10" fill="#1e293b" stroke="#64748b" stroke-width="1.5"/>
+  <text x="696" y="508" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Key Lowering Invariants</text>
+  <text x="696" y="528" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2">• No standalone SSA-destruction pass in EzMir: PHI nodes stay intact</text>
+  <text x="696" y="544" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2">  through Legalization and lower to parallel edge copies inside ISel.</text>
+  <text x="696" y="563" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2">• At -O0 -g, skipping Mem2Reg preserves static StackFrameObject slots</text>
+  <text x="696" y="579" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2">  so DWARF v5 / CodeView CV8 bind local C variables cleanly.</text>
+</svg>

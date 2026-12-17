@@ -18,7 +18,7 @@ description: Strict code-editing, bug-reporting, regression-testing, and documen
 ## 3. Mandatory Documentation Sync
 Whenever you change code behavior, public APIs, CLI flags, passes, targets, or tests:
 - **Internal documentation:** Update header docstrings, inline comments explaining non-obvious invariants, and DSL comments.
-- **External documentation:** Update the affected subproject's `README.md` (and root `README.md` / `tests/README.md` if architecture, CLI, version, benchmarks, or test counts changed).
+- **External documentation:** Update the affected subproject's `README.md`, `docs/index.md` (and `docs/assets/*.svg` if pipeline stages, DSL generators, or architecture layers changed), and root `README.md` / `tests/README.md` if architecture, CLI, version, benchmarks, or test counts changed.
 - **Project resume skill (auto-update):** Update `.agents/skills/project-overview/SKILL.md` whenever you change architecture, subprojects, target backends, CLI flags, version, invariants, CI triggers, or CTest/benchmark counts so future agents always have an accurate at-a-glance summary.
 - **Knowledge graph:** Run `graphify update .` after modifying code files so `graphify-out/` stays current.
 

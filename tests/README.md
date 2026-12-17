@@ -1,21 +1,19 @@
-# EzPacker Tests & Benchmarks
+# EzPacker Verification & Benchmark Results (`tests/`)
 
-**Version:** `1.0.0-rc.1` | **Target Abstraction Lint:** **0 violations**
+**Version:** `1.0.0-rc.1` | **Total Registered CTest Targets:** `169` (with SQLite tarball) | **Target Abstraction Lint:** `0 violations`
 
-| Environment | CTest Result | Notes |
+| Environment | Result | Coverage Highlights |
 | :--- | :---: | :--- |
-| **Linux CI (Ubuntu 24.04)** | **165 / 165 PASS** (~4.4 s) | Includes 6 live `qemu-riscv64` executions, live `gdb` DWARF5 breakpoint/locals smoke test, all 20 `EzMusl` hosted tests, all 4 `EzProtector` presets, YARPGen differential tests. |
-| **Windows CI (MSYS2 UCRT64)** | **167 / 167 PASS** (~17.7 s) | Full Win64 + SysV + COFF CodeView + `EzMusl` Win32 shims + `EzProtector` 4-profile matrix + YARPGen. |
-| **Local Windows (w/ SQLite tarball)** | **169 / 169 PASS** | Everything above + `SqliteAmalgamation_EzCompiler` (`-j1` vs `-j4` bit-for-bit determinism + 10k queries) and `SqliteAmalgamation_EzProtector`. |
+| **Linux CI (`ubuntu-24.04`)** | **165 / 165 PASS** (~4.4 s) | All unit suites + 6 live `qemu-riscv64` executions + live `gdb` DWARF5 breakpoint/locals inspection + 20 `EzMusl` hosted tests + 4-profile `EzProtector` matrix + YARPGen differential tests. |
+| **Windows CI (`windows-latest`, MSYS2 UCRT64)** | **167 / 167 PASS** (~17.7 s) | All unit suites + Win64 & SysV codegen + COFF CodeView CV8 + `EzMusl` Win32 `kernel32.dll` shims + 4-profile `EzProtector` matrix + YARPGen differential tests. |
+| **Local Full Suite (+ SQLite 3.54 tarball)** | **169 / 169 PASS** | Adds `SqliteAmalgamation_EzCompiler` (`-O0/-O1/-O2`, `-j1` vs `-j4` SHA-256 determinism, 10k SQL queries) and `SqliteAmalgamation_EzProtector` (`--ezprot-profile light -O2` + 10k queries). |
 
 ---
 
-## Running Tests
-
-> **Windows (MSYS2 UCRT64) reminder:** Always prepend `C:\msys64\ucrt64\bin` and `<repo>\build\bin` to `PATH` before running `cmake --build` or `ctest`, otherwise UCRT64 DLLs won't load.
+## Running Verification Locally
 
 ```powershell
-# Windows (PowerShell)
+# Windows (PowerShell + MSYS2 UCRT64)
 $env:PATH = "C:\msys64\ucrt64\bin;$PWD\build\bin;$env:PATH"
 ctest --test-dir build --output-on-failure --timeout 180 -j 8
 cmake -P CMake/CheckTargetAbstractionLint.cmake
@@ -27,56 +25,44 @@ ctest --test-dir build --output-on-failure --timeout 180 -j $(nproc)
 cmake -P CMake/CheckTargetAbstractionLint.cmake
 ```
 
-### Handy CTest Label Filters
-Don't run all 169 tests if you only touched one subsystem — use labels:
+### Targeted CTest Label Filters
 ```bash
-ctest --test-dir build -L RiscV64     --output-on-failure   # RISC-V ELF + QEMU tests
+ctest --test-dir build -L RiscV64     --output-on-failure   # RISC-V 64 ELF + QEMU E2E
 ctest --test-dir build -L Qemu        --output-on-failure   # Live qemu-riscv64 execution (Linux)
-ctest --test-dir build -L DebugInfo   --output-on-failure   # DWARF5, CodeView, and live GDB smoke tests
-ctest --test-dir build -L EzProtector --output-on-failure   # 4-profile protection matrix
-ctest --test-dir build -L Musl        --output-on-failure   # All 20 hosted C11/POSIX Musl tests
-ctest --test-dir build -L Yarpgen     --output-on-failure   # YARPGen differential tests vs GCC
+ctest --test-dir build -L DebugInfo   --output-on-failure   # DWARF5, CodeView CV8, and live GDB smoke
+ctest --test-dir build -L EzProtector --output-on-failure   # 4-profile EzProtector E2E matrix
+ctest --test-dir build -L Musl        --output-on-failure   # 20 hosted C11/POSIX EzMusl runtime tests
+ctest --test-dir build -L Yarpgen     --output-on-failure   # YARPGen differential testing vs GCC
 ```
 
 ---
 
-## Test Suites Breakdown (169 CTest Targets)
+## Suite-by-Suite Breakdown (169 Targets across 14 Suites)
 
-| Suite | Count | What it verifies |
+| Suite Directory | Targets | What It Verifies |
 | :--- | ---: | :--- |
-| `EzCore` (built-in) | 7 | `DiagnosticLogger`, `IntrusiveLinkedList`, `DenseBitSet`, `SourceManager`, `FlexNumber`, `DebugInfo`, `Concurrency`. |
-| `EzMirTestSuite` | 20 | IR model, `.mir` parser, CFG/liveness/alias analyses, SSA (`NonSsaToSsa`, `Mem2Reg`), GVN, LICM, Peephole, Inliner, Verifier, Exceptions, `IMirTargetTransformInfo` regression (`T_MirTargetAbstractionRegression`). |
-| `EzDslLexerTestSuite` | 8 | Lexing & parsing for `.tyf`, `.irdf`, `.tdf`, `.tidf`, `.isdf`, `.lad`, `.lrd`, `.ccdf`. |
-| `EzDslSemaTestSuite` | 6 | Semantic validation across DSL dialects and target instruction tables. |
-| `EzDslCodeGeneratorsTestSuite` | 12 | C++ generator outputs (type tables, MIR/target instructions, encoders, ISel, legalizer, calling conv, `TargetDesc`). |
-| `EzDslCliTestSuite` | 5 | `EzDslCli` option parsing, driver execution (PID-isolated temp dirs for parallel `-j`), legalize rules, MIR integration, info dumper. |
-| `EzTripleTestSuite` | 13 | Legalizer, ABI lowerer, ISel, register coalescer, linear-scan RA, target peephole, frame lowerer, libcall registry, x86_64 & riscv64 descriptors/relocations. |
-| `EzCodeEmitterTestSuite` | 8 | x86_64 & riscv64 encoding/emission, branch relaxation, ELF64 (`EF_RISCV_FLOAT_ABI_DOUBLE`) & PE/COFF writers, DWARF5 & CodeView emitters, sanitizer stress. |
-| `EzCompilerTestSuite` | 9 | `ezc` CLI parser, target resolver, EDG frontend regressions (C11 GNU stmt exprs, `sret`, sparse `ck_init_repeat`, `__builtin_alloca`, plus C++20 POD/namespace/refs smoke tests), DWARF5/CodeView telemetry, opt/verify pipelines. |
-| `EzCompilerEndToEndTests` | 61 | Live compiled & executed binaries: 12 Yarp freestanding (Win64 + SysV), 8 x86_64 ELF validations, 6 RISC-V 64 ELF validations (+ 6 live `qemu-riscv64` runs on Linux/CI), 4 MIR backend (exceptions + SIMD), 21 Hosted C11 + `EzMusl` tests, 4 `EzProtector` profile matrix tests (`none`/`light`/`balanced`/`maximum`), 4 real-debugger `-g` smoke tests (`Dwarf5_X86_64`, `Dwarf5_RiscV64`, `CodeView_Win64`, `Gdb`), 3 negative tests. |
-| `EzLinkerTestSuite` | 3 | System linker detection, `ez-ld` driver, SjLj exception runtime. |
-| `EzProtectorTestSuite` | 10 | Core protection, MBA/CFF/SVP obfuscation, VM bytecode engine, tiered VM + CIA, integrity checks, platform backends, memory/anti-hook hardening. |
-| `YarpgenDifferentialTests` | 5 | Bulk corpus (10 files), monolithic stress (`mega_stress.c`, ~3,623 LOC), and 6 curated regression seeds differentially checked against GCC. |
-| `SqliteTestHarness` | 2 | Full 250k+ LOC SQLite 3.54 amalgamation (`sqlite3.c`): `SqliteAmalgamation_EzCompiler` (compile + `-j1` vs `-j4` determinism + 10k runtime queries, ~44 s) and `SqliteAmalgamation_EzProtector` (`--ezprot-profile light -O2` + 10k queries, ~37 s). |
+| `EzCore/tests` | 7 | `DiagnosticLogger`, `IntrusiveLinkedList`, `DenseBitSet`, `SourceManager`, `FlexNumber`, `DebugInfo`, `Concurrency`. |
+| `tests/EzMirTestSuite` | 20 | Core IR, `.mir` parser, CFG/dominators, liveness, alias analysis, `Mem2Reg`, `NonSsaToSsa`, GVN, LICM, Peephole, Inliner, Verifier, Exceptions, `T_MirTargetAbstractionRegression`. |
+| `tests/EzDslLexerTestSuite` | 8 | Lexy parsing across `.tyf`, `.irdf`, `.tdesc`, `.idf`, `.isf`, `.lad`, `.lrd`, `.ezcc`. |
+| `tests/EzDslSemaTestSuite` | 6 | Scoped symbol resolution and semantic validation across DSL dialects. |
+| `tests/EzDslCodeGeneratorsTestSuite` | 12 | Generated C++20 output across all 10 `EzDsl` generators + `CppSourceEmitter`. |
+| `tests/EzDslCliTestSuite` | 5 | `EzDslCli` argument parsing, driver execution (PID-isolated temp dirs), legalize rules, MIR integration, `InfoDumper`. |
+| `tests/EzTripleTestSuite` | 13 | Legalizer, `TargetLibcallRegistry`, ABI lowerer, ISel, LinearScan & GraphColoring RA + coalescing, TargetPeephole, FrameLowerer, `X86_64` & `RiscV64` descriptors/relocations. |
+| `tests/EzCodeEmitterTestSuite` | 8 | `X86_64` & `RiscV64` instruction encoders and code emitters, branch relaxation, `Elf64Writer` (`EF_RISCV_FLOAT_ABI_DOUBLE`) & `CoffWriter`, `Dwarf5Emitter` & `CodeViewEmitter`, stress tests. |
+| `tests/EzCompilerTestSuite` | 9 | `ezc` CLI parser, `TargetResolver`, EDG C11 & experimental C++20 lowering regressions, debug info telemetry, optimization/verification pipelines. |
+| `tests/EzCompilerEndToEndTests` | 61 | Freestanding YARP Win64/SysV binaries, `x86_64` & `riscv64` ELF structural validators (+ 6 live `qemu-riscv64` runs on Linux), MIR SIMD (`+avx2`) & exception tests, 20 hosted `EzMusl` runtime tests + 3 negative tests, 4-profile `EzProtector` matrix, and Python DWARF5/CodeView/GDB debugger verification. |
+| `tests/EzLinkerTestSuite` | 3 | `SystemLinkerDetector`, `EzLinkerDriver`, and `EzExceptionRuntime` SjLj unwinding. |
+| `tests/EzProtectorTestSuite` | 10 | Policy/schedule engine, linear & non-linear MBA, CFF/SVP/opaque obfuscation, `VmBytecodeEngine`, tiered `Fast`/`Ultra` VM, integrity guards, Win32/Linux backends, memory/anti-hook hardening. |
+| `tests/YarpgenDifferentialTests` | 5 | 10-program `bulk_corpus`, single-TU `mega_stress.c` (~3,623 LOC), and curated `regression_seeds.txt` differentially executed against GCC. |
+| `tests/SqliteTestHarness` | 2 | Full 250k+ LOC SQLite 3.54 (`sqlite3.c`, auto-enabled when `build/sqlite/sqlite-amalgamation-*` or `SQLITE_AMALGAMATION_DIR` is present): SHA-256 `-j1` vs `-j4` determinism, `--ezprot-profile light`, and 10,000 SQL operations vs GCC/Clang. |
 
 ---
 
-## Benchmark Results (`ezc` vs `gcc`)
+## Benchmark Matrix (`ezc` vs `gcc`, Windows x86_64)
 
-Measured on Windows x86_64 (MSYS2 UCRT64 `gcc` reference), workload `tools/ezc_bench/bench_workload.c`, 3 hot compile runs / 5 hot exec runs, after `1.0.0-rc.1` optimizations (Wave 1 + `-O2` inliner & LICM tuning).
+Workload: `tools/ezc_bench/bench_workload.c` (`int_mix` + 16,384-elem `shell_sort` + 128×128 FP64 `matmul` + 200k `sieve`), MSYS2 UCRT64 `gcc` reference, 3 hot compile runs / 5 hot execution runs:
 
-### Reproduce
-```bash
-python tools/ezc_bench/ezc_bench.py \
-  --ezc-bin build/bin/ezc.exe \
-  --compare --gcc-bin C:/msys64/ucrt64/bin/gcc.exe \
-  --opts O0,O1,O2 --jobs 1,2,4,8 \
-  --hot-compile-runs 3 --hot-exec-runs 5
-```
-
-### Compile Time, Link Time, Code Size & Hot Runtime
-
-| Config | ME+BE Compile | Link | Cold Run | Hot Run | `.text` (obj) | Instrs | Status |
+| Configuration | ME+BE Compile | Link | Cold Run | Hot Run | `.text` (obj) | Instructions | Status |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
 | `ezc -O0 -j1` | 14.7 ms | 78.4 ms | 97.27 ms | 18.96 ms | 3.03 KB | 812 | PASS |
 | `ezc -O0 -j4` | 14.8 ms | 76.2 ms | 97.49 ms | 19.14 ms | 3.03 KB | 812 | PASS |
@@ -87,12 +73,3 @@ python tools/ezc_bench/ezc_bench.py \
 | `ezc -O2 -j1` | **38.0 ms** | **74.4 ms** | 104.86 ms | **12.75 ms** | **1.39 KB** | **372** | PASS |
 | `ezc -O2 -j4` | **38.4 ms** | **75.8 ms** | 104.94 ms | 13.28 ms | **1.39 KB** | **372** | PASS |
 | `gcc -O2` | 50.0 ms | 81.5 ms | 31.92 ms | 10.54 ms | — | 362 | PASS |
-
-### Real-World Amalgamation (`sqlite3.c`, 250k+ LOC)
-- **`SqliteAmalgamation_EzCompiler`**: Compiles `sqlite3.c`, links, passes 10,000 SQLite queries, and verifies **bit-for-bit identical COFF output** across `-j1` and `-j4` (~44 s total).
-- **`SqliteAmalgamation_EzProtector`**: Compiles `sqlite3.c` + `EzProtectorRuntime.c` at `-O2 --ezprot-profile light`, links, and passes 10,000 SQLite queries (~37 s total).
-
-### Key Takeaways
-- **Compile speed (ME+BE):** `ezc` is **15.7% faster than GCC at `-O1`** (25.3 ms vs 30.0 ms) and **24.0% faster than GCC at `-O2`** (38.0 ms vs 50.0 ms); `ez-ld` links ~9% faster than GCC's linker.
-- **Runtime:** `ezc -O2` hot run is **12.75 ms vs GCC's 10.54 ms (1.21x)**, faster than `ezc -O1` (13.33 ms) and down from 16.35 ms pre-Wave-1.
-- **Determinism:** Bit-for-bit identical `.text` size and instruction counts across `-j1`, `-j2`, `-j4`, and `-j8`.

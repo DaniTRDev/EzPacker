@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560">
+  <defs>
+    <linearGradient id="bg3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arr3Green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="560" rx="14" fill="url(#bg3)" stroke="#334155" stroke-width="2"/>
+
+  <text x="36" y="40" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="21" font-weight="700">Deterministic Parallel Compilation (-j N): LPT Scheduling &amp; Per-Worker PMR Arenas</text>
+  <text x="36" y="63" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13">How EzCompiler achieves lock-free multi-core scaling with bit-for-bit identical SHA-256 outputs across -j1, -j2, -j4, and -j8</text>
+
+  <!-- Step 1: Frontend + Module Inliner -->
+  <rect x="30" y="96" width="210" height="170" rx="10" fill="#1e293b" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="46" y="122" fill="#93c5fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">1. Module Setup (Serial)</text>
+  <text x="46" y="145" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">• EDG / MirParser builds</text>
+  <text x="46" y="162" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">  MirBuilderContext</text>
+  <text x="46" y="184" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">• MirInlinerPass (-O1/-O2)</text>
+  <text x="46" y="201" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">  -O1: 25/100 | -O2: 45/180/800</text>
+  <text x="46" y="223" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">• Collect defined functions</text>
+  <text x="46" y="240" fill="#38bdf8" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">  worklist[0 .. M-1]</text>
+
+  <!-- Step 2: LPT Sort & Worker Clamping -->
+  <rect x="266" y="96" width="224" height="170" rx="10" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="282" y="122" fill="#fde047" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">2. LPT Dispatch Queue</text>
+  <text x="282" y="145" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">Clamp active workers:</text>
+  <text x="282" y="163" fill="#fef08a" font-family="JetBrains Mono, Consolas, monospace" font-size="10">min(jobs, M, max(1, insts/500))</text>
+  <text x="282" y="187" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5">Longest-Processing-Time sort:</text>
+  <text x="282" y="205" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10">std::stable_sort(dispatchOrder)</text>
+  <text x="282" y="223" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Giant functions (e.g. sqlite3 VM)</text>
+  <text x="282" y="239" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">start first; atomic work-stealing.</text>
+
+  <!-- Step 3: Worker Threads -->
+  <rect x="518" y="88" width="320" height="310" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="534" y="114" fill="#a7f3d0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">3. Lock-Free ThreadPool Workers</text>
+  <text x="534" y="132" fill="#6ee7b7" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Zero shared heap locks or pass-manager state</text>
+
+  <rect x="534" y="146" width="288" height="72" rx="7" fill="#0f172a" stroke="#10b981"/>
+  <text x="546" y="165" fill="#34d399" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="600">Worker 0: monotonic_buffer_resource</text>
+  <text x="546" y="183" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Private PassManagers + WorkerBackendInstances</text>
+  <text x="546" y="200" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">Verify -&gt; ME -&gt; Legalize -&gt; Lower -&gt; Buf[i]</text>
+
+  <rect x="534" y="228" width="288" height="72" rx="7" fill="#0f172a" stroke="#10b981"/>
+  <text x="546" y="247" fill="#34d399" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="600">Worker 1: monotonic_buffer_resource</text>
+  <text x="546" y="265" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Private PassManagers + WorkerBackendInstances</text>
+  <text x="546" y="282" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">Verify -&gt; ME -&gt; Legalize -&gt; Lower -&gt; Buf[i]</text>
+
+  <rect x="534" y="310" width="288" height="72" rx="7" fill="#0f172a" stroke="#10b981"/>
+  <text x="546" y="329" fill="#34d399" font-family="JetBrains Mono, Consolas, monospace" font-size="11" font-weight="600">Worker K-1: monotonic_buffer_resource</text>
+  <text x="546" y="347" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Writes diagnostics to diagBuffers[origIdx]</text>
+  <text x="546" y="364" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="10">Writes JSON snapshots to telemetryBuffers[origIdx]</text>
+
+  <!-- Step 4: Deterministic Merge & Parallel CodeSection Emit -->
+  <rect x="866" y="96" width="224" height="302" rx="10" fill="#164e63" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="882" y="122" fill="#a5f3fc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">4. Deterministic Join &amp; Emit</text>
+  <text x="882" y="146" fill="#ecfeff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Declaration-Order Flush:</text>
+  <text x="882" y="164" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">for i in 0 .. M-1:</text>
+  <text x="882" y="180" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">  flush(diagBuffers[i])</text>
+  <text x="882" y="196" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">  merge(telemetryBuffers[i])</text>
+
+  <line x1="882" y1="214" x2="1074" y2="214" stroke="#0e7490" stroke-width="1"/>
+  <text x="882" y="236" fill="#ecfeff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Parallel EmissionEngine:</text>
+  <text x="882" y="255" fill="#cffafe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">• Per-function CodeSection</text>
+  <text x="882" y="271" fill="#cffafe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">  encoding &amp; branch relaxation</text>
+  <text x="882" y="287" fill="#cffafe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">  in parallel (-j &gt;= 2)</text>
+  <text x="882" y="307" fill="#cffafe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">• Concatenated in 0 .. M-1</text>
+  <text x="882" y="323" fill="#cffafe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">  order -&gt; Elf64 / CoffWriter</text>
+  <rect x="882" y="340" width="192" height="44" rx="6" fill="#0f172a" stroke="#22d3ee"/>
+  <text x="892" y="359" fill="#67e8f9" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11" font-weight="700">Bit-for-Bit Identical .o/.obj</text>
+  <text x="892" y="375" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">Verified on 250k+ LOC sqlite3.c</text>
+
+  <!-- Arrows -->
+  <line x1="240" y1="181" x2="264" y2="181" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr3)"/>
+  <line x1="490" y1="181" x2="516" y2="181" stroke="#34d399" stroke-width="2" marker-end="url(#arr3Green)"/>
+  <line x1="838" y1="245" x2="864" y2="245" stroke="#34d399" stroke-width="2" marker-end="url(#arr3Green)"/>
+
+  <!-- Bottom Note: When Serial Path Triggers -->
+  <rect x="30" y="424" width="1060" height="114" rx="10" fill="#1e293b" stroke="#64748b" stroke-width="1.5"/>
+  <text x="48" y="448" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Automatic Serial Fast-Path &amp; EzProtector Module-Barrier Mode</text>
+  <text x="48" y="469" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.3">1. Small TUs / -j 1: When effectiveJobs &lt;= 1, defined functions &lt; 2, or total instructions &lt; 1000, CompilationPipeline runs directly on the</text>
+  <text x="48" y="485" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.3">   session allocator with zero ThreadPool startup overhead (keeping micro-TU -O0/-O1 compile latency around 14–25 ms).</text>
+  <text x="48" y="506" fill="#fed7aa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.3">2. EzProtector Active (--ezprot-profile / --ezprot_debug): Runs Stage 1 SSA serially across all functions, executes module-wide</text>
+  <text x="48" y="522" fill="#fed7aa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.3">   ProtectionPipeline::executeOnMir (MBA, CFF, VM bytecode extraction), then lowers all functions through Stage 2 &amp; Stage 3.</text>
+</svg>

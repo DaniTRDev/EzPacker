@@ -1,94 +1,74 @@
-# EzCompiler
+# EzCompiler (`ezc`)
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzCompilerLib` (shared), `ezc` (CLI executable)
+**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzCompilerLib` (shared library), `ezc` (CLI executable)
 
-`EzCompiler` is the `ezc` compiler driver: it parses CLI flags, runs the in-process EDG C/C++ frontend (or `.mir` parser), orchestrates the parallel `-j N` middle-end/backend pipeline, dumps telemetry/IR, and drives `EzCodeEmitter` + `ez-ld`.
-
----
-
-## The Approach: Deterministic Parallel Compilation (`-j N`)
-
-Compiling a 250k+ LOC file like `sqlite3.c` on one core is slow, but naive multi-threading ruins reproducibility (random symbol numbering, scrambled section order, heap lock contention).
-
-`CompilationPipeline` solves both cleanly:
-1. Run module-level passes once (`MirInlinerPass` + optional `EzProtector`).
-2. Sort functions by instruction count (**Longest Processing Time first**) so giant functions start immediately instead of trailing at the end.
-3. Dispatch functions onto `EzCore::ThreadPool`. Each worker owns a **1 MB PMR scratch arena** and runs the full ME+BE pipeline on its function with zero shared locks.
-4. Collect finished functions back in **original declaration order** before emitting `.o`/`.obj`. Result: `-j1`, `-j2`, `-j4`, and `-j8` produce **bit-for-bit identical** object files.
-
-```mermaid
-flowchart TD
-    Src[".c / .cpp / .mir"] --> FE["FrontendAdapter (EDG in-process or MirParser)"]
-    FE --> Mod["Module Passes: MirInlinerPass + Optional EzProtector"]
-    Mod --> Sort["LPT Sort (largest functions first)"]
-    Sort --> W1["Worker 1 (1MB PMR arena): ME -> BE"]
-    Sort --> W2["Worker 2 (1MB PMR arena): ME -> BE"]
-    Sort --> WN["Worker N (1MB PMR arena): ME -> BE"]
-    W1 --> Join["Reassemble in deterministic declaration order"]
-    W2 --> Join
-    WN --> Join
-    Join --> Emit["EmissionEngine -> Elf64Writer / CoffWriter (+ DWARF5 / CodeView)"]
-    Emit --> Out[".o / .obj"]
-```
+`EzCompiler` is EzPacker's top-level compiler driver (`ezc`). It integrates the in-process **EDG C11 / experimental C++20 frontend** and the `.mir` parser, orchestrates the deterministic `-j N` middle-end and backend pass pipeline, drives parallel `CodeSection` object emission, exports pass-by-pass JSON telemetry for the `web/` Explorer, and coordinates self-protected executable builds via `ProtectorRuntimeBuilder`.
 
 ---
 
-## `ezc` CLI Reference
+## Deterministic LPT Parallel Pipeline (`-j N`)
 
-| Flag | What it does |
+![Deterministic Parallel Pipeline](../docs/assets/parallel-pipeline.svg)
+
+When `!ezprotActive`, `jobs != 1`, and a module defines `>= 2` functions:
+1. **Module Pre-Pass:** `MirInlinerPass` runs once at `-O1` (`25/100` insts) or `-O2` (`45/180/800` insts; skipped at `-O0` and `-Os`).
+2. **Worker Clamping & LPT Sort:** Active workers clamp to $\min(\text{jobs}, M, \max(1, \lfloor \text{totalInsts} / 500 \rfloor))$ so tiny files pay zero thread overhead. Functions are sorted descending by instruction count (`std::stable_sort`) so heavy functions start first.
+3. **Isolated Per-Worker Arenas:** Each `ThreadPool` worker binds its own `std::pmr::monotonic_buffer_resource`, private `MirPassManager` instances, and private `WorkerBackendInstances` (`ISel`, `AddressingModeMatcher`, `Legalizer`, `FrameLowerer`, `RegisterAllocator`).
+4. **Declaration-Order Merge & Parallel Encoding:** Buffered `diagBuffers[i]` and `telemetryBuffers[i]` flush in `0 .. M-1` order, and `EmissionEngine` encodes per-function `CodeSection`s in parallel (`jobs >= 2`) before concatenating them deterministically.
+
+---
+
+## Complete `ezc` CLI Reference (`CommandLineOptions.cpp`)
+
+| Option | Description |
 | :--- | :--- |
-| `<input>` | Input `.c`, `.cpp`, or `.mir` file |
-| `-o`, `--output <path>` | Output `.o` / `.obj` path |
-| `--target <triple>` | Target triple (e.g. `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `riscv64-unknown-linux-gnu`) |
-| `-O0`, `-O1`, `-O2`, `-Os` | Optimization level (`-O0` skips ME opts for debuggability; `-O2` enables LoopRotate, LICM, IVSR, wider inlining) |
-| `-j`, `--jobs <N>` | Parallel worker threads for per-function ME+BE (bit-for-bit deterministic) |
-| `-fhosted` / `-ffreestanding` / `-nostdlib` | Switch between bundled `EzMusl` hosted headers vs `include/freestanding/` |
-| `-I <dir>`, `-D <macro>` | Extra include directories and preprocessor defines |
-| `-g`, `-g0`, `-g1`, `-g2` | Emit debug info (`-g`/`-g2` full locals + lines, `-g1` line tables only) |
-| `--debug-format <dwarf\|codeview>` | Override default debug format (default: DWARF5 on ELF, CodeView CV8 on COFF) |
-| `--emit-mir`, `--emit-legalized-mir`, `--emit-lowered-mir` | Dump MIR at frontend, post-legalizer, or post-lowering stage |
-| `--ezprot-profile <none\|light\|balanced\|maximum>` | Enable `EzProtector` obfuscation/VM pipeline |
-| `--time-passes`, `--print-passes`, `--inst-stats` | Print per-pass wall-clock timings, IR dumps, and instruction counts |
-| `--dump-pipeline-json <file>` | Export full pass-by-pass JSON trace for the `web/` Explorer Workbench |
-| `-fPIC`, `--rtti` / `--no-rtti`, `-mattr` / `--target-feature` | Codegen & subtarget feature toggles |
-| `-V`, `--version` | Print `EZPACKER_VERSION_STRING` (`1.0.0-rc.1`) |
+| `<input>` | Input `.c`, `.i`, `.cpp`, `.cc`, `.cxx`, `.C`, or `.mir` source file |
+| `-o`, `--output <path>` | Output path (`.o`/`.obj` by default; linked protected binary when `--ezprot-profile` is active) |
+| `--target <triple>` | Target triple (`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `riscv64-unknown-linux-gnu`) |
+| `-O0`, `-O1`, `-O2`, `-Os` | Optimization level (`-Os` runs the `-O1` per-function pipeline without module inlining) |
+| `-j`, `--jobs <N>` | Worker threads (`0` = hardware concurrency, `1` = serial; bit-for-bit deterministic) |
+| `-fhosted`, `--hosted` | Inject staged `EzMusl` (`musl-compat` + `musl`) C11/POSIX headers |
+| `-ffreestanding`, `--freestanding` | Freestanding mode (default; injects bundled `include/freestanding/` headers) |
+| `-nostdlib`, `--nostdlib` | Suppress standard include injection |
+| `-I`, `--include-directory <dir>` | Append user header search directory |
+| `-D`, `--define-macro <NAME[=VAL]>` | Define preprocessor macro |
+| `-g`, `--debug-info`, `-g0`, `-g1`, `-g2` | Debug info level (`-g`/`-g2` full line tables + local frame vars; `-g1` line tables only) |
+| `--debug-format <auto\|dwarf\|dwarf5\|codeview>` | Override debug format (`auto` picks DWARF v5 for ELF64, CodeView CV8 for PE/COFF) |
+| `--emit-mir` | Stop after Stage 1 (Middle-End SSA) and print generic MIR to stdout |
+| `--emit-legalized-mir` | Stop after Stage 2 (`MirLegalizerPass`) and print legalized MIR to stdout |
+| `--emit-lowered-mir` / `-S` | Stop after Stage 3 (`TargetLowering`) and print lowered MIR or assembly listing to stdout |
+| `--ezprot-profile <light\|balanced\|maximum>` | Run `EzProtector` MIR pipeline, self-protect the 5 C runtime units, and link via `ez-ld` |
+| `--ezprot_debug` | Run post-protection `MirVerifierPass` and print `ProtectionDebugInfo` report to stderr |
+| `-mattr <+feat,-feat>`, `--target-feature`, `-m<feat>` | Toggle target ISA extensions (e.g. `-mavx2`, `-mattr=+zba,+zbb`) |
+| `-fPIC`, `--rtti`, `--no-rtti` / `-fno-rtti` | Position-independent codegen and RTTI descriptor toggles |
+| `--time-passes`, `--print-passes`, `--inst-stats` | Log per-pass timings (`[Time]`), execution trace (`[Pass]`), and final instruction mix (`[InstStats]`) |
+| `--dump-pipeline-json <path>` | Write complete pass-by-pass IR/CFG/liveness/frame/ASM JSON snapshot for `web/` Explorer |
+| `--diag-level <error\|warning\|trace\|debug>`, `--diag-out <path>` | Diagnostic verbosity threshold and optional diagnostic output file |
+| `-v`, `--verbose`, `-V`, `--version`, `-h`, `--help` | Verbose driver logging, version (`1.0.0-rc.1`), and CLI help |
 
 ---
 
-## Sub-Components & Subtle Details
+## Sub-Components
 
-### 1. In-Process EDG C/C++ Frontend (`CFrontend/`)
-- **1.0 Scope:** Production **ISO C11** (verified on `sqlite3.c`, YARPGen, and 20 `EzMusl` hosted suites). **C++20 is experimental** in `1.0` (`--c++20 --g++`, POD classes, namespaces, `constexpr`, references, default args, `extern "C"`; full mangling/vtables/RAII/C++ exceptions are planned for `1.1.0`).
-- **`EdgWrapper`**: Invokes `edg_frontend` in-process, wires freestanding or `EzMusl` (`compat_include/` + `staged_include/`) paths, and defines target ABI macros.
-- **`EdgTypeMapper`**: Maps EDG IL scalars, padded structs/unions, bitfields, arrays, function pointers, and vectors into `MirTypeTable` + `DebugType`.
-- **`EdgFrontendAdapter` & `EdgFunctionLowerer`**: Lowers globals (including sparse `ck_init_repeat` and `patchLocalConstantAddresses`), GNU statement expressions (`enk_statement`), VLAs/`__builtin_alloca` (`DALLOC`), short-circuit `&&`/`||`/`!` (`i32`), small-struct (`<= 8` B) value returns, and large-struct (`> 8` B) hidden `__sret` returns.
-- **How `-O0 -g` local debugging works:**
-  1. `EdgFunctionLowerer::createReference` maps EDG's real source line (`source_file_for_seq`) to a byte offset in `SourceManager` (calling `loadFile()` if the file isn't cached yet) so `.debug_line` entries point to the exact line.
-  2. At `-O0 -g`, local variables are bound directly to static `StackFrameObject` slots via `MOV_ADDR`, and `EdgFrontendAdapter` iterates `lowerer.getLocals()` to emit `varBindings` with concrete frame offsets — so `gdb` can break on a line and print local variables cleanly.
-
-### 2. Driver, Telemetry & Emission (`CommandLineOptions`, `TargetResolver`, `PipelineTelemetry`, `ProtectorRuntimeBuilder`, `EmissionEngine`)
-- `TargetResolver`: Resolves `TargetTriple` + `-mattr` features to the registered `EzTargets` backend.
-- `PipelineTelemetry`: Captures microsecond pass timings (`--time-passes`) and JSON snapshots (`--dump-pipeline-json`).
-- `EmissionEngine`: Feeds lowered functions/globals + `MirDebugMetadata` into `EzCodeEmitter`. **Note:** only applies the x86 `-4` ELF PC-relative addend when `e_machine == EM_X86_64`.
+1. **In-Process EDG Frontend (`include/CFrontend/`, `src/CFrontend/`):**
+   - `EdgWrapper` runs `edg_frontend` in-process behind a static mutex (`--c11 --gcc` for C; `--c++20 --g++` for experimental C++20), wiring `EzMusl` (`include/musl-compat` ahead of `include/musl`) or `include/freestanding`.
+   - `EdgTypeMapper`, `EdgFrontendAdapter`, and `EdgFunctionLowerer` translate live EDG IL types, static initializers (including sparse `ck_init_repeat` and local constant address patches), `<8B` scalarized struct returns, `>8B` hidden `__sret` returns, GNU statement expressions, and `DALLOC` VLAs/`__builtin_alloca` into `EzMir` + `MirDebugMetadata`.
+   - At `-O0 -g`, skipping `MirMem2RegPass` preserves static `StackFrameObject` slots so `EdgFrontendAdapter` binds local C variables to concrete frame displacements for `gdb` and WinDbg/CodeView.
+2. **`ProtectorRuntimeBuilder` (`src/ProtectorRuntimeBuilder.cpp`):**
+   - Active whenever `--ezprot-profile` or `--ezprot_debug` is passed (with default object output mode). Emits the protected user unit to a temp `.o`, compiles the 5 staged runtime C units (`EzProtectorRuntime.c`, `EzProtEnvAttest.c`, `EzProtGuardNetwork.c`, `EzProtTamperResponse.c`, `EzProtTelemetry.c`) in-process under the same protection profile, appends `EzProtectorPlatformSupport`, and invokes `ez-ld` to produce a linked executable.
+3. **`PipelineTelemetry` & `EmissionEngine`:**
+   - `PipelineTelemetry` implements `DiagnosticListener` and captures MIR dumps, CFG predecessors/successors, `DenseBitSet` liveness tables, frame layouts, and assembly listings into JSON.
+   - `EmissionEngine` lowers globals/functions into `CodeEmitterContext`, resolves intra-section branch displacements, invokes `Dwarf5Emitter`/`CodeViewEmitter` and `Elf64Writer`/`CoffWriter`, and writes outputs atomically via `.tmp` rename.
 
 ---
-
-## Everyday Examples
-```bash
-# Hosted C11 at -O2 with 4 parallel workers
-ezc --hosted -O2 -j 4 app.c -o app.obj
-
-# Cross-compile C11 to RISC-V 64 ELF with DWARF v5 debug info
-ezc -ffreestanding -O0 -g --target riscv64-unknown-linux-gnu kernel.c -o kernel.o
-
-# Inspect pass timings + export JSON for the web workbench
-ezc -O2 --time-passes --dump-pipeline-json trace.json app.c -o app.obj
-```
 
 ## Tests
-- `tests/EzCompilerTestSuite` (9): `T_CFrontendAdapter`, `T_CFrontendEndToEnd`, `T_CommandLineParser`, `T_DebugInfoEmission`, `T_EdgFrontend`, `T_EndToEndCompilation`, `T_OptimizationPipeline`, `T_TargetResolver`, `T_VerificationPipeline`.
-- `tests/EzCompilerEndToEndTests` (61), `tests/YarpgenDifferentialTests` (5), `tests/SqliteTestHarness` (2).
+
+- `tests/EzCompilerTestSuite` (9 unit suites)
+- `tests/EzCompilerEndToEndTests` (61 E2E compilation & execution tests)
+- `tests/YarpgenDifferentialTests` (5 differential suites vs GCC)
+- `tests/SqliteTestHarness` (2 full 250k+ LOC `sqlite3.c` amalgamation targets)
 
 ```bash
-ctest --test-dir build -R "^T_(CFrontend|Compiler|DebugInfoEmission|EdgFrontend)|EzCompilerEndToEnd|EzCompilerYarpgen|SqliteAmalgamation" --output-on-failure
+ctest --test-dir build -R "^T_(CFrontend|CommandLine|DebugInfoEmission|EdgFrontend|EndToEndCompilation|OptimizationPipeline|TargetResolver|VerificationPipeline)|EzCompilerEndToEnd" --output-on-failure
 ```

@@ -5,8 +5,8 @@ PROJECT_BRIEF          = "Modern C++20 Compiler Backend, Code Generator & Machin
 OUTPUT_DIRECTORY       = docs
 HTML_OUTPUT            = doxygen
 
-INPUT                  = docs \
-                         docs/projects \
+INPUT                  = docs/index.md \
+                         README.md \
                          EzCore/include \
                          EzMir/include \
                          EzDsl/Lexer/include \
@@ -19,6 +19,9 @@ INPUT                  = docs \
                          EzTargets/X86_64/include \
                          EzTargets/X86_64/Dsl/include \
                          EzTargets/X86_64/Registration/include \
+                         EzTargets/RiscV64/include \
+                         EzTargets/RiscV64/Dsl/include \
+                         EzTargets/RiscV64/Registration/include \
                          EzLinker/include \
                          EzLinker/runtime \
                          EzProtector/include \

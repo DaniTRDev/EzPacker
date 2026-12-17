@@ -1,64 +1,66 @@
 # EzCodeEmitter
 
-**Version:** `1.0.0-rc.1` | **CMake Target:** `EzCodeEmitter` (shared library)
+**Version:** `1.0.0-rc.1` | **CMake Target:** `EzCodeEmitter` (shared library) | **Dependencies:** `EzMir`, `EzCore`
 
-`EzCodeEmitter` turns lowered target MIR directly into machine-code bytes, relocatable object files (ELF64 `.o` and PE/COFF `.obj`), and binary debug sections (DWARF v5 and CodeView CV8) — with zero external assembler (`as` / `ml64`) involved.
+`EzCodeEmitter` serializes lowered machine MIR directly into relocatable **ELF64 (`.o`)** and **PE/COFF (`.obj`)** object files along with **DWARF v5** and **Microsoft CodeView CV8** debug sections — completely eliminating external assemblers (`as`, `ml64`, `llvm-mc`).
 
 ---
 
-## The Approach
-
-Generating text assembly and spawning `as` wastes a ton of compile time on string formatting, disk I/O, and process startup, plus it forces you to install target assemblers for cross-compilation. Instead, `EzCodeEmitter` encodes instructions straight into in-memory `CodeSection` byte buffers, relaxes out-of-range short branches in a fast fixed-point loop, and writes standard `.o`/`.obj` containers directly to disk.
+## Emission & Section Finalization Flow
 
 ```mermaid
 flowchart TD
-    MIR["Lowered Target MIR + MirDebugMetadata"] --> Enc["GenericCodeEmitter + Target Encoder (.edf tables)"]
-    Enc --> Relax{"Any branch out of range?"}
-    Relax -->|yes: widen rel8->rel32 or invert+JAL| Enc
-    Relax -->|converged| Ctx["CodeEmitterContext (Sections, Symbols, Relocations, Line Offsets)"]
-    Ctx --> Dbg{"-g enabled?"}
-    Dbg -->|ELF| D5["Dwarf5Emitter (.debug_info, .debug_abbrev, .debug_line, .debug_str, .debug_frame)"]
-    Dbg -->|COFF| CV["CodeViewEmitter (.debug$S, .debug$T)"]
+    In["Lowered Machine MIR + MirDebugMetadata"] --> TargetEmit["Target CodeEmitter (X86_64CodeEmitter / RiscV64CodeEmitter)"]
+    TargetEmit --> Relax["Target BranchRelaxer (X86 rel8->rel32 / RV64 branch invert+JAL)"]
+    Relax --> Nodes["CodeSection PMR Node Stream (Data · Label · Align) -> finalize()"]
+    Nodes --> Patch["TargetRelocationResolver::patch() (intra-section PC/branch displacements)"]
+    Patch --> Ctx["CodeEmitterContext (Sections, Symbols, External CodeRelocations, Unwind)"]
+    Ctx --> Dbg{"Debug Info (-g)?"}
+    Dbg -->|"ELF / dwarf5"| D5["Dwarf5Emitter (.debug_str, .debug_line_str, .debug_abbrev, .debug_info, .debug_line, .debug_frame)"]
+    Dbg -->|"COFF / codeview"| CV["CodeViewEmitter (CV8 C13 .debug$T, .debug$S)"]
     D5 --> ELF["Elf64Writer -> output.o"]
     CV --> COFF["CoffWriter -> output.obj"]
-    Dbg -->|no| Obj["Elf64Writer / CoffWriter"]
+    Dbg -->|"Disabled"| Writers["Elf64Writer / CoffWriter"]
 ```
 
+> **Note on `BranchRelaxer` placement:** `GenericCodeEmitter` (`include/GenericCodeEmitter.h`) is a pure abstract interface defining section emission and `getEmitMarker()` / `resolveEmitMarker()` hooks. Concrete instruction encoders and branch relaxers (`EzTargets::X86_64::BranchRelaxer` and `EzTargets::RiscV64::RiscV64BranchRelaxer`) live inside `EzTargets/` where ISA encoding widths are known.
+
 ---
 
-## Relocation Mapping Table (`TargetCodeRelocationType`)
+## Exact `TargetCodeRelocationType` Mapping
 
-`CodeEmitterContext` records target-neutral relocation kinds, which the object writers + target binary descriptors translate to native ELF64 or COFF relocation numbers:
+`CodeEmitterContext` records target-neutral relocation kinds (`enum class TargetCodeRelocationType`), which `Elf64Writer` (`EM_X86_64 = 62`, `EM_RISCV = 243`) and `CoffWriter` (`IMAGE_FILE_MACHINE_AMD64 = 0x8664`) translate into native binary relocation entries:
 
-| `TargetCodeRelocationType` | ELF64 `x86_64` | ELF64 `riscv64` | PE/COFF `x86_64` | Typical Use |
+| `TargetCodeRelocationType` | ELF64 `x86_64` | ELF64 `riscv64` | PE/COFF `x86_64` | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `Rel32` / `PcRel32` | `R_X86_64_PC32` (2, addend `-4`) | `R_RISCV_PCREL_*` | `IMAGE_REL_AMD64_REL32` (4) | RIP-relative global access |
-| `CallRel32` / `BranchRel32` | `R_X86_64_PLT32` (4, addend `-4`) | `R_RISCV_JAL` (17, addend `0`) | `IMAGE_REL_AMD64_REL32` (4) | Direct `CALL` / `JAL` targets |
-| `AbsHi20` | — | `R_RISCV_HI20` (26, addend `0`) | — | RISC-V `LUI` upper 20-bit sym addr |
-| `AbsLo12` | — | `R_RISCV_LO12_I` (27, addend `0`) | — | RISC-V `ADDI` lower 12-bit sym addr |
-| `Abs64` | `R_X86_64_64` (1) | `R_RISCV_64` (2) | `IMAGE_REL_AMD64_ADDR64` (1) | Pointer tables / global initializers |
+| `Absolute64` | `R_X86_64_64` (`1`) | `R_RISCV_64` (`2`) | `IMAGE_REL_AMD64_ADDR64` (`1`) | 64-bit pointer initializers & jump tables |
+| `Absolute32` | `R_X86_64_32` (`10`) | `R_RISCV_32` (`1`) | `IMAGE_REL_AMD64_ADDR32` (`2`) | 32-bit absolute symbol references |
+| `PCRel32` | `R_X86_64_PC32` (`2`, addend `-4`) | `R_RISCV_PCREL_HI20` / PC disp | `IMAGE_REL_AMD64_REL32` (`4`) | RIP/PC-relative data access |
+| `BranchRel32` | `R_X86_64_PLT32` (`4`, addend `-4`) | `R_RISCV_JAL` (`17`, addend `0`) | `IMAGE_REL_AMD64_REL32` (`4`) | Direct near `CALL` / `JMP` / 4-byte `JAL` |
+| `PLTRel32` | `R_X86_64_PLT32` (`4`, addend `-4`) | `R_RISCV_CALL_PLT` (`19`) | `IMAGE_REL_AMD64_REL32` (`4`) | Explicit PLT procedure calls |
+| `GOTPCREL` | `R_X86_64_GOTPCREL` (`9`, addend `-4`) | `R_RISCV_GOT_HI20` (`20`) | `IMAGE_REL_AMD64_REL32` (`4`) | `-fPIC` GOT-indirect global access |
+| `AbsHi20` | — | `R_RISCV_HI20` (`26`, addend `0`) | — | RISC-V `LUI` upper 20-bit address |
+| `AbsLo12` | — | `R_RISCV_LO12_I` (`27`, addend `0`) | — | RISC-V `ADDI` lower 12-bit address |
+| `SecRel32` / `SectionIdx16` | — | — | `SECREL` (`11`) / `SECTION` (`10`) | CodeView CV8 debug symbol locations |
 
 ---
 
-## Sub-Components & Invariants
+## Sub-Components
 
-### 1. Section Buffers & Branch Relaxation (`CodeSection.h`, `CodeEmitterContext.h`, `GenericCodeEmitter.h`)
-- `CodeSection`: Growable byte buffer with alignment padding, local/global symbol offsets, and relocation lists.
-- `GenericCodeEmitter`: Encodes instructions, binds basic-block labels, and loops until the target's `BranchRelaxer` stops widening jumps (x86 `rel8` -> `rel32`; RISC-V conditional branch inversion over a `JAL` trampoline).
-
-### 2. Object Writers (`ObjectFormat/Elf64Writer.cpp`, `CoffWriter.cpp`)
-- **`Elf64Writer`:** Emits ELF64 headers, `.symtab` (strictly local symbols before global symbols per ELF spec), `.strtab`, `.shstrtab`, `.rela.*` explicit-addend relocations, `.eh_frame`, and `.debug_*`. **RISC-V invariant:** sets `ehdr.e_flags = 0x0004` (`EF_RISCV_FLOAT_ABI_DOUBLE`) whenever `e_machine == EM_RISCV`.
-- **`CoffWriter`:** Emits PE/COFF `.obj` files, long-name string table entries, Win64 SEH `.pdata`/`.xdata`, deterministic `.str.` symbol naming across `-j1`/`-jN`, and `.debug$S`/`.debug$T`.
-
-### 3. Debug Info Emitters (`Debug/Dwarf5Emitter.cpp`, `CodeViewEmitter.cpp`)
-- **`Dwarf5Emitter`:** Serializes DWARF v5 `.debug_info`, `.debug_abbrev`, `.debug_line` (line-number state machine mapping `.text` PCs to source lines), `.debug_str`, and `.debug_frame` using ULEB128/SLEB128. Local stack variables use `DW_OP_fbreg` relative to the frame base so `gdb` can `info locals` and `print x` at breakpoints.
-- **`CodeViewEmitter`:** Serializes Microsoft CodeView CV8 C13 `.debug$S` (symbols, line subsections, file checksums) and `.debug$T` (type records) so `lld-link` / `link.exe` can generate real `.pdb` files.
+1. **`CodeSection` & `CodeEmitterContext` (`include/CodeSection.h`, `include/CodeEmitterContext.h`):**
+   - `CodeSection` records an intrusive PMR doubly-linked stream of `SectionNode` items (`Data`, `Label`, `Align`). Calling `finalize()` resolves padding, binds `CodeLabel` byte offsets, and flattens `m_buffer` for O(1) `patch32`/`patch64` displacement fixups.
+2. **Object Format Writers (`include/ObjectFormat/`, `src/ObjectFormat/`):**
+   - **`Elf64Writer`:** Emits ELF64 headers, section headers, `.symtab` (strictly ordering `STB_LOCAL` before `STB_GLOBAL` symbols), `.strtab`, `.shstrtab`, `.rela.*` explicit-addend relocations, and `.eh_frame`. Automatically sets `e_flags = 0x0004` (`EF_RISCV_FLOAT_ABI_DOUBLE`) when `e_machine == EM_RISCV`.
+   - **`CoffWriter`:** Emits PE/COFF `.obj` headers, `>8`-char string-table section/symbol names, extended relocation overflow (`IMAGE_SCN_LNK_NRELOC_OVFL` when a section exceeds 65,535 relocations, needed for `sqlite3.c`), and Win64 SEH `.pdata`/`.xdata`.
+3. **Debug Info Emitters (`include/Debug/`, `src/Debug/`):**
+   - **`Dwarf5Emitter`:** Emits DWARF v5 `.debug_str`, `.debug_line_str`, `.debug_abbrev`, `.debug_info`, `.debug_line`, and `.debug_frame`, encoding local stack variables via `DW_OP_fbreg` for `gdb` / `lldb`.
+   - **`CodeViewEmitter`:** Emits Microsoft CodeView CV8 C13 `.debug$T` (types) and `.debug$S` (symbols, line tables, file checksums) for `.pdb` generation via `lld-link` / `link.exe`.
 
 ---
 
-## Tests (`tests/EzCodeEmitterTestSuite`)
-8 GoogleTest binaries:
-`T_BranchRelaxation`, `T_DebugInfoEmitters`, `T_ObjectFormatWriters` (includes `TestElf64RiscV64SetsLp64dFloatAbiFlag`), `T_RiscV64CodeEmitter`, `T_RiscV64Encoding`, `T_StressAndSanitizers`, `T_X86_64CodeEmitter`, `T_X86_64Encoding`.
+## Tests (`tests/EzCodeEmitterTestSuite/`)
+
+8 GoogleTest binaries (`T_BranchRelaxation`, `T_DebugInfoEmitters`, `T_ObjectFormatWriters`, `T_RiscV64CodeEmitter`, `T_RiscV64Encoding`, `T_StressAndSanitizers`, `T_X86_64CodeEmitter`, `T_X86_64Encoding`):
 
 ```bash
 ctest --test-dir build -R "^T_(BranchRelaxation|DebugInfoEmitters|ObjectFormatWriters|RiscV64CodeEmitter|RiscV64Encoding|StressAndSanitizers|X86_64CodeEmitter|X86_64Encoding)$" --output-on-failure

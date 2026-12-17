@@ -1,104 +1,91 @@
 # EzCore
 
-**Version:** `1.0.0-rc.1` | **CMake Target:** `EzCore` (shared library)
+**Version:** `1.0.0-rc.1` | **CMake Target:** `EzCore` (shared library) | **Dependencies:** `LibBF`, `libtommath`, `EzLogger` (`EzLib`)
 
-`EzCore` is the bottom-most layer of EzPacker. Every single subproject links against it, and it depends on **nothing** else in the repo (no `EzMir`, no `EzTriple`, no targets).
+`EzCore` is the compiler-agnostic foundation layer linked by every subproject in EzPacker. It contains **zero** IR, target, or ABI assumptions — providing PMR-friendly intrusive containers, arbitrary-width deterministic arithmetic, thread-safe source/diagnostic tracking, target-triple parsing, format-neutral debug metadata, RTTI descriptors, and the worker thread pool.
 
 ---
 
-## The Approach
-
-Compilers do a ton of tiny allocations, bitset math, constant folding, and error reporting. If you just throw `std::list`, `std::unordered_map`, and host `double` at all of that, you end up spending half your compile time inside `malloc`/`free` and fighting host-CPU floating-point quirks.
-
-So `EzCore` gives the whole toolchain a small set of fast, predictable building blocks:
-- **Zero-churn IR storage:** Intrusive linked lists + PMR arenas so per-function worker threads allocate IR/RA scratch data linearly and drop the whole arena in one shot when the function finishes.
-- **Exact host-independent math:** `FlexInt` (`libtommath`) and `FlexFloat` (`LibBf`) so folding `i128` or `f64` constants gives the exact same bits on Windows, Linux, x86, or ARM.
-- **One diagnostic & debug model:** Frontends (EDG, `.mir`, `.tdf` DSL) all report spans through `SourceManager` + `DiagnosticCollector`, and emit format-neutral `DebugInfo` records that later turn into either DWARF v5 or CodeView CV8.
+## Architectural Role
 
 ```mermaid
 flowchart LR
-    subgraph Frontends
-        EDG["EDG C/C++"]
-        MirP["MirParser"]
-        DslP["EzDsl Lexer"]
+    subgraph External["Low-Level Dependencies"]
+        LTM["libtommath (mp_int)"]
+        LBF["LibBF (IEEE-754 softfp)"]
+        EZL["EzLib (EzLogger)"]
     end
-    subgraph EzCore
-        SM["SourceManager + DiagnosticCollector"]
-        FN["FlexInt / FlexFloat"]
-        CONT["IntrusiveLinkedList + DenseBitSet + PMR"]
-        DBG["DebugInfo + TargetTriple"]
-        TP["ThreadPool + parallelFor"]
+    subgraph EzCore["EzCore Building Blocks"]
+        CONT["IntrusiveLinkedList<T> · DenseBitSet · NameRegistry<T>"]
+        NUM["FlexInt · FlexFloat"]
+        DIAG["SourceManager · DiagnosticCollector (+ ThreadBufferGuard)"]
+        META["EzCore::TargetTriple · EzCore::Debug::DebugCompileUnit · RttiTypeDescriptor"]
+        PAR["EzCore::Concurrency::ThreadPool · parallelFor"]
     end
-    EDG --> SM
-    MirP --> SM
-    DslP --> SM
-    SM --> Downstream["EzMir / EzTriple / EzCodeEmitter / Web Explorer"]
-    FN --> Downstream
-    CONT --> Downstream
-    DBG --> Downstream
-    TP --> Downstream
+    LTM --> NUM
+    LBF --> NUM
+    EZL --> DIAG
+    CONT --> Up["EzMir · EzDsl · EzTriple · EzTargets · EzCodeEmitter · EzCompiler · EzProtector · EzLinker"]
+    NUM --> Up
+    DIAG --> Up
+    META --> Up
+    PAR --> Up
 ```
 
 ---
 
-## Sub-Components & How They Work
+## Sub-Components
 
-### 1. Memory & Intrusive Containers (`HelperClasses/`, `EzCommonStd.h`)
-- **Problem:** A single medium function can create thousands of `MirInstruction`s and liveness bitsets. `std::list` allocates a separate heap node for every instruction and trashes CPU caches.
-- **Approach:**
-  - `IntrusiveLinkedList<T>`: Puts `prev`/`next` pointers right inside the node (`MirInstruction`, `MirBlock`). Splice, insert, and erase are `O(1)` with zero extra allocations and iterators stay valid while passes rewrite blocks.
-  - `DenseBitSet`: Packed array of `uint64_t` words with wordwise `OR`/`AND`/`ANDNOT` and `__builtin_ctzll` bit-scanning. Powers dominators, `LivenessAnalysisPass`, and Linear Scan register interference.
-  - PMR helpers (`std::pmr::monotonic_buffer_resource`) & `NameRegistry`: Let each `-j N` worker thread own a 1 MB scratch arena with zero lock contention.
+### 1. PMR Memory & Cache-Dense Containers (`include/HelperClasses/`, `include/EzCoreCommon.h`)
+- **Standard `<memory_resource>` integration:** EzCore avoids custom bespoke heap allocators and instead wires `std::pmr::memory_resource`, `std::pmr::polymorphic_allocator`, and `std::pmr::monotonic_buffer_resource` throughout all containers so per-function compiler workers can allocate linearly in isolated arenas with zero mutex contention.
+- **`IntrusiveLinkedList<T>`:** Zero-allocation doubly-linked intrusive list backing `MirBuilderContext`'s function list, `MirFunction`'s `MirBlock` list, and `MirBlock`'s `MirInstruction` stream. Insertion, splicing, and erasure are $O(1)$ without invalidating neighboring iterators.
+- **`DenseBitSet`:** PMR-backed contiguous `uint64_t` bitset for dataflow analyses (`LivenessAnalysisPass`, dominators, register interference). Provides fused single-pass liveness evaluation (`computeLiveIn(use, liveOut, def)` computing $\text{LiveIn} = \text{Use} \cup (\text{LiveOut} \setminus \text{Def})$ in-place) and hardware trailing-zero bit iteration (`forEachSetBit` via `std::countr_zero`).
+- **`NameRegistry<T>`:** Case- and separator-normalized lookup table for identifiers, target extensions, and symbol registries.
 
-### 2. Arbitrary-Precision Compile-Time Math (`FlexNumber/`, `LibBFWrapper.h`)
-- **Problem:** Host C++ `int64_t` can't represent `i128` or odd bitfield widths, signed overflow is UB in C++, and host FP rounding can vary across platforms.
-- **Approach:**
-  - `FlexInt`: Backed by `libtommath`, tracks explicit bit width and wrapping/extension rules (`sext`, `zext`, `trunc`). Used in constant folding and IVSR stride math (keeps 32-bit MSB wrap-around exact).
-  - `FlexFloat`: Backed by `LibBf` (Bellard's `libbf` + `softfp`), guaranteeing exact IEEE-754 `f32`/`f64` folding everywhere.
+### 2. Arbitrary-Width Host-Independent Numbers (`include/FlexNumber/`)
+- **`FlexInt`:** Multi-precision integer wrapper over `libtommath` (`mp_int`) with explicit bitwidth clamping (`i1`..`i256`), signed/unsigned interpretation, modular two's-complement wrap (`OverflowPolicy::Wrap`) or trap (`OverflowPolicy::Trap`), endian-aware byte serialization, and high/low half splitting for scalar legalization.
+- **`FlexFloat` (`LibBFWrapper.h`):** Arbitrary-precision IEEE-754 wrapper over `LibBF` (`bf_t`), guaranteeing bit-identical constant folding and float conversions across all host CPUs and OSes.
 
-### 3. Diagnostics & Source Spans (`Diagnostics/`, `SourceManager/`)
-- **Problem:** Errors come from `.c`, `.mir`, and `.tdf` files, sometimes from multiple worker threads at once, and need to render cleanly in both the CLI and the `web/` Explorer.
-- **Approach:** `SourceManager` interns source buffers once and maps byte offsets to `(file, line, col)` via `SourceReference`. Notice that if a file wasn't pre-loaded (e.g., an EDG `#include`), callers fall back to `SourceManager::loadFile()` so line offsets still resolve accurately. `DiagnosticCollector` + `DiagnosticBuilder` handle severity levels (`Trace` -> `Fatal`) and pluggable `DiagnosticListener`s.
+### 3. Source Buffers & Multi-Threaded Diagnostics (`include/SourceManager/`, `include/Diagnostics/`)
+- **`GenericSourceManager` & PMR `SourceManager`:** Interns source files once and maps byte offsets to 1-based `(file, line, column)` coordinates via `SourceReference` and `SourceLineRange`. Supports on-demand `loadFile()` for `#include` headers referenced by EDG IL sequence numbers.
+- **`DiagnosticCollector`, `DiagnosticBuilder`, `DiagnosticThreadBufferGuard`:** Thread-safe diagnostic hub with pluggable `DiagnosticListener` sinks (`DiagnosticLogger` for console output; `PipelineTelemetry` for JSON capture). During `-j N` parallel compilation, `DiagnosticThreadBufferGuard` diverts worker diagnostics into per-function PMR vectors that flush deterministically in `0 .. M-1` declaration order.
 
-### 4. Target Triple Parser (`TargetTriple.h`)
-- **Problem:** Every stage needs to agree on arch, OS, ABI, and object format without string-matching random flags.
-- **Approach:** Parses `<arch>-<vendor>-<os>-<abi>` (like `x86_64-pc-windows-msvc` or `riscv64-unknown-linux-gnu`) into typed enums (`Arch`, `OS`, `Abi`, `ObjectFormat`).
+### 4. Target Triples, Debug Metadata & RTTI (`include/TargetTriple.h`, `include/Debug/`, `include/Rtti/`)
+- **`EzCore::TargetTriple`:** Parses `<arch>-<vendor>-<os>-<abi>` strings (`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `riscv64-unknown-linux-gnu`) into typed enums and default object/calling-convention traits.
+- **`EzCore::Debug` (`DebugInfo.h`, `TargetDebugInfo.h`):** Format-neutral `DebugCompileUnit`, `DebugType`, `DebugFunction`, `DebugVariable`, and `DebugLineEntry` records plus target DWARF5/CodeView register-ID mappers, consumed downstream by `Dwarf5Emitter` and `CodeViewEmitter`.
+- **`EzCore::RttiTypeDescriptor` & `RichExceptionPayload`:** Portable type hierarchy descriptors (`isA` matching) shared between compiler emission and `EzLinker`'s `EzExceptionRuntime`.
 
-### 5. Format-Neutral Debug Info (`Debug/DebugInfo.h`, `Debug/TargetDebugInfo.h`)
-- **Problem:** Frontends shouldn't know anything about DWARF ULEB128 or Microsoft CodeView CV8 records.
-- **Approach:** Stores `DebugCompileUnit`, `DebugType`, `DebugFunction`, `DebugVariable`, and `DebugLineEntry` in plain C++ structs, plus `TargetDebugInfo` tables mapping physical registers to DWARF/CodeView register IDs. Automatically stamps `EZPACKER_VERSION_STRING` as the compiler producer string.
-
-### 6. Concurrency (`Concurrency/ThreadPool.h`, `Concurrency/ParallelFor.h`)
-- **Problem:** Spawning fresh `std::thread`s for every function in a 250k LOC file like `sqlite3.c` wastes OS time.
-- **Approach:** Fixed-size `ThreadPool` + `parallelFor` chunking driving `EzCompiler`'s `-j N` LPT worker queue.
-
-### 7. RTTI & CLI Helpers (`Rtti/RttiDescriptor.h`, `CliExitCode.h`, `StringUtils.h`)
-- Shared `RttiDescriptor` metadata for `EzLinker`'s SjLj exception runtime and unified `CliExitCode` values across all CLI tools.
+### 5. Concurrency & CLI Utilities (`include/Concurrency/`, `include/CliExitCode.h`, `include/StringUtils.h`)
+- **`EzCore::Concurrency::ThreadPool` & `parallelFor`:** Fixed worker pool powering `EzCompiler`'s Longest-Processing-Time (`LPT`) per-function compilation queue and `EmissionEngine`'s parallel `CodeSection` encoding.
+- **`EzCli` (`CliExitCode.h`):** Shared process exit codes (`kSuccess = 0`, `kError = 1`, `kFatalException = 2`) across `ezc`, `EzDslCli`, `ez-ld`, and `ez-protect`.
 
 ---
 
-## Quick Example: Using `DenseBitSet` and `FlexInt`
+## Verified C++ API Example
 
 ```cpp
-// Fast wordwise liveness merge (no heap allocations per iteration)
-EzCore::DenseBitSet liveIn(numRegs), liveOut(numRegs), gen(numRegs), kill(numRegs);
-liveIn = liveOut;
-liveIn.differenceWith(kill);
-liveIn.unionWith(gen);
+#include "HelperClasses/DenseBitSet.h"
+#include "FlexNumber/FlexInt.h"
 
-// Exact 32-bit wrapping stride math without C++ signed-overflow UB
-EzCore::FlexInt stride = EzCore::FlexInt::fromSigned(4, 32);
-EzCore::FlexInt offset = EzCore::FlexInt::fromSigned(16, 32);
-EzCore::FlexInt next   = stride.add(offset); // exact 32-bit wrap
+// 1. Single-pass wordwise liveness transfer: LiveIn = Use | (LiveOut & ~Def)
+DenseBitSet use(128), def(128), liveOut(128), liveIn(128);
+use.set(3);
+liveOut.set(19);
+const bool changed = liveIn.computeLiveIn(use, liveOut, def);
+liveIn.forEachSetBit([](size_t vregId) { /* fast std::countr_zero scan */ });
+
+// 2. Exact 32-bit two's-complement wrapping arithmetic (no host signed-overflow UB)
+FlexInt offset(int32_t{ 16 }, 32);
+FlexInt stride(int32_t{ 4 }, 32);
+FlexInt nextOffset = offset + stride; // clamped to 32-bit modular arithmetic
 ```
 
 ---
 
-## Layout & Tests
-- `include/` — Public headers (`Concurrency/`, `Debug/`, `Diagnostics/`, `FlexNumber/`, `HelperClasses/`, `Rtti/`, `SourceManager/`).
-- `src/` — Implementations.
+## Unit Tests (`EzCore/tests/`)
 
-7 built-in GoogleTest binaries (`T_DiagnosticLogger`, `T_IntrusiveLinkedList`, `T_DenseBitSet`, `T_SourceManager`, `T_FlexNumber`, `T_DebugInfo`, `T_Concurrency`):
+7 GoogleTest targets registered directly by `EzCore/CMakeLists.txt`:
+`T_DiagnosticLogger`, `T_IntrusiveLinkedList`, `T_DenseBitSet`, `T_SourceManager`, `T_FlexNumber`, `T_DebugInfo`, `T_Concurrency`.
 
 ```bash
 ctest --test-dir build -R "^T_(DiagnosticLogger|IntrusiveLinkedList|DenseBitSet|SourceManager|FlexNumber|DebugInfo|Concurrency)$" --output-on-failure

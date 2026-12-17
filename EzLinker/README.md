@@ -1,29 +1,24 @@
-# EzLinker
+# EzLinker (`ez-ld`)
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzLinkerLib`, `ez-ld` (CLI executable), `EzExceptionRuntime`
+**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzLinkerLib` (shared), `ez-ld` (CLI executable), `EzExceptionRuntime` (static)
 
-`EzLinker` is the cross-OS linker driver (`ez-ld`), toolchain auto-detector, and portable SjLj exception runtime.
+`EzLinker` provides EzPacker's cross-platform linker driver (`ez-ld`), host system-linker discovery engine (`SystemLinkerDetector`), and portable SjLj exception runtime (`EzExceptionRuntime`).
 
 ---
 
-## The Approach
-
-Every OS and toolchain hides its linker somewhere else and speaks a totally different flag language (`lld-link` / `link.exe` on Windows vs `ld.lld` / GNU `ld` / `gcc` on Linux). On top of that, an emitted `.o`/`.obj` file still needs the right CRT startup object, `libEzMusl.a` (if hosted), `libEzExceptionRuntime.a` (if MIR exceptions are used), and OS import libraries linked in the right dependency order.
-
-`ez-ld` hides all of that behind one portable CLI. It probes the machine for an available system linker, figures out its dialect, wires up the runtime archives in order, and invokes it cleanly.
+## Linker Discovery & Dialect Translation Flow
 
 ```mermaid
 flowchart TD
-    In["Objects (.o / .obj) + ez-ld flags"] --> Det["SystemLinkerDetector (probes PATH & toolchain roots)"]
-    Det --> Dial{"Linker Dialect"}
-    Dial -->|"Windows"| Win["lld-link / link.exe / MinGW gcc"]
-    Dial -->|"Linux"| Lin["ld.lld / GNU ld / gcc"]
-    In --> RT{"Runtime Archives"}
-    RT -->|"--hosted"| Musl["libEzMusl.a + CRT1 / Win32 shims"]
-    RT -->|"default (unless --no-exception-rt)"| Exc["libEzExceptionRuntime.a (SjLj)"]
-    RT -->|"--ezprot"| Prot["EzProtectorRuntime"]
-    RT -->|"Freestanding MIR helpers"| Std["EzStd.mir (source-level pure-MIR memcpy/memset/...)"]
-    Win --> Out["Executable / Shared Lib"]
+    In["Input Objects (.o / .obj / .a / .lib) + ez-ld Flags"] --> Det["SystemLinkerDetector (scans PATH, LLVM, MSYS2, VS2022, /usr/bin)"]
+    Det --> OS{"Target Triple / Host"}
+    OS -->|"Windows"| Win["Precedence: lld-link -> link.exe -> ld.lld -> ld -> clang -> gcc"]
+    OS -->|"Linux / ELF"| Lin["Precedence: ld.lld -> ld.gold -> ld.bfd -> ld -> clang -> gcc"]
+    In --> RT{"Automatic Runtime Wiring"}
+    RT -->|"--hosted"| Musl["EzMusl (libEzMusl.a / EzMusl.lib) + Linux crt1.o or kernel32"]
+    RT -->|"Default (unless --no-exception-rt)"| Exc["EzExceptionRuntime (SjLj stack + RTTI match)"]
+    RT -->|"--ezprot / --protector-runtime"| Prot["EzProtectorRuntime[_protected]"]
+    Win --> Out["Native Executable / Shared Library"]
     Lin --> Out
     Musl --> Win
     Musl --> Lin
@@ -33,49 +28,48 @@ flowchart TD
     Prot --> Lin
 ```
 
+`EzLinkerDriver` translates portable `ez-ld` options into the exact dialect required by the discovered backend:
+- **MSVC / `lld-link`:** `/nologo`, `/out:`, `/libpath:`, `/entry:mainCRTStartup`, `/subsystem:console`, `kernel32.lib user32.lib`, `/debug`.
+- **Raw ELF / MinGW `ld` (`ld.lld`, `ld.bfd`, `ld.gold`):** `crt1.o` (non-Windows `--hosted`), `-L`/`-l`, `-e mainCRTStartup` (Windows), `-lgcc` or `-lkernel32`.
+- **Compiler drivers (`clang`, `gcc`):** `-nostdlib`, `-Wl,-e,...`, pass-through `-Xlinker` flags.
+
 ---
 
-## `ez-ld` CLI Reference
+## Complete `ez-ld` CLI Reference (`EzLinker/src/Main.cpp`)
 
-| Flag | What it does |
+| Flag | Description |
 | :--- | :--- |
-| `<inputs...>` | One or more `.o` / `.obj` / `.a` / `.lib` files |
-| `-o`, `--output <path>` | Output executable or shared library |
-| `--hosted` / `--freestanding` | Link with `EzMusl` + platform CRT vs bare freestanding |
-| `--musl-path <path>` | Explicit path to `libEzMusl.a` |
-| `--no-exception-rt` | Skip linking `libEzExceptionRuntime.a` (faster/smaller for pure C) |
-| `--ezprot`, `--protector-runtime <path>` | Link `EzProtector` runtime archive |
-| `--linker <name\|path>` | Override auto-detected system linker |
-| `--target <triple>` | Target triple for cross-linking |
-| `-L <dir>`, `-l <lib>` | Extra library search dirs and libraries |
-| `--entry <sym>`, `--subsystem <name>` | Custom entry point / Windows subsystem |
-| `--shared`, `--static`, `--nodefaultlibs`, `--no-compiler-rt` | Linkage mode and default library controls |
-| `-g`, `--debug` | Preserve/generate debug symbols (`.pdb` on Windows, DWARF on Linux) |
-| `-Xlinker <arg>`, `--dry-run`, `-v` | Pass raw linker flags, print resolved command without running, verbose mode |
+| `<inputs...>` | Input object files and static archives (`.o`, `.obj`, `.a`, `.lib`) |
+| `-o`, `--output <path>` | Output executable or shared library path |
+| `--hosted` / `--freestanding` | Link bundled `EzMusl` (+ `crt1.o` on Linux / `kernel32` on Windows) vs. bare freestanding |
+| `--musl-path <path>` | Explicit override path to `libEzMusl.a` / `EzMusl.lib` |
+| `--no-exception-rt` | Omit `EzExceptionRuntime` (recommended for pure freestanding/C binaries that do not use exceptions) |
+| `--ezprot`, `--protector-runtime <path>` | Link `EzProtectorRuntime` (or custom protected runtime archive) |
+| `--linker <name\|path>` | Override auto-detected system linker (e.g. `--linker lld-link`, `--linker gcc`) |
+| `--target <triple>` | Target triple guiding linker dialect and CRT selection |
+| `-L <dir>`, `-l <lib>` | Append library search paths and libraries (repeatable) |
+| `--entry <symbol>`, `--subsystem <name>` | Override entry symbol and Windows PE subsystem (`console`, `windows`) |
+| `--shared`, `--static` | Emit a shared library (`.dll`/`.so`) or force static linking |
+| `--nodefaultlibs`, `--no-compiler-rt` | Suppress default OS/compiler runtime libraries |
+| `-g`, `--debug` | Preserve debug sections / emit `.pdb` on Windows |
+| `-Xlinker <arg>` | Forward raw argument directly to the underlying system linker (repeatable) |
+| `--dry-run`, `-v` / `--verbose` | Print resolved system-linker command without executing; verbose discovery logs |
 
 ---
 
-## Sub-Components
+## Runtime Components (`EzLinker/runtime/`)
 
-1. **System Linker Detector (`SystemLinkerDetector.h`/`.cpp`):** Scans `PATH`, environment vars, and standard MSYS2/MSVC/LLVM/Linux install roots to find `lld-link`, `link.exe`, `ld.lld`, GNU `ld`, or MinGW `gcc` along with CRT objects and system lib paths.
-2. **Linker Driver (`EzLinkerDriver.h`/`.cpp`, `Main.cpp`):** Translates portable `ez-ld` flags into the detected linker's dialect and runs it. Supports `--dry-run` when you want to see the exact underlying command line.
-3. **SjLj Exception Runtime (`runtime/EzExceptionRuntime.h`/`.cpp`, `runtime/EzStd.mir`):**
-   - Keeps a thread-local stack of `setjmp`/`longjmp` frames paired with `EzCore::RttiDescriptor` type IDs. When `THROW` fires, it walks active frames, checks the type match, and jumps straight to the `CATCH` landing pad — works identically on Windows PE/COFF and Linux ELF64 with zero `libstdc++`/`libunwind` dependency.
-   - `runtime/EzStd.mir` holds pure-MIR freestanding implementations of `memcpy`, `memset`, `memmove`, `memcmp`, `bzero`, `abort`, and `exit` for freestanding MIR targets (kept as a `.mir` source file today, not yet pre-archived by CMake).
+1. **`EzExceptionRuntime` (`EzExceptionRuntime.h` / `.cpp`):**
+   - Implements a thread-local Setjmp/Longjmp (`SjLj`) frame stack (`EzExceptionFrame` with a 256-byte `EzJmpBuf`), naked assembly `__ez_setjmp` / `__ez_longjmp` implementations for **Win64**, **System V `x86_64`**, and **RV64GC**, plus `__ez_try_enter`, `__ez_try_leave`, `__ez_throw` (traps via `__builtin_trap()` if uncaught), and `__ez_catch_matches` (`EzCore::RttiTypeDescriptor::isA`).
+   - **Current 1.0 ISel Status:** Backend instruction selectors lower MIR `THROW` to `__ez_throw` and `CATCH` to `__ez_get_current_exception`, while `selectTRY` currently jumps unconditionally into `%try_body` without auto-inserting `__ez_try_enter`/`__ez_setjmp` (full automatic `TRY` frame lowering is scheduled alongside C++ EH in `1.1.x`).
+2. **`EzStd.mir` (`EzLinker/runtime/EzStd.mir`):**
+   - Pure-MIR freestanding reference implementations of `@memcpy`, `@memset`, `@bzero`, `@memmove`, `@memcmp`, and halting `@abort` / `@exit`. Kept in-tree as a source-level `.mir` module (not pre-archived or auto-linked by CMake/`ez-ld`).
 
 ---
 
-## Quick Examples
-```bash
-# Link a hosted C11 object with EzMusl (Windows or Linux)
-ez-ld --hosted --no-exception-rt --musl-path build/lib/libEzMusl.a app.obj -o app.exe
+## Tests (`tests/EzLinkerTestSuite/`)
 
-# Preview the resolved system linker command without running it
-ez-ld --dry-run --hosted -g app.obj -o app.exe
-```
-
-## Tests (`tests/EzLinkerTestSuite`)
-3 GoogleTest binaries (`T_SystemLinkerDetector`, `T_EzLinkerDriver`, `T_EzExceptionRuntime`) + `EzCompilerEndToEnd_12_exceptions_*` + all 21 `EzCompilerEndToEnd_Hosted_*` tests:
+3 GoogleTest binaries (`T_SystemLinkerDetector`, `T_EzLinkerDriver`, `T_EzExceptionRuntime`) plus all hosted E2E link tests:
 
 ```bash
 ctest --test-dir build -R "T_(SystemLinkerDetector|EzLinkerDriver|EzExceptionRuntime)|12_exceptions" --output-on-failure

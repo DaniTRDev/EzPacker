@@ -1,16 +1,22 @@
-# EzPacker Tools
+# EzPacker Developer Tools (`tools/`)
 
 **Version:** `1.0.0-rc.1`
 
-Standalone developer utilities and automated performance benchmark harnesses.
+Standalone developer benchmarking and profiling utilities for `EzPacker`.
 
-## Sub-Components
+---
 
-### `ezc_bench/` — Compiler & Runtime Benchmark Harness
-- **Problem:** Optimizing compiler passes without controlled measurement easily causes silent regressions (e.g., `-O2` emitting larger/slower code than `-O1` due to over-inlining or LICM register pressure, or `-j4` losing determinism).
-- **How it works:**
-  - **`ezc_bench.py`**: Drives `ezc` (and optionally `gcc`/`clang` via `--compare`) across a matrix of optimization levels (`--opts O0,O1,O2`) and worker thread counts (`--jobs 1,2,4,8`). Runs warm-up + hot compile/link/execute loops (`--hot-compile-runs`, `--hot-exec-runs`), parses `ezc --time-passes` for per-pass millisecond breakdowns, inspects emitted `.obj`/`.o` `.text` size and instruction counts via `objdump`, and checks runtime output correctness on every run.
-  - **`bench_workload.c`**: Self-verifying freestanding/hosted C11 workload combining branch-heavy sorting (`shell_sort`), floating-point nested loops (`bench_matmul`), and bit/array memory access (`bench_sieve`) with deterministic checksum validation.
+## `tools/ezc_bench/` — Compiler & Runtime Benchmark Harness
+
+`ezc_bench` measures compile-time phase splits, link latency, binary `.text` density, instruction-mix histograms, multi-thread determinism, and runtime execution speed across `ezc`, `gcc`, and `clang`.
+
+### Files
+- **`ezc_bench.py`:** Automated Python runner evaluating an `(optLevel × jobs)` matrix (`--opts O0,O1,O2 --jobs 1,2,4,8`). Captures cold/hot compile and link timings, parses `ezc --time-passes` to rank slowest passes, reads PE/ELF64/COFF `.text` byte sizes directly, invokes `objdump` for instruction-count comparisons, and verifies identical checksum exit status on every run.
+- **`bench_workload.c`:** Self-checking C11 benchmark combining four distinct compiler stress kernels into a single 64-bit verification checksum:
+  1. `int_mix`: 64-bit FNV/xorshift bitwise & integer ALU chains.
+  2. `shell_sort`: Branch- and memory-heavy sorting over 16,384 elements.
+  3. `matmul`: Triple-nested 128×128 IEEE-754 `double` matrix multiplication (tests LICM, LoopRotate, IVSR, and FP register allocation).
+  4. `sieve`: 200,000-element prime sieve (tests byte/array addressing modes).
 
 ### Usage
 ```bash
@@ -21,4 +27,4 @@ python tools/ezc_bench/ezc_bench.py \
   --hot-compile-runs 3 --hot-exec-runs 5
 ```
 
-See [tests/README.md](../tests/README.md) for the latest recorded results.
+Recorded baseline tables live in **[`tests/README.md`](../tests/README.md)**.

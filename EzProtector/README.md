@@ -1,80 +1,100 @@
 # EzProtector
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzProtectorLib` (shared), `ez-protect` (CLI), `EzProtectorRuntimeProtected`
+**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzProtectorLib` (shared), `ez-protect` (inspector CLI), `EzProtectorRuntime` (static), `EzProtectorPlatformSupport` (static), `EzProtectorRuntimeProtected`
 
-`EzProtector` is EzPacker's IR-level obfuscation, tiered bytecode virtualization, anti-tamper, and OS runtime hardening engine. Run it directly inside `ezc` with `--ezprot-profile <none|light|balanced|maximum>` or standalone via `ez-protect`.
+`EzProtector` is EzPacker's deterministic IR-level obfuscation, tiered bytecode virtualization, integrity-guard, and OS runtime-hardening engine.
+
+![EzProtector Architecture](../docs/assets/ezprotector-architecture.svg)
 
 ---
 
-## The Approach
+## Why Pre-Legalization IR Protection Beats Post-Link Binary Packing
 
-Post-link binary packers are messy: they break DWARF/SEH unwind tables, trip AV heuristics, and have to be rewritten for every CPU and OS. Doing protection **inside `EzMir` before backend lowering** gives us full SSA/CFG/type info, keeps register allocation and unwind tables valid, works across targets, and is deterministic (driven by a seeded `DeterministicRng`). We even compile the 250k+ LOC `sqlite3.c` amalgamation under `--ezprot-profile light` and run 10,000 SQL queries on it in CI!
+Post-link binary packers rewrite already-linked machine bytes, frequently breaking Win64 SEH `.pdata`/`.xdata` or DWARF `.eh_frame` unwind metadata and requiring brittle per-OS PE/ELF binary surgery. `EzProtector` hooks directly into `EzCompiler::CompilationPipeline` **between Stage 1 (Middle-End SSA) and Stage 2 (Backend Legalization)**:
+- Obfuscated expressions, flattened CFGs, and VM-invocation stubs pass normally through `EzTriple`'s legalizer, ABI lowerer, Chaitin-Briggs register allocator, and frame lowerer — preserving valid calling conventions and stack-unwind records across targets.
+- Driven by `DeterministicRng` (default seed `0xE2707EC7`), identical inputs and seeds produce deterministic protected code.
+- Scales to real-world codebases: CI compiles and executes 10,000 SQL queries on the 250k+ LOC **SQLite 3.54 amalgamation (`sqlite3.c`)** under `--ezprot-profile light -O2`.
 
-```mermaid
-flowchart TD
-    MIR["EzMir Module"] --> Plan["1. ObfuscationPlannerPass + HotLoopExclusionPass (keep hot inner loops fast)"]
-    Plan --> Obf["2. MIR Obfuscation: MBA (linear/non-linear), CFF, BiOpaque, SVP Anti-DSE, Const/Str Encrypt"]
-    Obf --> VM{"Virtualization enabled?"}
-    VM -->|yes| VPlan["3. VirtualizationPlannerPass -> VmBytecodeEngine (Fast / Hardened / Ultra VM)"]
-    VM -->|no| Int["4. IntegrityEngine (CRC32C / FNV-1a64 / SHA-256 guard networks) + SectionEncryption"]
-    VPlan --> Int
-    Int --> BE["EzTriple + EzTargets (Late AntiDisassemblyPass + Platform Hardening Hooks)"]
-    BE --> RT["Link with EzProtectorRuntime (Win32 indirect syscalls/VEH or Linux anti-DBI)"]
-```
+---
+
+## The 13 Kahn-Scheduled Protection Passes
+
+`ProtectionPipeline` topologically schedules registered `IProtectionPass` instances by `(ProtectionPhase, registrationOrder)`:
+
+| Phase | Pass ID | Class | Role |
+| :--- | :--- | :--- | :--- |
+| `PostSsaMir` | `mir.hot_loop_analyzer` | `HotLoopExclusionPass` | Identifies hot inner loops so heavy obfuscation skips latency-critical kernels. |
+| `PostSsaMir` | `mir.obfuscation.planner` | `ObfuscationPlannerPass` | Assigns per-function transformation budgets from `ProtectionPolicy`. |
+| `PostSsaMir` | `mir.string_encrypt` | `StringEncryptionPass` | Encrypts string literals in `.rodata` and injects polymorphic runtime decryptors. |
+| `PostSsaMir` | `mir.const_encrypt` | `ConstantEncryptionPass` | Masks scalar immediates through runtime-derived state transformations. |
+| `PostSsaMir` | `mir.mba` | `MbaSubstitutionPass` + `NonLinearMbaEngine` | Expands ALU/bitwise ops into linear & non-linear Mixed Boolean-Arithmetic identities (capped at 64 rewrites/fn at depth 3). |
+| `PostSsaMir` | `mir.opaque` | `BiOpaquePredicatePass` | Injects number-theoretic opaque and bi-opaque branch predicates. |
+| `PostSsaMir` | `mir.svp` | `SvpAntiDsePass` | Self-verifying opaque loops resisting symbolic/dynamic dead-store elimination. |
+| `PostSsaMir` | `mir.cff` | `ControlFlowFlatteningPass` | Flattens basic blocks into a state-machine switch dispatcher. |
+| `PostSsaMir` | `mir.inst_mutate` | `InstructionMutationPass` | Substitutes instructions with semantically equivalent ALU sequences. |
+| `PreLoweringMir` | `virtualizer.planner` | `VirtualizationPlannerPass` + `VmBytecodeEngine` | Compiles eligible integer/void functions (`<= 8` int args, non-`main`, no symbol relocs) into encrypted VM bytecode (`VmOpcodeTable` 256-entry randomized bijection + rolling keystream) and replaces the MIR body with `__ezprot_vm_invoke`. |
+| `PostEmitSection` | `section.anti_disasm`, `integrity.manifest`, `section.encrypt` | `AntiDisassemblyPass`, `IntegrityEngine`, `SectionEncryptionPass` | Post-emit section transforms (`executeOnSections` API). |
 
 ---
 
 ## Preset Matrix (`ProtectionPolicy::fromPreset`)
 
-Exact settings from `EzProtector/src/Core/ProtectionPolicy.cpp`:
-
-| Feature / Knob | `none` | `light` | `balanced` | `maximum` (`max`) |
+| Policy Field | `none` | `light` | `balanced` | `maximum` |
 | :--- | :---: | :---: | :---: | :---: |
-| **MBA Substitution (depth)** | Off | On (`depth=1`, non-linear) | On (`depth=2`, non-linear) | On (`depth=3`, non-linear, capped at 64 rewrites on small funcs) |
-| **Instruction Mutation** | Off | 20% | 35% | 50% |
-| **Const / String Encryption** | Off | Const only | Const + String | Const + String |
-| **Control-Flow Flattening (CFF)** | Off | Off | 50% | 85% |
-| **Opaque / Bi-Opaque Predicates** | Off | Off | On | On |
-| **SVP Anti-DSE & Anti-Disasm** | Off | Off | Off | On (`svpLoopCount=3` + Anti-Disasm) |
-| **Bytecode Virtualization** | Off | Off | `Fast` (Register VM, max 8 funcs) | `Ultra` (Hybrid VM, handler mutation, max 64 funcs) |
-| **Integrity Guards** | Off | CRC32C `.text` (10% density) | CRC32C `.text`+`.rodata` (25%, guard net, `Trap`) | CRC32C `.text`+`.rodata` (`SilentCorrupt`) |
-| **Memory & Import Hardening** | Off | Off | `StaticWxAcg`, prologue scan, indirect syscalls | + image remap, dead-func traps, IAT elimination, in-VM API dispatch |
-| **Anti-Debug / Anti-DBI** | Off | Off | On (enterprise tolerance) | On |
-
-> **Why the 64-rewrite cap on `mbaDepth=3`?** At depth 3, every MBA expansion produces new arithmetic ops that can expand again exponentially. On small functions this used to blow up compile time past 60s. Capping `MbaSubstitutionPass` at 64 rewrites keeps `maximum` heavily obfuscated while compiling in ~2.5s.
+| **MBA Substitution** | Off | Depth `1` (non-linear) | Depth `2` (non-linear) | Depth `3` (non-linear, 64-cap) |
+| **Instruction Mutation** | Off | `20%` | `35%` | `50%` |
+| **Constant / String Encryption** | Off | Constant only | Constant + String | Constant + String |
+| **Control-Flow Flattening (CFF)** | Off | Off | `50%` | `85%` |
+| **Opaque & Bi-Opaque Predicates** | Off | Off | On | On |
+| **SVP Anti-DSE & Anti-Disasm** | Off | Off | Off | On (`svpLoopCount = 3`) |
+| **Bytecode Virtualizer** | Off | Off | `Fast` (32-bit Reg VM, max 8 fns) | `Ultra` (256-bit `VmValue` Hybrid VM + handler mutation, max 64 fns) |
+| **Integrity & Guard Network** | Off | CRC32C `.text` (`10%`) | CRC32C `.text`+`.rodata` (`25%`, `Trap`) | Entangled guards (`75%`, `SilentCorrupt`) |
+| **Memory, Imports & Anti-Debug** | Off | Off | `StaticWxAcg`, prologue scan, indirect syscalls, anti-DBI | + image remap, IAT elimination, in-VM API dispatch, VEH/single-step |
 
 ---
 
-## Concrete Example: Linear MBA Rewrite
-Before (`EzMir`):
+## Concrete MIR Example: MBA Rewrite
+
+Input SSA `EzMir`:
 ```mir
-%r = ADD i64 %x, %y
+%r = ADD i64 %x, %y;
 ```
-After `MbaSubstitutionPass` (`x + y == (x ^ y) + 2*(x & y)`, plus randomized linear/non-linear identities):
+After `MbaSubstitutionPass` (applying $x + y = (x \oplus y) + 2(x \land y)$ before recursive/non-linear mixing):
 ```mir
-%t0 = XOR i64 %x, %y
-%t1 = AND i64 %x, %y
-%t2 = SHL i64 %t1, 1
-%r  = ADD i64 %t0, %t2
+%t0 = XOR i64 %x, %y;
+%t1 = AND i64 %x, %y;
+%one = MOV i64 1;
+%t2 = SHL i64 %t1, %one;
+%r  = ADD i64 %t0, %t2;
 ```
-Semantically identical for every 64-bit input, but breaks simple pattern-matching decompilers and feeds into non-linear polynomial MBA at higher depths.
 
 ---
 
-## Sub-Components
-1. **Policy & Pipeline (`Core/`, `Pipeline/`):** `ProtectionPolicy`, `DeterministicRng`, `ProtectionPipeline`, `ProtectionTelemetry`.
-2. **MIR Obfuscation (`Mir/`):** `HotLoopExclusionPass`, `MbaSubstitutionPass` + `NonLinearMbaEngine`, `ControlFlowFlatteningPass`, `BiOpaquePredicatePass`, `SvpAntiDsePass`, `ConstantEncryptionPass`, `StringEncryptionPass`, `InstructionMutationPass`.
-3. **Tiered Virtualizer (`Virtualizer/`):** `VirtualizationPlannerPass`, `VmBytecodeEngine`, `VmOpcodeTable` (per-build randomized opcodes, nested VM calls, `Fast`/`Hardened`/`Ultra` tiers).
-4. **Integrity & Platform Hardening (`Integrity/`, `Target/`, `runtime/`):** `IntegrityEngine`, `SectionEncryptionPass`, `AntiDisassemblyPass`, freestanding C+ASM runtime (`EzProtectorRuntime.c`, `EzProtGuardNetwork.c`, `EzProtEnvAttest.c`, `EzProtTamperResponse.c`), Windows indirect syscalls / VEH memory vault / PEB import resolver (`runtime/win/`), and Linux ELF import / anti-DBI hardening (`runtime/linux/`). `EzProtectorRuntime.c` even self-protects under `--ezprot-profile light` (`EzProtectorRuntimeProtected`).
+## Two Ways to Interact with `EzProtector`
 
----
+### 1. Compile & Link a Self-Protected Executable (`ezc --ezprot-profile`)
+Passing `--ezprot-profile` to `ezc` runs `ProtectionPipeline` on your module, compiles all 5 C runtime sources (`EzProtectorRuntime.c`, `EzProtEnvAttest.c`, `EzProtGuardNetwork.c`, `EzProtTamperResponse.c`, `EzProtTelemetry.c`) under the **same** protection profile via `ProtectorRuntimeBuilder`, appends `EzProtectorPlatformSupport`, and invokes `ez-ld` to output a **linked executable**:
 
-## Quick Usage & Tests
 ```bash
-# Compile & protect with the balanced preset
-ezc --hosted -O2 --ezprot-profile balanced app.c -o app_protected.obj
+ezc --hosted -O2 --ezprot-profile balanced app.c -o app_protected.exe
+```
 
-# Run all 10 unit suites + 4-profile E2E matrix + SQLite protected build
+### 2. Inspect Policies, Platform Probes & Topological Schedules (`ez-protect`)
+`ez-protect` is a standalone inspection and planning CLI (it does not compile source files):
+
+```bash
+ez-protect --list-passes
+ez-protect --describe-platform --target x86_64-pc-windows-msvc
+ez-protect --profile maximum --seed 12345 --target x86_64-unknown-linux-gnu --plan
+```
+
+---
+
+## Tests (`tests/EzProtectorTestSuite/` & E2E)
+
+10 unit test suites + 4-profile E2E matrix + `SqliteAmalgamation_EzProtector`:
+
+```bash
 ctest --test-dir build -L EzProtector --output-on-failure
 ctest --test-dir build -R "T_(Protection|MirObfuscation|NonLinearMba|VmBytecode|TieredVm|IntegrityAndVirtualizer|ProtectorRuntime|PlatformBackends|MemoryAndAntiHook)|SqliteAmalgamation_EzProtector" --output-on-failure
 ```

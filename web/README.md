@@ -1,37 +1,52 @@
-# EzPacker Web Explorer & Workbench
+# EzPacker Web Explorer & Workbench (`web/`)
 
-**Version:** `1.0.0-rc.1` | **Stack:** React 18 + Vite + Monaco Editor (`web/client/`) + Express/TypeScript (`web/server/`)
+**Version:** `1.0.0-rc.1` | **Stack:** Express + TypeScript (`web/server/`, port `3001`) · React 18 + Vite + Tailwind + Zustand + Monaco (`web/client/`)
 
-Local-first compiler developer workbench for inspecting `ezc` compilation pipelines, pass-by-pass MIR diffs, CFGs, liveness, stack frames, debug info, and emitted ELF64/COFF objects.
+Local visual compiler workbench for inspecting `ezc` compilation pipelines, pass-by-pass MIR diffs, control-flow graphs, `DenseBitSet` liveness tables, stack-frame layouts, emitted ELF64/PE-COFF binary sections, and cross-referenced Doxygen C++ documentation.
 
-## Problem It Solves
-Debugging a miscompilation or an optimization miss across 15+ middle-end and backend passes by reading raw stdout dumps is slow and error-prone. The Web Explorer turns a single `ezc --dump-pipeline-json` run into an interactive, diffable visual debugger.
+---
+
+## How It Connects to `ezc` & `docs/xml_web/`
+
+```mermaid
+flowchart LR
+    UI["React 18 + Monaco Client (C / C++ / custom .mir syntax)"] -->|"POST /api/compile"| Srv["Express TS Server (web/server)"]
+    Srv -->|"--dump-pipeline-json --time-passes --print-passes"| EZC["build/bin/ezc"]
+    EZC -->|"PipelineTelemetry JSON + .o/.obj bytes"| Parser["parser.ts + objectParser.ts (ELF64 & PE/COFF)"]
+    XML["docs/xml_web/ (Doxygen XML)"] -->|"fast-xml-parser"| Dox["doxygen.ts"]
+    Ex["examples/*.c, *.mir"] --> Srv
+    Parser --> Tabs["5 Workbench Views: Passes · Stages · Analysis · Symbols & Docs · Debug Info"]
+    Dox --> Tabs
+```
+
+---
 
 ## Sub-Components
 
-### 1. Backend API Server (`web/server/src/`)
-- **`index.ts`**: Express HTTP server (`http://localhost:3001`) serving the built React client and compilation/inspection API endpoints.
-- **`compiler.ts`**: Invokes `build/bin/ezc` once per compile request with `--dump-pipeline-json` and captures stdout, stderr, exit code, and emitted object bytes.
-- **`parser.ts`**: Parses `ezc`'s pipeline JSON into structured pass snapshots, timings, CFG edges, liveness tables, and diagnostics.
-- **`objectParser.ts`**: Parses emitted ELF64 `.o` and PE/COFF `.obj` binary headers, sections (`.text`, `.data`, `.rodata`), symbol tables, and relocations for the Object Viewer.
-- **`examples.ts` & `doxygen.ts`**: Serves built-in C/MIR starter snippets and optional Doxygen API cross-references.
+1. **Backend Server (`web/server/src/`):**
+   - `index.ts` & `compiler.ts`: Spawns `build/bin/ezc` with `--dump-pipeline-json`, `--time-passes`, and `--print-passes`, capturing telemetry JSON, diagnostics, and raw `.o`/`.obj` bytes.
+   - `parser.ts` & `objectParser.ts`: Extracts per-pass IR snapshots, timings, CFG edges, liveness sets, and parses emitted ELF64 / PE-COFF headers, sections (`.text`, `.data`, `.rodata`), symbol tables, and relocations.
+   - `doxygen.ts` & `examples.ts`: Indexes `docs/xml_web/` via `fast-xml-parser` for inline C++ symbol lookup and serves starter files from `examples/`.
+2. **Frontend Workbench (`web/client/src/`):**
+   - **Monaco Source Editor (`Editor.tsx`, `grammar/mirLang.ts`):** First-class `.mir` monarch syntax highlighting alongside C/C++ editing, target triple picker (`x86_64` Win64/SysV, `riscv64`), and `-O0/-O1/-O2/-Os` controls.
+   - **5 Inspector Workspaces:**
+     1. **Passes:** Ordered pass timeline with microsecond timings, IR snapshot viewer, and side-by-side diffs (vs. previous pass or initial MIR).
+     2. **Stages:** Direct view of Generic MIR, Legalized MIR, Lowered MIR, Assembly listing, and parsed ELF64/COFF Object bytes (`ObjectViewer.tsx`).
+     3. **Analysis:** Interactive basic-block CFG (`CfgViewer.tsx`), per-block `def`/`use`/`liveIn`/`liveOut` tables (`LivenessViewer.tsx`), and `MirFunctionStackFrame` slot layout (`StackViewer.tsx`).
+     4. **Symbols & Docs:** Symbol table explorer + Doxygen C++ API cross-reference (`SymbolInspector.tsx`).
+     5. **Debug Info:** DWARF v5 / CodeView CV8 compile-unit, line-table, and variable-binding inspector (`DebugInfoViewer.tsx`).
 
-### 2. Frontend Workbench (`web/client/src/`)
-- **`store/compilerStore.ts` & `types/compiler.ts`**: Central state store holding source buffer, target/opt settings, active pass selection, and parsed pipeline response.
-- **`components/Editor.tsx` & `grammar/mirLang.ts`**: Monaco editor with custom `.mir` syntax highlighting alongside C/C++ editing.
-- **`components/PassPipelineNav.tsx` & `PassInspector.tsx` & `PassViewer.tsx` & `DiffViewer.tsx`**: Ordered pass list with execution times, per-pass IR snapshot viewer, diff vs previous pass, and diff vs initial MIR.
-- **`components/CfgViewer.tsx`, `LivenessViewer.tsx`, `StackViewer.tsx`**: Visual basic-block CFG graph, per-block live-in/live-out register tables, and `MirFunctionStackFrame` slot layout.
-- **`components/ObjectViewer.tsx`, `SymbolInspector.tsx`, `DebugInfoViewer.tsx`, `DiagnosticsDrawer.tsx`**: Binary section/relocation inspector, symbol table explorer, DWARF/CodeView metadata view, and ANSI-colored diagnostic console (`utils/ansi.ts`).
+---
 
 ## Quick Start
+
+Ensure `build/bin/ezc` (or `build/bin/ezc.exe`) is built first, then run:
+
 ```bash
-# Install dependencies (first time)
 npm install --prefix web/client
 npm install --prefix web/server
 
-# Build frontend and launch server on http://localhost:3001
 npm run build --prefix web/client
 npm start --prefix web/server
+# Open http://localhost:3001
 ```
-
-Ensure `build/bin/ezc` (or `build/bin/ezc.exe`) is built first so `web/server` can invoke it.

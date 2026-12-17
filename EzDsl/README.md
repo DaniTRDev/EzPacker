@@ -1,87 +1,94 @@
 # EzDsl
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzDslLexer`, `EzDslSema`, `EzDslCodeGenerators`, `EzDslCli` (executable)
+**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzDslLexer`, `EzDslSema`, `EzDslCodeGenerators`, `EzDslCliLib`, `EzDslCli` (executable)
 
-`EzDsl` is EzPacker's meta-compiler (same job as LLVM TableGen, except instead of one untyped macro language, it's split into 10 small strongly-typed dialects).
+`EzDsl` is EzPacker's build-time declarative meta-compiler. Where LLVM TableGen funnels everything through one untyped record-expansion macro language, `EzDsl` defines **8 strongly-typed domain dialects** (plus **2 embedded sub-grammars**) parsed via `foonathan::lexy`, semantically cross-checked before code emission, and lowered through **10 specialized C++20 code generators**.
 
----
-
-## The Approach
-
-Anyone who's worked on a multi-target compiler knows the pain of hand-maintaining register alias tables, binary bit-encodings, calling conventions, legalizer matrices, and ISel matchers in raw C++. You add one instruction and forget to update two switch statements, and it fails silently at runtime.
-
-With `EzDsl`, you write compact declarative files per target and let `EzDslCli` validate cross-file references at build time and spit out constexpr C++ tables + matcher code into `build/<Subproject>/generated/`. Even better: `CppTargetDescGenerator` reads the target's `.tdf` and `.lad` files and **automatically wires `IMirTargetTransformInfo`**, so when you add a new architecture (say ARM32), the middle-end optimizer immediately knows what types/ops are legal without you hand-coding a separate TTI class.
-
-```mermaid
-flowchart LR
-    subgraph Inputs["10 DSL Dialects"]
-        D1[".tyf / .irdf (MIR types & ops)"]
-        D2[".tdf / .rdf / .ccdf (Target, Regs, ABI)"]
-        D3[".tidf / .edf (Target Ops & Bit Encodings)"]
-        D4[".lad / .lrd / .isdf (Legalizer & ISel Patterns)"]
-    end
-    Inputs --> Lex["EzDslLexer (Lexy grammars -> Typed ASTs)"]
-    Lex --> Sema["EzDslSema (SymbolTable + 9 validation passes)"]
-    Sema --> Gen["EzDslCodeGenerators (10 C++ emitters)"]
-    Gen --> Out["build/.../generated/*.h & *.cpp"]
-    Out --> TTI["Auto-wired TargetDesc + IMirTargetTransformInfo"]
-```
+![EzDsl Meta-Compiler Matrix](../docs/assets/dsl-codegen-matrix.svg)
 
 ---
 
-## The 10 Dialects at a Glance
+## Dialect-to-Generator Matrix (8 Dialects -> 10 C++ Generators)
 
-| Ext | Dialect | What it defines | Generated C++ |
-| :--- | :--- | :--- | :--- |
-| `.tyf` | TypeDef | Core MIR types (`i8`..`i128`, `f32`/`f64`, vectors) | `MirTypeTable` |
-| `.irdf` | IrInstructionDef | Generic MIR opcodes + property flags | `MirInstructionSetDefs` |
-| `.tdf` | TargetDescDef | Target metadata, ISA extensions, libcall pools, TTI hooks | `*TargetDesc` + TTI wiring |
-| `.rdf` | RegisterDef | Register files, banks, sub-reg aliases, caller/callee-saved | `*RegisterInfo` |
-| `.tidf` | TargetInstDef | Machine instructions and operand constraints | `*TargetInstDefs` |
-| `.edf` | EncodingDef | Bit-level encodings (x86 REX/ModRM/VEX, RISC-V R/I/S/B/U/J) | `*EncodingTable` |
-| `.isdf` | InstructionSelectDef | Pattern-matching trees mapping MIR -> machine ops | `*InstructionSelector` |
-| `.lad` | LegalizeActionDef | Legality matrix (`LEGAL`, `WIDENS`, `NARROW`, `LIBCALL`, `LOWER`) | `*LegalizerInfo` |
-| `.lrd` | LegalizeRuleDef | Declarative rewrite rules for illegal MIR ops | `*LegalizeRules` |
-| `.ccdf` | CallingConvDef | ABI arg/return register & stack rules (`Win64`, `SysV`, `LP64D`) | `*CallingConv` |
+Note that `.tdesc` and `.idf` each drive **two** generators because `.tdesc` embeds register-bank definitions and `.idf` embeds binary `ENCODING` blocks:
+
+| # | `LanguageDialect` | File Ext | `EzDslCli` Flag / `GeneratorKind` | C++ Emitter Class | Generated Output |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 1 | `TypeDef` | `.tyf` | *(auto)* / `TypeTable` | `CppMirTypeTableGenerator` | `MirTypeTable.{h,cpp}` |
+| 2 | `IrInstDef` | `.irdf` | *(auto)* / `Instructions` | `CppMirInstructionGenerator` | `MirInstructionSetDefs.h` |
+| 3 | `TargetDesc` *(embeds `RegisterDefLang`)* | `.tdesc` | `--emit-registers` / `RegisterInfo` | `CppRegisterInfoGenerator` | `<T>RegisterInfo.h` |
+| 4 | `TargetDesc` | `.tdesc` | `--emit-target-desc` / `TargetDesc` | `CppTargetDescGenerator` | `<T>TargetDesc.{h,cpp}` *(auto-feeds TTI)* |
+| 5 | `CallingConv` | `.ezcc`, `.ccd` | `--emit-calling-conv` / `CallingConv` | `CppCallingConvGenerator` | `<T>CallingConvDesc.{h,cpp}` |
+| 6 | `TargetInstDef` | `.idf` | `--emit-target-instructions` / `TargetInstructions` | `CppTargetInstructionGenerator` | `<T>TargetInstructionTable.{h,cpp}` |
+| 7 | `TargetInstDef` *(embeds `EncodingDefLang`)* | `.idf` | `--emit-target-encodings` / `TargetEncodings` | `CppEncodingTableGenerator` + target `EncodingCodegenBackend` | `<T>EncodingTable.h` |
+| 8 | `LegalizeAction` | `.lad` | *(auto)* / `Legalizer` | `CppLegalizerGenerator` | `<T>LegalizerActionTable.{h,cpp}` |
+| 9 | `LegalizeRule` | `.lrd` | `--emit-rules` (`--rules`) / `Rules` | `CppLegalizeRuleGenerator` | `<T>LegalizerRules.{h,cpp}` |
+| 10 | `InstructionSelect` | `.isf` | `--emit-instruction-selector` / `InstructionSelector` | `CppInstructionSelectorGenerator` | `<T>InstructionSelector.{h,cpp}` |
 
 ---
 
-## Concrete Examples
+## Real Verbatim DSL Snippets (from `EzTargets/RiscV64/targets/riscv64/`)
 
-**Legalizer action rule (`.lad`):** Tells `EzTriple` how to handle operations the CPU can't do natively (and feeds `IMirTargetTransformInfo` automatically):
+### 1. Target Instruction + Embedded Binary Encoding (`riscv64_instructions.idf`)
 ```text
-// Example concept from target legalizer specs
-action SDIV {
-  i8, i16 -> WIDENS i32;
-  i32, i64 -> LEGAL;
-  i128 -> LIBCALL;
-}
+target_inst ADD64rr(GPR64:dst OUT, GPR64:src1 IN, GPR64:src2 IN) {
+    MNEMONIC("add");
+    FLAGS(IsCommutative);
+    ENCODING {
+        form: r_type;
+        opcode: [0x33];
+        funct3: 0x0;
+        funct7: 0x00;
+        operands { dst => rd; src1 => rs1; src2 => rs2; };
+    };
+};
 ```
 
-**Instruction selection pattern (`.isdf`):** Maps a legalized generic MIR instruction directly to a target machine instruction:
+### 2. Legalizer Action Matrix (`riscv64_legalize.lad`) & Strength Rule (`riscv64_rules.lrd`)
 ```text
-// Example concept from RISC-V ISel patterns (riscv64_patterns.isf)
-pattern (IDIV GPR64:$rs1, GPR64:$rs2) -> (RV_DIV $rs1, $rs2);
-pattern (DIV  GPR64:$rs1, GPR64:$rs2) -> (RV_DIVU $rs1, $rs2);
+// riscv64_legalize.lad
+type_set GPR_SCALARS = (i8, i16, i32, i64);
+
+action SELECT {
+    LEGAL(GPR_SCALARS, ptr, f32, f64);
+    WIDENS(i1, i8, i16) >> i32;
+};
+
+// riscv64_rules.lrd
+rule SDivPow2_64 {
+    match { SDIV i64:$dst, i64:$lhs, imm(i64):$c; };
+    when  { isPowTwo($c); isPositiveConst($c); };
+    emit  { SAR i64:$dst, i64:$lhs, log2Pow2($c); };
+};
+```
+
+### 3. Cost-Ranked Instruction Selection Pattern (`riscv64_patterns.isf`)
+```text
+pattern Select_ADD64ri [cost = 1] {
+    match  { ADD i64:$dst, i64:$src1, imm(i64):$imm; };
+    when   { isSimm12($imm); };
+    select { ADDI64ri GPR64:$dst, GPR64:$src1, $imm; };
+};
 ```
 
 ---
 
-## Sub-Components
+## Internal Architecture
 
-1. **Lexer & Parser (`EzDsl/Lexer/`):** Built on Lexy (`Parser/*DefLang.h`, `Ast/*DefLangAst.h`). Separating the 10 grammars means syntax errors fail cleanly with exact file/line spans instead of exploding inside generated C++.
-2. **Semantic Analyzer (`EzDsl/Sema/`):** `SymbolTable` + `Scope` + ordered `SemaPasses/` (`TypePass`, `IrInstructionPass`, `TargetDescPass`, `TargetInstPass`, `InstructionSelectPass`, `LegalizeActionPass`, `LegalizeRulePass`, `CallingConvPass`, `EncodingDialect`). Catches undefined register classes, mismatched operand bit-widths, and bad encoding bitfields before a single line of C++ is written.
-3. **C++ Code Generators (`EzDsl/CodeGenerators/`):** `CppSourceEmitter` + `EncodingCodegenBackend` + 10 specialized generators. Emits clean, fast-to-compile constexpr tables and switch matchers.
-4. **CLI Driver (`EzDsl/Cli/`):** `EzDslCli` (`CommandLineOptions`, `Driver`, `InfoDumper`) invoked automatically by CMake custom commands in `EzMir/CMakeLists.txt` and `EzTargets/*/CMakeLists.txt`.
+1. **`EzDsl/Lexer/` (`EzDslLexer`):** `foonathan::lexy` scanner/parser grammars producing strongly-typed AST nodes annotated with `EzCore::SourceReference` byte spans.
+2. **`EzDsl/Sema/` (`EzDslSema`):** Scoped `SymbolTable` and per-dialect semantic passes (`TypePass`, `IrInstructionPass`, `TargetDescPass`, `TargetInstPass`, `InstructionSelectPass`, `LegalizeActionPass`, `LegalizeRulePass`, `CallingConvPass`) plus target-registered `EncodingDialect` validators (`EzTargetsX86_64Dsl`, `EzTargetsRiscV64Dsl`).
+3. **`EzDsl/CodeGenerators/` (`EzDslCodeGenerators`):** `CppSourceEmitter` and the 10 generator backends supporting paired `.h`/`.cpp`, `--header-only`, or `--source-only` CMake outputs.
+4. **`EzDsl/Cli/` (`EzDslCliLib` + `EzDslCli`):** Build-time driver and `InfoDumper` (`--dump-info`, `--dump-ast`, `--dump-symbols`, `--dump-files`, `--check-only`, `--dry-run`, `--format text|json`).
 
 ---
 
 ## Tests (31 CTest Targets across 4 Suites)
-- `tests/EzDslLexerTestSuite` (8): `T_CallingConvDefLang`, `T_InstructionSelectDefLang`, `T_IrInstructionDefLang`, `T_LegalizeActionDefLang`, `T_LegalizeRuleDefLang`, `T_TargetDescDefLang`, `T_TargetInstDefLang`, `T_TypeDefLang`.
-- `tests/EzDslSemaTestSuite` (6): `T_CallingConvDefLang`, `T_IrInstructionDefLang`, `T_LegalizeActionDefLang`, `T_TargetDescDefLang`, `T_TargetInstPass`, `T_TypeDefLang`.
-- `tests/EzDslCodeGeneratorsTestSuite` (12): `T_CodeGenerator`, `T_CppCallingConvGenerator`, `T_CppEncodingTableGenerator`, `T_CppInstructionSelectorGenerator`, `T_CppLegalizerGenerator`, `T_CppLegalizeRuleGenerator`, `T_CppMirInstructionGenerator`, `T_CppMirTypeTableGenerator`, `T_CppRegisterInfoGenerator`, `T_CppSourceEmitter`, `T_CppTargetDescGenerator`, `T_CppTargetInstructionGenerator`.
-- `tests/EzDslCliTestSuite` (5): `T_CommandLineParser`, `T_Driver`, `T_DriverLegalizeRules`, `T_EzMirIntegration`, `T_InfoDumper` (temp dirs isolated by PID for safe `-j` parallel runs).
+
+- `tests/EzDslLexerTestSuite` (8 targets)
+- `tests/EzDslSemaTestSuite` (6 targets)
+- `tests/EzDslCodeGeneratorsTestSuite` (12 targets)
+- `tests/EzDslCliTestSuite` (5 targets, PID-isolated temp directories for parallel `-j` runs)
 
 ```bash
-ctest --test-dir build -R "DefLang|Cpp.*Generator|CppSourceEmitter|CodeGenerator|Driver|EzMirIntegration|InfoDumper|CommandLineParser" --output-on-failure
+ctest --test-dir build -R "DefLang|TargetInstPass|Cpp.*Generator|CppSourceEmitter|CodeGenerator|Driver|EzMirIntegration|InfoDumper|CommandLineParser" --output-on-failure
 ```

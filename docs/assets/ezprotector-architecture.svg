@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560">
+  <defs>
+    <linearGradient id="bg5" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c"/>
+    </marker>
+    <marker id="arr5Blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="560" rx="14" fill="url(#bg5)" stroke="#334155" stroke-width="2"/>
+
+  <text x="36" y="40" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="21" font-weight="700">EzProtector Architecture: Kahn-Scheduled MIR Passes, Tiered VM &amp; Self-Protected Runtime</text>
+  <text x="36" y="63" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13">Seeded DeterministicRng (0xE2707EC7) + pre-legalization SSA transforms preserve ABI, register allocation, and SEH/DWARF unwind validity</text>
+
+  <!-- Phase 1: PostSsaMir -->
+  <rect x="30" y="92" width="335" height="280" rx="10" fill="#431407" stroke="#fb923c" stroke-width="1.5"/>
+  <text x="46" y="118" fill="#fed7aa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Phase 1: PostSsaMir (9 Passes)</text>
+  <text x="46" y="138" fill="#fdba74" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">Runs on generic SSA EzMir right after Middle-End</text>
+
+  <rect x="46" y="150" width="303" height="206" rx="6" fill="#0f172a" stroke="#ea580c"/>
+  <text x="58" y="171" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">1. mir.hot_loop_analyzer   (keep inner loops fast)</text>
+  <text x="58" y="191" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">2. mir.obfuscation.planner (per-fn policy budget)</text>
+  <text x="58" y="211" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">3. mir.string_encrypt      (polymorphic decrypt)</text>
+  <text x="58" y="231" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">4. mir.const_encrypt       (immediate masking)</text>
+  <text x="58" y="251" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">5. mir.mba                 (linear + NonLinearMba)</text>
+  <text x="58" y="271" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">6. mir.opaque              (BiOpaquePredicatePass)</text>
+  <text x="58" y="291" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">7. mir.svp                 (SvpAntiDsePass)</text>
+  <text x="58" y="311" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">8. mir.cff                 (dispatcher flattening)</text>
+  <text x="58" y="331" fill="#ffedd5" font-family="JetBrains Mono, Consolas, monospace" font-size="10.8">9. mir.inst_mutate         (equivalent ALU forms)</text>
+
+  <!-- Phase 2: PreLoweringMir (Tiered VM) -->
+  <rect x="392" y="92" width="335" height="280" rx="10" fill="#3b0764" stroke="#c084fc" stroke-width="1.5"/>
+  <text x="408" y="118" fill="#e9d5ff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">Phase 2: PreLoweringMir (Tiered VM)</text>
+  <text x="408" y="138" fill="#d8b4fe" font-family="JetBrains Mono, Consolas, monospace" font-size="11">10. virtualizer.planner + VmBytecodeEngine</text>
+
+  <rect x="408" y="150" width="303" height="206" rx="6" fill="#0f172a" stroke="#9333ea"/>
+  <text x="420" y="172" fill="#f3e8ff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Eligible Functions (&lt;=8 int args, non-main):</text>
+  <text x="420" y="192" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">• Compiles MIR body to encrypted bytecode</text>
+  <text x="420" y="210" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">• Per-build 256-entry randomized bijection</text>
+  <text x="420" y="226" fill="#d8b4fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">  (VmOpcodeTable + rolling keystream)</text>
+  <text x="420" y="246" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">• Replaces MIR body with stub calling</text>
+  <text x="420" y="263" fill="#d8b4fe" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5">  __ezprot_vm_invoke</text>
+  <text x="420" y="286" fill="#f3e8ff" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="600">VM Tiers:</text>
+  <text x="420" y="304" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.3">• balanced: Fast (32-bit Reg VM, max 8 fns)</text>
+  <text x="420" y="321" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10.3">• maximum:  Ultra (256-bit Hybrid + mutate, 64)</text>
+  <text x="420" y="340" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">(PostEmitSection passes: anti_disasm, manifest, encrypt)</text>
+
+  <!-- Step 3: Self-Protected Runtime Builder & Link -->
+  <rect x="754" y="92" width="336" height="280" rx="10" fill="#172554" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="770" y="118" fill="#bfdbfe" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">3. Self-Protected Runtime &amp; Link</text>
+  <text x="770" y="138" fill="#93c5fd" font-family="JetBrains Mono, Consolas, monospace" font-size="11">EzCompiler::ProtectorRuntimeBuilder</text>
+
+  <rect x="770" y="150" width="304" height="206" rx="6" fill="#0f172a" stroke="#3b82f6"/>
+  <text x="782" y="171" fill="#e2e8f0" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2">When ezc runs with --ezprot-profile:</text>
+  <text x="782" y="191" fill="#93c5fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">1. Lowers &amp; emits protected user_unit.o</text>
+  <text x="782" y="210" fill="#93c5fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">2. Compiles &amp; protects 5 C runtime units</text>
+  <text x="782" y="226" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10">   EzProtectorRuntime.c, EzProtEnvAttest.c,</text>
+  <text x="782" y="241" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10">   EzProtGuardNetwork.c, EzProtTelemetry.c,</text>
+  <text x="782" y="256" fill="#cbd5e1" font-family="JetBrains Mono, Consolas, monospace" font-size="10">   EzProtTamperResponse.c</text>
+  <text x="782" y="276" fill="#93c5fd" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11">3. Appends EzProtectorPlatformSupport</text>
+  <text x="782" y="292" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">   (Win32 indirect syscalls/PEB/VEH; Linux anti-DBI)</text>
+  <text x="782" y="314" fill="#60a5fa" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700">4. Invokes ez-ld -&gt; Linked Protected Binary!</text>
+  <text x="782" y="334" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10">(Output of ezc --ezprot-profile is an executable)</text>
+
+  <!-- Arrows -->
+  <line x1="365" y1="232" x2="390" y2="232" stroke="#fb923c" stroke-width="2" marker-end="url(#arr5)"/>
+  <line x1="727" y1="232" x2="752" y2="232" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr5Blue)"/>
+
+  <!-- Bottom Preset Summary Strip -->
+  <rect x="30" y="396" width="1060" height="136" rx="10" fill="#1e293b" stroke="#64748b" stroke-width="1.5"/>
+  <text x="48" y="422" fill="#f8fafc" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Preset Progression Matrix (ProtectionPolicy::fromPreset)</text>
+
+  <rect x="48" y="436" width="242" height="80" rx="6" fill="#0f172a" stroke="#475569"/>
+  <text x="60" y="456" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">none</text>
+  <text x="60" y="475" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Pass-through baseline.</text>
+  <text x="60" y="492" fill="#64748b" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.5">Zero runtime or size overhead.</text>
+
+  <rect x="306" y="436" width="244" height="80" rx="6" fill="#0f172a" stroke="#eab308"/>
+  <text x="318" y="456" fill="#fde047" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">light</text>
+  <text x="318" y="475" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">MBA d=1, Mutate 20%, ConstEnc,</text>
+  <text x="318" y="492" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">CRC32C .text (10%). Fast enough</text>
+  <text x="318" y="507" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">for 250k+ LOC sqlite3.c (~37s E2E)!</text>
+
+  <rect x="566" y="436" width="244" height="80" rx="6" fill="#0f172a" stroke="#fb923c"/>
+  <text x="578" y="456" fill="#fdba74" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">balanced</text>
+  <text x="578" y="475" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">MBA d=2, CFF 50%, BiOpaque, StrEnc,</text>
+  <text x="578" y="492" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Fast Reg VM (8 fns), GuardNet 25%,</text>
+  <text x="578" y="507" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">StaticWxAcg, Indirect Syscalls, Anti-DBI.</text>
+
+  <rect x="826" y="436" width="246" height="80" rx="6" fill="#0f172a" stroke="#f43f5e"/>
+  <text x="838" y="456" fill="#fda4af" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5" font-weight="700">maximum</text>
+  <text x="838" y="475" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">MBA d=3 (64-cap), CFF 85%, SVP=3,</text>
+  <text x="838" y="492" fill="#cbd5e1" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.8">Ultra Hybrid VM (64 fns), ImageRemap,</text>
+  <text x="838" y="507" fill="#94a3b8" font-family="Segoe UI, Inter, Helvetica, Arial, sans-serif" font-size="10.2">IAT Elim, Entangled Guards (SilentCorrupt).</text>
+</svg>
