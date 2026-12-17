@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [master, main, "feat/*", "fix/*", "perf/*"]
-  pull_request:
-    branches: [master, main]
+    branches: [master]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

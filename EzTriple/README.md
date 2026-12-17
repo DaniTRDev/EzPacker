@@ -2,54 +2,80 @@
 
 **Version:** `1.0.0-rc.1` | **CMake Target:** `EzTriple` (shared library)
 
-Target-generic backend lowering framework bridging target-agnostic `EzMir` to concrete CPU architectures in `EzTargets`.
+`EzTriple` is the shared backend lowering engine that sits between target-agnostic `EzMir` and concrete CPUs in `EzTargets`.
 
-## Problem It Solves
-Every CPU architecture needs legalization, calling-convention lowering, instruction selection, register allocation, block layout, target peepholes, and stack-frame synthesis. Implementing those pipelines separately per architecture duplicates thousands of lines of subtle compiler logic. `EzTriple` implements the shared algorithms once and parameterizes them via DSL-generated `TargetDesc` tables.
+---
 
-## Sub-Components
+## The Approach
+
+Every CPU backend needs the same 9 hard compiler passes: signature legalization, instruction legalization, calling-convention lowering, instruction selection, copy coalescing, register allocation, post-RA peephole, block layout, and stack-frame synthesis. Writing all of that from scratch for `x86_64`, `riscv64`, and future `arm32`/`aarch64` would be a maintenance nightmare.
+
+So `EzTriple` owns the shared algorithms once and drives them off DSL-generated `TargetDesc` tables. Targets only override the thin hooks where the hardware actually differs (like x86 SIB addressing or RISC-V non-leaf `ra` save/restore).
+
+```mermaid
+flowchart TD
+    In["Generic MIR (post-SSA destruction)"] --> Sig["1. MirFunctionSignatureLegalizerPass"]
+    Sig --> Leg["2. MirLegalizerPass (.lad matrix + .lrd rules + LibcallRegistry)"]
+    Leg --> ABI["3. MirAbiLowererPass (Win64 / SysV / LP64D reg & stack args)"]
+    ABI --> ISel["4. MirInstructionSelectorPass (.isdf patterns + AddressingModeMatcher)"]
+    ISel --> Coal["5. MirRegisterCoalescer (kill redundant MOVs)"]
+    Coal --> RA["6. MirRegisterAllocatorPass (PMR Linear Scan + spills)"]
+    RA --> TPeep["7. MirTargetPeepholePass (clean up MOV r,r & RA artifacts)"]
+    TPeep --> Layout["8. MirBlockLayoutPass (hot fall-through ordering)"]
+    Layout --> Frame["9. MirFrameLowererPass (SP/FP offsets, prologue/epilogue, unwind)"]
+    Frame --> Emit["Hand off to EzTargets Encoder + EzCodeEmitter"]
+```
+
+---
+
+## How `TargetLibcallRegistry` Connects to `EzLinker` / `EzMusl` / `EzStd.mir`
+
+People often wonder why `TargetLibcallRegistry` lives here while `EzMusl`, `EzExceptionRuntime`, and `EzStd.mir` live in `EzLinker`/`EzMusl`. It's a clean compile-time vs link-time split:
+
+```mermaid
+flowchart LR
+    Op["Illegal MIR Op (e.g. i128 SDIV, bulk MEMCPY)"] --> Leg["LegalizeLibcallAction"]
+    Leg --> Reg["TargetLibcallRegistry (metadata only: maps kind + ABI -> symbol name)"]
+    Reg --> Call["Emits MIR CALL @__divti3 / @memcpy"]
+    Call --> Link{"Link time (ez-ld)"}
+    Link -->|Hosted| Musl["libEzMusl.a / compiler-rt"]
+    Link -->|Freestanding| Std["EzStd.mir (pure-MIR memcpy/memset/memmove/memcmp/bzero)"]
+    Link -->|TRY/THROW/CATCH| Exc["libEzExceptionRuntime.a (SjLj unwind)"]
+```
+
+- `TargetLibcallRegistry` **never** emits function bodies — it only tells the legalizer what symbol name and signature to call for the active ABI.
+- The actual machine code for those symbols gets linked in later by `ez-ld`.
+
+---
+
+## Sub-Components & Concrete Walkthrough
 
 ### 1. Target Descriptors & TTI Bridge (`Descriptors/`)
-- **Problem:** `EzMir` cannot depend on `EzTriple`/`EzTargets`, while `EzTriple` and `EzCodeEmitter` need unified access to register files, subtarget ISA extensions, binary format hooks, and relocations.
-- **How it works:**
-  - `TargetDesc`: Base class holding register info, instruction tables, legalizer info, calling conventions, and binary descriptors.
-  - `TargetTransformInfoAdapter`: Implements `EzMir::IMirTargetTransformInfo` by querying DSL-generated `TargetDesc` + `LegalizerInfo` (pointer size, legal widths, shift/div legality, addressing-mode foldability, immediate rematerialization cost).
-  - `TargetExtensionSet`: Bitset of enabled ISA extensions (e.g., `SSE2`, `AVX2`, `BMI2`, `RVV`, `Zba`/`Zbb`).
-  - `TargetBinaryDesc` / `BasicBinaryDesc` & `TargetRelocationResolver`: Abstract object-format conventions (ELF64 vs COFF) and symbolic relocation kind resolution.
+- `TargetDesc`: Holds register info, target instruction tables, legalizer matrices, calling conventions, and binary descriptors.
+- `TargetTransformInfoAdapter`: Implements `EzMir::IMirTargetTransformInfo` by querying DSL-generated `TargetDesc` + `LegalizerInfo`, keeping `EzMir` 100% target-free.
+- `TargetExtensionSet`: Bitset of enabled ISA features (`SSE2`, `AVX2`, `BMI2`, `RVV`, `Zba`/`Zbb`).
+- `TargetBinaryDesc` / `TargetRelocationResolver`: Bridges ELF64 vs PE-COFF object conventions and relocation kinds.
 
 ### 2. Legalizer (`Legalizer/`)
-- **Problem:** Frontends and middle-end passes emit operations on arbitrary types (`i1`, `i8`, `i16`, `i128`, wide vectors, unsupported divides/bitcasts) that a target CPU cannot execute directly.
-- **How it works:**
-  - `LegalizerInfo` + `LegalityQuery`: Queries DSL-generated `.lad` matrices returning `LEGAL`, `WIDENS`, `NARROW`, `LIBCALL`, or `LOWER`.
-  - `MirFunctionSignatureLegalizerPass`: Legalizes function parameters and return values before body legalization.
-  - `MirLegalizerPass` + `MirLegalizer` + `InsertionTracker`: Worklist-driven rewriter invoking `LegalizeWidenScalarAction`, `LegalizeNarrowScalarAction`, `LegalizeBitcastAction`, `LegalizeCallAction`, `LegalizeReturnAction`, `LegalizeLibcallAction`, and `.lrd` rewrite rules until every instruction is legal.
+- `MirFunctionSignatureLegalizerPass` + `MirLegalizerPass`: Worklist-driven rewriter querying `.lad` actions (`LEGAL`, `WIDENS`, `NARROW`, `LIBCALL`, `LOWER`) and applying `.lrd` rewrite rules until every op and type is native to the target.
+- **Example:** On `x86_64`, `i128 SDIV` isn't a native instruction, so `LegalizeLibcallAction` rewrites `%q = SDIV i128 %a, %b` into a `CALL` to the ABI's libcall symbol from `TargetLibcallRegistry`.
 
-### 3. Libcall Registry (`Libcall/`)
-- **Problem:** Operations with no native hardware instruction (e.g., `i128` division, soft-float ops, `memcpy`/`memset`) must lower into runtime library calls whose symbol names and signatures differ across ABIs.
-- **How it works:** `TargetLibcallRegistry` maps `LibcallKind` enums to target-specific symbol names and `LibcallSignature` descriptors consumed by `LegalizeLibcallAction`.
+### 3. ABI Lowering (`AbiLowerer/`)
+- `MirAbiLowererPass`: Walks `.ccdf` calling-convention tables (`Win64`: 4 GPR/XMM args + 32-byte shadow space; `SysV`: 6 GPR + 8 XMM args; `LP64D`: 8 GPR + 8 FP args). Also lowers `VA_START`/`VA_ARG` and hidden `__sret` pointers for structs `> 8` bytes.
 
-### 4. ABI & Calling Convention Lowering (`AbiLowerer/`)
-- **Problem:** `CALL`, `RET`, incoming arguments, variadic `va_list` register save areas, and aggregate returns must obey platform-specific rules (Win64 4-reg + 32-byte shadow space vs SysV 6-reg + 8-XMM vs RISC-V LP64D).
-- **How it works:** `MirAbiLowererPass` / `MirAbiLowerer` walks DSL-generated `CallingConvDesc` tables, assigning arguments/returns to physical registers or stack slots, inserting callee-return copies, and lowering `VA_START`/`VA_ARG` and hidden `__sret` pointers.
+### 4. Instruction Selection (`InstructionSelector/`)
+- `MirInstructionSelectorPass` + `MirAddressingModeMatcher`: Bottom-up `.isdf` matcher. On x86_64, `X86AddressingModeMatcher` folds `ADD`/`SHL`/constant displacements right into a single `[base + idx*scale + disp]` memory operand instead of emitting 3 separate address instructions.
 
-### 5. Instruction Selector (`InstructionSelector/`)
-- **Problem:** Legalized generic MIR opcodes must map to target-specific machine instructions while folding memory addressing modes (`[base + idx*scale + disp]`) to avoid bloated address-calculation sequences.
-- **How it works:**
-  - `MirInstructionSelectorPass` / `MirInstructionSelector`: Runs bottom-up pattern matching using DSL-generated `.isdf` matchers with target-specific fallback hooks.
-  - `MirAddressingModeMatcher`: Target-extensible matcher that folds `ADD`/`SHL`/constant displacements into memory operands during selection.
+### 5. Coalescer & Linear-Scan Register Allocator (`RegisterAllocator/`)
+- Why Linear Scan instead of Chaitin-Briggs graph coloring? Graph coloring blows up compile time on big functions (like SQLite's VM loop). A PMR-arena-backed Linear Scan allocator with pre-RA copy coalescing, bitmask scratch-register tracking, and interval splitting runs in near-linear time while still producing tight code.
+- Respects caller-saved clobbers across `CALL`, fixed-register constraints (x86 `RAX`/`RDX` for `DIV`, `RCX` for shifts), sub-register aliasing, and target-reserved regs (like RISC-V `x1`/`ra`).
 
-### 6. Register Allocator & Coalescer (`RegisterAllocator/`)
-- **Problem:** Mapping an unbounded set of SSA virtual registers onto finite physical registers (respecting caller-saved clobbers across `CALL`, fixed-register constraints like x86 `RAX`/`RDX` for `DIV` or `RCX` for shifts, and sub-register aliasing) without excessive spilling or slow graph-coloring compile times.
-- **How it works:**
-  - `MirRegisterAllocatorPass` / `MirRegisterAllocator` / `RegisterAllocationStrategy`: Runs pre-RA copy coalescing to eliminate redundant `MOV`s, computes live intervals from `LivenessAnalysisPass`, and executes a PMR-arena-backed Linear Scan allocator with bitmask scratch-register tracking, interval splitting, and spill-slot insertion into `MirFunctionStackFrame`.
+### 6. Post-RA Cleanup, Block Layout & Frame Lowering (`Passes/`, `FrameLowerer/`)
+- **`MirTargetPeepholePass`**: Kills `MOV r, r` self-copies and trivial spill/reload pairs left by RA.
+- **`MirBlockLayoutPass`**: Reorders basic blocks so hot loop/branch edges fall through without unconditional `JMP`s.
+- **`MirFrameLowererPass`**: Computes final aligned stack size, replaces abstract `StackFrameObject` indices with concrete `SP`/`FP + offset` operands, lowers `DALLOC` (`alloca`/VLAs), and delegates prologue/epilogue + unwind info (`.pdata`/`.xdata` or `.eh_frame`) to the target.
 
-### 7. Post-ISel / Post-RA Passes (`Passes/`)
-- **`MirTargetPeepholePass`**: Removes redundant `MOV r, r`, folds trivial load/store/immediate pairs, and cleans up coalescer/RA artifacts.
-- **`MirBlockLayoutPass`**: Orders basic blocks to maximize fall-through on hot loop/branch edges and minimize unconditional `JMP` instructions.
-
-### 8. Frame Lowerer (`FrameLowerer/`)
-- **Problem:** Virtual stack-frame indices (`MirFunctionStackFrame`) must become concrete `SP`/`FP`-relative offsets, aligned prologues/epilogues, callee-saved register spills, dynamic stack allocations (`DALLOC`), and unwind info (`.pdata`/`.xdata` or `.eh_frame`).
-- **How it works:** `MirFrameLowererPass` / `MirFrameLowerer` computes final frame size + stack alignment, rewrites frame-index operands to physical base+offset memory operands, and delegates prologue/epilogue synthesis to the target's `FrameLowerer`.
+---
 
 ## Tests (`tests/EzTripleTestSuite`)
 13 GoogleTest binaries:
