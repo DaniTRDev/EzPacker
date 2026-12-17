@@ -1,6 +1,6 @@
 # EzPacker Verification & Benchmark Results (`tests/`)
 
-**Version:** `1.0.0-rc.1` | **Total Registered CTest Targets:** `169` (with SQLite tarball) | **Target Abstraction Lint:** `0 violations`
+**Version:** `1.0.0` | **Total Registered CTest Targets:** `169` (with SQLite tarball) | **Target Abstraction Lint:** `0 violations`
 
 | Environment | Result | Coverage Highlights |
 | :--- | :---: | :--- |

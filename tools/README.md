@@ -1,6 +1,6 @@
 # EzPacker Developer Tools (`tools/`)
 
-**Version:** `1.0.0-rc.1`
+**Version:** `1.0.0`
 
 Standalone developer benchmarking and profiling utilities for `EzPacker`.
 

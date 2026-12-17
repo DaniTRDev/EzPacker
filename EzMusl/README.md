@@ -1,6 +1,6 @@
 # EzMusl
 
-**Version:** `1.0.0-rc.1` (vendored `musl` 1.2.5) | **CMake Targets:** `EzMusl` (`libEzMusl.a` / `EzMusl.lib`), `EzMusl_StageHeaders`, `EzMusl_crt1` (non-Windows)
+**Version:** `1.0.0` (vendored `musl` 1.2.5) | **CMake Targets:** `EzMusl` (`libEzMusl.a` / `EzMusl.lib`), `EzMusl_StageHeaders`, `EzMusl_crt1` (non-Windows)
 
 `EzMusl` bundles upstream **`musl` 1.2.5** (including `mallocng`) into EzPacker so `ezc --hosted` and `ez-ld --hosted` compile and link portable ISO C11 / POSIX programs identically on **Linux ELF64** and **Windows Win64** — without depending on host `glibc`, MSVC UCRT headers, or MinGW system includes.
 

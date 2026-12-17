@@ -1,6 +1,6 @@
 # EzMir
 
-**Version:** `1.0.0-rc.1` | **CMake Target:** `EzMir` (shared library) | **Dependencies:** `EzCore`, `foonathan::lexy`
+**Version:** `1.0.0` | **CMake Target:** `EzMir` (shared library) | **Dependencies:** `EzCore`, `foonathan::lexy`
 
 `EzMir` is EzPacker's unified Machine Intermediate Representation, `.mir` text parser/printer, SSA construction framework, and target-agnostic middle-end optimizer.
 

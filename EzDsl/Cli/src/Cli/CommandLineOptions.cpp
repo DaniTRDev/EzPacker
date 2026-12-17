@@ -89,7 +89,7 @@ CommandLineParser::CommandLineParser() { setupArguments(); }
 void CommandLineParser::setupArguments()
 {
 #ifndef EZPACKER_VERSION_STRING
-#define EZPACKER_VERSION_STRING "1.0.0-rc.1"
+#define EZPACKER_VERSION_STRING "1.0.0"
 #endif
     m_program = std::make_unique<argparse::ArgumentParser>("EzDslCli", EZPACKER_VERSION_STRING, argparse::default_arguments::help);
 

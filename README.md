@@ -1,6 +1,6 @@
 # EzPacker
 
-**Version:** `1.0.0-rc.1` (defined in `CMakeLists.txt`) | **Standard:** ISO C++20 | **Build:** CMake 3.27+ & Ninja | **Verification:** Linux CI `165/165` PASS · Windows CI `167/167` PASS · Local (+ SQLite 3.54) `169/169` PASS
+**Version:** `1.0.0` (defined in `CMakeLists.txt`) | **Standard:** ISO C++20 | **Build:** CMake 3.27+ & Ninja | **Verification:** Linux CI `165/165` PASS · Windows CI `167/167` PASS · Local (+ SQLite 3.54) `169/169` PASS
 
 **EzPacker** is a self-contained native compiler, code-protection, and linking toolchain written in C++20. It compiles **ISO C11** (freestanding and hosted), **experimental C++20**, and textual **`.mir`** modules directly into native **ELF64 (`.o`)** and **PE/COFF (`.obj`)** binaries and linked executables — without invoking an external assembler (`as` / `ml64`), without splitting high-level IR and machine IR into separate data structures, and without relying on host system C headers.
 

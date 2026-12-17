@@ -1,6 +1,6 @@
 # EzTriple
 
-**Version:** `1.0.0-rc.1` | **CMake Target:** `EzTriple` (shared library) | **Dependencies:** `EzMir`, `EzCore`, `EzCodeEmitter`
+**Version:** `1.0.0` | **CMake Target:** `EzTriple` (shared library) | **Dependencies:** `EzMir`, `EzCore`, `EzCodeEmitter`
 
 `EzTriple` is EzPacker's target-independent backend lowering framework. It owns the shared algorithms that lower generic SSA `EzMir` into physical-register, frame-resolved machine MIR — parameterized entirely by `EzDsl`-generated `TargetDesc` tables and thin virtual hooks overridden in `EzTargets`.
 

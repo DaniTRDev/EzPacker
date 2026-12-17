@@ -1,6 +1,6 @@
 # EzCore
 
-**Version:** `1.0.0-rc.1` | **CMake Target:** `EzCore` (shared library) | **Dependencies:** `LibBF`, `libtommath`, `EzLogger` (`EzLib`)
+**Version:** `1.0.0` | **CMake Target:** `EzCore` (shared library) | **Dependencies:** `LibBF`, `libtommath`, `EzLogger` (`EzLib`)
 
 `EzCore` is the compiler-agnostic foundation layer linked by every subproject in EzPacker. It contains **zero** IR, target, or ABI assumptions — providing PMR-friendly intrusive containers, arbitrary-width deterministic arithmetic, thread-safe source/diagnostic tracking, target-triple parsing, format-neutral debug metadata, RTTI descriptors, and the worker thread pool.
 
@@ -47,7 +47,7 @@ flowchart LR
 - **`FlexFloat` (`LibBFWrapper.h`):** Arbitrary-precision IEEE-754 wrapper over `LibBF` (`bf_t`), guaranteeing bit-identical constant folding and float conversions across all host CPUs and OSes.
 
 ### 3. Source Buffers & Multi-Threaded Diagnostics (`include/SourceManager/`, `include/Diagnostics/`)
-- **`GenericSourceManager` & PMR `SourceManager`:** Interns source files once and maps byte offsets to 1-based `(file, line, column)` coordinates via `SourceReference` and `SourceLineRange`. Supports on-demand `loadFile()` for `#include` headers referenced by EDG IL sequence numbers.
+- **`GenericSourceManager` & PMR `SourceManager`:** Interns source files once, precomputes `SourceFileEntry::m_lines` at load time, maps byte offsets to 1-based `(file, line, column)` coordinates via `SourceReference`, and exposes $O(1)$ `findSourceId()` / `getLineByNumber()` lookups for frontend debug-line emission.
 - **`DiagnosticCollector`, `DiagnosticBuilder`, `DiagnosticThreadBufferGuard`:** Thread-safe diagnostic hub with pluggable `DiagnosticListener` sinks (`DiagnosticLogger` for console output; `PipelineTelemetry` for JSON capture). During `-j N` parallel compilation, `DiagnosticThreadBufferGuard` diverts worker diagnostics into per-function PMR vectors that flush deterministically in `0 .. M-1` declaration order.
 
 ### 4. Target Triples, Debug Metadata & RTTI (`include/TargetTriple.h`, `include/Debug/`, `include/Rtti/`)

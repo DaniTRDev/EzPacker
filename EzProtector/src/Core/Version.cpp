@@ -5,7 +5,10 @@ namespace EzProtector
 
 std::string_view getVersionString() noexcept
 {
-    return "0.1.0";
+#ifndef EZPACKER_VERSION_STRING
+#define EZPACKER_VERSION_STRING "1.0.0"
+#endif
+    return EZPACKER_VERSION_STRING;
 }
 
 } // namespace EzProtector

@@ -1,6 +1,6 @@
 # EzCompiler (`ezc`)
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzCompilerLib` (shared library), `ezc` (CLI executable)
+**Version:** `1.0.0` | **CMake Targets:** `EzCompilerLib` (shared library), `ezc` (CLI executable)
 
 `EzCompiler` is EzPacker's top-level compiler driver (`ezc`). It integrates the in-process **EDG C11 / experimental C++20 frontend** and the `.mir` parser, orchestrates the deterministic `-j N` middle-end and backend pass pipeline, drives parallel `CodeSection` object emission, exports pass-by-pass JSON telemetry for the `web/` Explorer, and coordinates self-protected executable builds via `ProtectorRuntimeBuilder`.
 
@@ -44,7 +44,7 @@ When `!ezprotActive`, `jobs != 1`, and a module defines `>= 2` functions:
 | `--time-passes`, `--print-passes`, `--inst-stats` | Log per-pass timings (`[Time]`), execution trace (`[Pass]`), and final instruction mix (`[InstStats]`) |
 | `--dump-pipeline-json <path>` | Write complete pass-by-pass IR/CFG/liveness/frame/ASM JSON snapshot for `web/` Explorer |
 | `--diag-level <error\|warning\|trace\|debug>`, `--diag-out <path>` | Diagnostic verbosity threshold and optional diagnostic output file |
-| `-v`, `--verbose`, `-V`, `--version`, `-h`, `--help` | Verbose driver logging, version (`1.0.0-rc.1`), and CLI help |
+| `-v`, `--verbose`, `-V`, `--version`, `-h`, `--help` | Verbose driver logging, version (`1.0.0`), and CLI help |
 
 ---
 
@@ -52,7 +52,7 @@ When `!ezprotActive`, `jobs != 1`, and a module defines `>= 2` functions:
 
 1. **In-Process EDG Frontend (`include/CFrontend/`, `src/CFrontend/`):**
    - `EdgWrapper` runs `edg_frontend` in-process behind a static mutex (`--c11 --gcc` for C; `--c++20 --g++` for experimental C++20), wiring `EzMusl` (`include/musl-compat` ahead of `include/musl`) or `include/freestanding`.
-   - `EdgTypeMapper`, `EdgFrontendAdapter`, and `EdgFunctionLowerer` translate live EDG IL types, static initializers (including sparse `ck_init_repeat` and local constant address patches), `<8B` scalarized struct returns, `>8B` hidden `__sret` returns, GNU statement expressions, and `DALLOC` VLAs/`__builtin_alloca` into `EzMir` + `MirDebugMetadata`.
+   - `EdgTypeMapper`, `EdgFrontendAdapter`, and `EdgFunctionLowerer` translate live EDG IL types, static initializers (including sparse `ck_init_repeat` and local constant address patches), `<8B` scalarized struct returns, `>8B` hidden `__sret` returns, GNU statement expressions, and `DALLOC` VLAs/`__builtin_alloca` into `EzMir` + `MirDebugMetadata`. Statement sequence numbers map to byte offsets in $O(1)$ via a TU-scoped `a_source_file*` cache and `SourceManager::getLineByNumber` (covered by `EdgFrontendTest.LargeTranslationUnitStatementLineMappingIsLinearTime`).
    - At `-O0 -g`, skipping `MirMem2RegPass` preserves static `StackFrameObject` slots so `EdgFrontendAdapter` binds local C variables to concrete frame displacements for `gdb` and WinDbg/CodeView.
 2. **`ProtectorRuntimeBuilder` (`src/ProtectorRuntimeBuilder.cpp`):**
    - Active whenever `--ezprot-profile` or `--ezprot_debug` is passed (with default object output mode). Emits the protected user unit to a temp `.o`, compiles the 5 staged runtime C units (`EzProtectorRuntime.c`, `EzProtEnvAttest.c`, `EzProtGuardNetwork.c`, `EzProtTamperResponse.c`, `EzProtTelemetry.c`) in-process under the same protection profile, appends `EzProtectorPlatformSupport`, and invokes `ez-ld` to produce a linked executable.

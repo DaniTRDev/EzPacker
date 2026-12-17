@@ -1,6 +1,6 @@
 # EzCodeEmitter
 
-**Version:** `1.0.0-rc.1` | **CMake Target:** `EzCodeEmitter` (shared library) | **Dependencies:** `EzMir`, `EzCore`
+**Version:** `1.0.0` | **CMake Target:** `EzCodeEmitter` (shared library) | **Dependencies:** `EzMir`, `EzCore`
 
 `EzCodeEmitter` serializes lowered machine MIR directly into relocatable **ELF64 (`.o`)** and **PE/COFF (`.obj`)** object files along with **DWARF v5** and **Microsoft CodeView CV8** debug sections — completely eliminating external assemblers (`as`, `ml64`, `llvm-mc`).
 

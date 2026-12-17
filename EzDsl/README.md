@@ -1,6 +1,6 @@
 # EzDsl
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzDslLexer`, `EzDslSema`, `EzDslCodeGenerators`, `EzDslCliLib`, `EzDslCli` (executable)
+**Version:** `1.0.0` | **CMake Targets:** `EzDslLexer`, `EzDslSema`, `EzDslCodeGenerators`, `EzDslCliLib`, `EzDslCli` (executable)
 
 `EzDsl` is EzPacker's build-time declarative meta-compiler. Where LLVM TableGen funnels everything through one untyped record-expansion macro language, `EzDsl` defines **8 strongly-typed domain dialects** (plus **2 embedded sub-grammars**) parsed via `foonathan::lexy`, semantically cross-checked before code emission, and lowered through **10 specialized C++20 code generators**.
 

@@ -1,6 +1,6 @@
 # EzProtector
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzProtectorLib` (shared), `ez-protect` (inspector CLI), `EzProtectorRuntime` (static), `EzProtectorPlatformSupport` (static), `EzProtectorRuntimeProtected`
+**Version:** `1.0.0` | **CMake Targets:** `EzProtectorLib` (shared), `ez-protect` (inspector CLI), `EzProtectorRuntime` (static), `EzProtectorPlatformSupport` (static), `EzProtectorRuntimeProtected`
 
 `EzProtector` is EzPacker's deterministic IR-level obfuscation, tiered bytecode virtualization, integrity-guard, and OS runtime-hardening engine.
 

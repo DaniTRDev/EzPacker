@@ -1,6 +1,6 @@
 # LibBf (`LibBF`)
 
-**Version:** `1.0.0-rc.1` (vendored Fabrice Bellard `libbf`) | **CMake Target:** `LibBF` (C99 shared library via `EzCMK_ConfigureLib`, `LIMB_LOG2=64`)
+**Version:** `1.0.0` (vendored Fabrice Bellard `libbf`) | **CMake Target:** `LibBF` (C99 shared library via `EzCMK_ConfigureLib`, `LIMB_LOG2=64`)
 
 `LibBf/` vendors Fabrice Bellard's arbitrary-precision IEEE-754 floating-point engine (<https://bellard.org/libbf/>) and backs `EzCore`'s `FlexFloat` (`EzCore/include/FlexNumber/LibBFWrapper.h`).
 

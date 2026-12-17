@@ -1,6 +1,6 @@
 # EzPacker Web Explorer & Workbench (`web/`)
 
-**Version:** `1.0.0-rc.1` | **Stack:** Express + TypeScript (`web/server/`, port `3001`) · React 18 + Vite + Tailwind + Zustand + Monaco (`web/client/`)
+**Version:** `1.0.0` | **Stack:** Express + TypeScript (`web/server/`, port `3001`) · React 18 + Vite + Tailwind + Zustand + Monaco (`web/client/`)
 
 Local visual compiler workbench for inspecting `ezc` compilation pipelines, pass-by-pass MIR diffs, control-flow graphs, `DenseBitSet` liveness tables, stack-frame layouts, emitted ELF64/PE-COFF binary sections, and cross-referenced Doxygen C++ documentation.
 

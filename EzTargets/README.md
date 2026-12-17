@@ -1,6 +1,6 @@
 # EzTargets
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzTargetsX86_64`, `EzTargetsX86_64Dsl`, `EzTargetsX86_64Registration`, `EzTargetsRiscV64`, `EzTargetsRiscV64Dsl`, `EzTargetsRiscV64Registration`
+**Version:** `1.0.0` | **CMake Targets:** `EzTargetsX86_64`, `EzTargetsX86_64Dsl`, `EzTargetsX86_64Registration`, `EzTargetsRiscV64`, `EzTargetsRiscV64Dsl`, `EzTargetsRiscV64Registration`
 
 `EzTargets` implements EzPacker's concrete CPU architecture backends: **`X86_64`** (System V AMD64 & Microsoft Win64) and **`RiscV64`** (RV64GCV + Bitmanip, LP64D).
 

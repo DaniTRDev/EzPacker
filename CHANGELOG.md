@@ -2,7 +2,7 @@
 
 All notable changes to **EzPacker** are documented in this file.
 
-## `1.0.0-rc.1` (Unreleased -> `1.0.0` Candidate)
+## `1.0.0` (2026-12-17)
 
 ### Compiler & Frontend
 - Replaced `chibicc` with in-process EDG C/C++ frontend (`EdgWrapper`, `EdgTypeMapper`, `EdgFrontendAdapter`, `EdgFunctionLowerer`).
@@ -19,4 +19,4 @@ All notable changes to **EzPacker** are documented in this file.
 - Integrated `EzProtector` (`--ezprot-profile none|light|balanced|maximum`): non-linear MBA, hardened CFF, bi-opaque predicates, SVP anti-DSE, tiered Fast/Hardened/Ultra VM, integrity guard networks, and Windows/Linux hardening. Verified on 250k+ LOC SQLite 3.54 amalgamation (`sqlite3.c`).
 - Added dual-OS GitHub Actions CI (`linux-x86_64` with QEMU RISC-V + `gdb`/`llvm`, `windows-x86_64` MSYS2 UCRT64), `install()` + `CPack` portable release archives, and `v*` tag release workflow.
 - Added RISC-V ELF/QEMU E2E targets, `EzProtector` 4-profile E2E matrix, and real-debugger `-g` smoke tests (`readelf`/`objdump`/`llvm-dwarfdump`/`gdb`).
-- Rewrote external documentation across root `README.md` and all 14 subproject READMEs, and added tracked project skills (`.agents/skills/git-flow`, `.agents/skills/edit-rules`).
+- Redesigned external documentation across root `README.md`, `docs/index.md` (+ 5 SVG architecture diagrams), all 14 subproject READMEs, and tracked project skills (`.agents/skills/`).

@@ -1,6 +1,6 @@
 # EzPacker Architecture & Design Manual
 
-**Version:** `1.0.0-rc.1`
+**Version:** `1.0.0`
 
 This manual explains **what EzPacker does**, **why it is structured around a single in-place Intermediate Representation (`EzMir`)**, and **how every subsystem collaborates** from source parsing and build-time DSL code generation down to binary ELF64/PE-COFF emission, code virtualization, and cross-OS linking. Every diagram, pass sequence, and contract below is extracted directly from the C++20 source tree.
 
@@ -123,7 +123,7 @@ A frequent source of confusion in compiler codebases is where runtime helper sym
 ## 8. 1.0 Scope & Honest Implementation Boundaries
 
 - **ISO C11 (Production-Ready):** Full freestanding and hosted (`EzMusl`) C11 support — structs/unions/bitfields, `<8B` register returns and `>8B` hidden `__sret` returns, VLAs/`__builtin_alloca` (`DALLOC`), GNU statement expressions, sparse array initializers, and `-g` DWARF v5 / CodeView CV8 debug info. Verified against YARPGen differential fuzzing, 20 hosted `EzMusl` suites, live `qemu-riscv64` execution, `gdb` breakpoint/locals inspection, and 250k+ LOC SQLite 3.54.
-- **C++20 (Experimental in `1.0.0-rc.1`):** EDG runs in `--c++20 --g++` mode and lowers POD classes, namespaces, `constexpr`, references, default arguments, and `extern "C"`. Full Itanium/MSVC vtables, RAII destructors, and C++ exception lowering are scheduled for `1.1.x`.
+- **C++20 (Experimental in `1.0.0`):** EDG runs in `--c++20 --g++` mode and lowers POD classes, namespaces, `constexpr`, references, default arguments, and `extern "C"`. Full Itanium/MSVC vtables, RAII destructors, and C++ exception lowering are scheduled for `1.1.x`.
 - **MIR Exception Lowering (`TRY`/`THROW`/`CATCH`):** `EzExceptionRuntime` implements the full SjLj runtime and ISel lowers `THROW` -> `__ez_throw` and `CATCH` -> `__ez_get_current_exception`; however, `selectTRY` on `X86_64` and `RiscV64` currently emits a direct jump into `%try_body` without auto-emitting `__ez_try_enter`/`__ez_setjmp` setup (tracked for `1.1.x` C++ EH completion).
 
 ---

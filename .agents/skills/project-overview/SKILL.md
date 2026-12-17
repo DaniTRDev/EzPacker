@@ -5,7 +5,7 @@ description: Auto-updating high-level resume of EzPacker's architecture, compone
 
 # EzPacker Project Resume (Source-Verified & Auto-Updating)
 
-> **Last synced from C++ source:** `1.0.0-rc.1` (`feat/1.0-release-readiness`)  
+> **Last synced from C++ source:** `1.0.0` (`feat/1.0-release-readiness`)  
 > **Full visual architecture manual:** [`docs/index.md`](../../../docs/index.md) (plus `docs/assets/*.svg`)  
 > **Rule:** Any agent that adds/removes a subproject, target architecture, pass, CLI flag, DSL dialect, version bump, invariant, or CTest count **must** update this file in the same commit (`edit-rules`).
 

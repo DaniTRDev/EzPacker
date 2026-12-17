@@ -1,6 +1,6 @@
 # EzLinker (`ez-ld`)
 
-**Version:** `1.0.0-rc.1` | **CMake Targets:** `EzLinkerLib` (shared), `ez-ld` (CLI executable), `EzExceptionRuntime` (static)
+**Version:** `1.0.0` | **CMake Targets:** `EzLinkerLib` (shared), `ez-ld` (CLI executable), `EzExceptionRuntime` (static)
 
 `EzLinker` provides EzPacker's cross-platform linker driver (`ez-ld`), host system-linker discovery engine (`SystemLinkerDetector`), and portable SjLj exception runtime (`EzExceptionRuntime`).
 

@@ -236,7 +236,7 @@ struct DebugCompileUnit
     };
 
 #ifndef EZPACKER_VERSION_STRING
-#define EZPACKER_VERSION_STRING "1.0.0-rc.1"
+#define EZPACKER_VERSION_STRING "1.0.0"
 #endif
     std::string producer{ "EzPacker ezc " EZPACKER_VERSION_STRING };   ///< Producer identification string.
     DebugLanguage language{ DebugLanguage::C11 };   ///< Primary source language.
